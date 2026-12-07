@@ -35,7 +35,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
         pasteLast: ShortcutBinding = .defaultPasteLast,
         confirmDelete: Bool = true,
         selectedMicUID: String? = nil,
-        soundEffectsEnabled: Bool = true,
+        soundEffectsEnabled: Bool = false,
         muteMediaWhileDictating: Bool = true,
         offlineFallbackEnabled: Bool = true,
         smartContextFormatting: Bool = true
@@ -70,7 +70,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
         pasteLast = try c.decodeIfPresent(ShortcutBinding.self, forKey: .pasteLast) ?? .defaultPasteLast
         confirmDelete = try c.decodeIfPresent(Bool.self, forKey: .confirmDelete) ?? true
         selectedMicUID = try c.decodeIfPresent(String.self, forKey: .selectedMicUID)
-        soundEffectsEnabled = try c.decodeIfPresent(Bool.self, forKey: .soundEffectsEnabled) ?? true
+        soundEffectsEnabled = try c.decodeIfPresent(Bool.self, forKey: .soundEffectsEnabled) ?? false
         muteMediaWhileDictating = try c.decodeIfPresent(Bool.self, forKey: .muteMediaWhileDictating) ?? true
         offlineFallbackEnabled = try c.decodeIfPresent(Bool.self, forKey: .offlineFallbackEnabled) ?? true
         smartContextFormatting = try c.decodeIfPresent(Bool.self, forKey: .smartContextFormatting) ?? true

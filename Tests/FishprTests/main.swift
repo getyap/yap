@@ -202,7 +202,7 @@ runTest("config JSON round-trip") {
     cfg.pushToTalk = ShortcutBinding(keyCode: 61, isModifierOnly: true)
     cfg.confirmDelete = false
     cfg.selectedMicUID = "BuiltInMicrophoneDevice"
-    cfg.soundEffectsEnabled = false
+    cfg.soundEffectsEnabled = true
     cfg.muteMediaWhileDictating = false
     cfg.offlineFallbackEnabled = false
     cfg.smartContextFormatting = false
@@ -217,7 +217,7 @@ runTest("config JSON round-trip") {
     let loadedLegacy = ConfigStore.load(from: tmpFile)
     expect(loadedLegacy.confirmDelete == false, "legacy confirmDelete preserved")
     expect(loadedLegacy.selectedMicUID == nil, "legacy selectedMicUID defaults to nil")
-    expect(loadedLegacy.soundEffectsEnabled == true, "legacy soundEffectsEnabled defaults to true")
+    expect(loadedLegacy.soundEffectsEnabled == false, "legacy soundEffectsEnabled defaults to false")
     expect(loadedLegacy.muteMediaWhileDictating == true, "legacy muteMediaWhileDictating defaults to true")
     expect(loadedLegacy.offlineFallbackEnabled == true, "legacy offlineFallbackEnabled defaults to true")
     expect(loadedLegacy.smartContextFormatting == true, "legacy smartContextFormatting defaults to true")

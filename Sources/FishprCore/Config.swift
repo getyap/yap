@@ -1,19 +1,12 @@
 import Foundation
 
-/// How the global shortcut starts and stops recording.
-public enum ShortcutMode: String, Codable, Sendable, CaseIterable {
-    /// Hold the shortcut while speaking; release stops and transcribes.
-    case hold
-    /// Press once to start, press again to stop and transcribe.
-    case toggle
-
-    public var isToggle: Bool { self == .toggle }
-}
-
 /// Persisted user settings in `~/Library/Application Support/fishpr/config.json`.
 public struct AppConfig: Codable, Equatable, Sendable {
-    public var shortcutMode: ShortcutMode
-    public var pushToTalk: ShortcutBinding
+    /// Hold-to-talk shortcut (hold while speaking, release to paste). `nil` disables hold-to-talk.
+    public var pushToTalk: ShortcutBinding?
+    /// Hands-free shortcut (press once to start or lock in from hold, press again to stop). `nil` disables hands-free.
+    public var handsFree: ShortcutBinding?
+    /// Paste-last transcription shortcut.
     public var pasteLast: ShortcutBinding
     public var confirmDelete: Bool
     /// CoreAudio device UID of pinned microphone, or `nil` for System Default (Auto).
@@ -30,8 +23,8 @@ public struct AppConfig: Codable, Equatable, Sendable {
     public static let `default` = AppConfig()
 
     public init(
-        shortcutMode: ShortcutMode = .hold,
-        pushToTalk: ShortcutBinding = .defaultPushToTalk,
+        pushToTalk: ShortcutBinding? = .defaultPushToTalk,
+        handsFree: ShortcutBinding? = .defaultHandsFree,
         pasteLast: ShortcutBinding = .defaultPasteLast,
         confirmDelete: Bool = true,
         selectedMicUID: String? = nil,
@@ -40,8 +33,8 @@ public struct AppConfig: Codable, Equatable, Sendable {
         offlineFallbackEnabled: Bool = true,
         smartContextFormatting: Bool = true
     ) {
-        self.shortcutMode = shortcutMode
         self.pushToTalk = pushToTalk
+        self.handsFree = handsFree
         self.pasteLast = pasteLast
         self.confirmDelete = confirmDelete
         self.selectedMicUID = selectedMicUID
@@ -52,8 +45,8 @@ public struct AppConfig: Codable, Equatable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case shortcutMode
         case pushToTalk
+        case handsFree
         case pasteLast
         case confirmDelete
         case selectedMicUID
@@ -61,12 +54,12 @@ public struct AppConfig: Codable, Equatable, Sendable {
         case muteMediaWhileDictating
         case offlineFallbackEnabled
         case smartContextFormatting
+        // Legacy key from v0.1/v0.2 configs for seamless migration
+        case shortcutMode
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        shortcutMode = try c.decodeIfPresent(ShortcutMode.self, forKey: .shortcutMode) ?? .hold
-        pushToTalk = try c.decodeIfPresent(ShortcutBinding.self, forKey: .pushToTalk) ?? .defaultPushToTalk
         pasteLast = try c.decodeIfPresent(ShortcutBinding.self, forKey: .pasteLast) ?? .defaultPasteLast
         confirmDelete = try c.decodeIfPresent(Bool.self, forKey: .confirmDelete) ?? true
         selectedMicUID = try c.decodeIfPresent(String.self, forKey: .selectedMicUID)
@@ -74,6 +67,42 @@ public struct AppConfig: Codable, Equatable, Sendable {
         muteMediaWhileDictating = try c.decodeIfPresent(Bool.self, forKey: .muteMediaWhileDictating) ?? true
         offlineFallbackEnabled = try c.decodeIfPresent(Bool.self, forKey: .offlineFallbackEnabled) ?? true
         smartContextFormatting = try c.decodeIfPresent(Bool.self, forKey: .smartContextFormatting) ?? true
+
+        if c.contains(.handsFree) {
+            pushToTalk = try c.decodeIfPresent(ShortcutBinding.self, forKey: .pushToTalk)
+            handsFree = try c.decodeIfPresent(ShortcutBinding.self, forKey: .handsFree)
+        } else {
+            // Migrate legacy single-shortcut + shortcutMode config cleanly.
+            let legacyMode = try c.decodeIfPresent(String.self, forKey: .shortcutMode)
+            let legacyPTT = try c.decodeIfPresent(ShortcutBinding.self, forKey: .pushToTalk)
+            if legacyMode == "toggle", let legacyPTT {
+                handsFree = legacyPTT
+                pushToTalk = (legacyPTT == .defaultPushToTalk)
+                    ? ShortcutBinding(keyCode: 61, modifiers: [], isModifierOnly: true) // Right ⌥
+                    : .defaultPushToTalk
+            } else if let legacyPTT {
+                pushToTalk = legacyPTT
+                handsFree = (legacyPTT == .defaultHandsFree)
+                    ? ShortcutBinding(keyCode: 49, modifiers: [.control], isModifierOnly: false) // ⌃Space
+                    : .defaultHandsFree
+            } else {
+                pushToTalk = .defaultPushToTalk
+                handsFree = .defaultHandsFree
+            }
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(pushToTalk, forKey: .pushToTalk)
+        try c.encode(handsFree, forKey: .handsFree)
+        try c.encode(pasteLast, forKey: .pasteLast)
+        try c.encode(confirmDelete, forKey: .confirmDelete)
+        try c.encodeIfPresent(selectedMicUID, forKey: .selectedMicUID)
+        try c.encode(soundEffectsEnabled, forKey: .soundEffectsEnabled)
+        try c.encode(muteMediaWhileDictating, forKey: .muteMediaWhileDictating)
+        try c.encode(offlineFallbackEnabled, forKey: .offlineFallbackEnabled)
+        try c.encode(smartContextFormatting, forKey: .smartContextFormatting)
     }
 }
 

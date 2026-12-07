@@ -12,13 +12,14 @@ extension Notification.Name {
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate {
     private enum AppState {
         case idle
-        case recording
+        case recording(handsFree: Bool)
         case transcribing
         case failed(HudFailure)
     }
 
     private var config: AppConfig = ConfigStore.load()
     private var state: AppState = .idle
+    private var pendingStartHandsFree: Bool?
     private var statusItem: NSStatusItem!
     private var menu: NSMenu!
 
@@ -310,7 +311,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
 
         let recTitle = isRecording ? "Stop Recording" : "Start Recording"
-        let recItem = NSMenuItem(title: "\(recTitle)  (\(config.pushToTalk.displayString))", action: #selector(menuToggleRecording), keyEquivalent: "")
+        let hintKey = config.handsFree?.displayString ?? config.pushToTalk?.displayString
+        let recLabel = hintKey.map { "\(recTitle)  (\($0))" } ?? recTitle
+        let recItem = NSMenuItem(title: recLabel, action: #selector(menuToggleRecording), keyEquivalent: "")
         recItem.target = self
         recItem.isEnabled = !isBusy
         menu.addItem(recItem)
@@ -321,21 +324,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         menu.addItem(pasteItem)
 
         menu.addItem(.separator())
-
-        let modeSubmenu = NSMenu()
-        let holdItem = NSMenuItem(title: "Hold to Talk", action: #selector(menuSelectHold), keyEquivalent: "")
-        holdItem.target = self
-        holdItem.state = config.shortcutMode == .hold ? .on : .off
-        modeSubmenu.addItem(holdItem)
-
-        let toggleItem = NSMenuItem(title: "Press to Toggle", action: #selector(menuSelectToggle), keyEquivalent: "")
-        toggleItem.target = self
-        toggleItem.state = config.shortcutMode == .toggle ? .on : .off
-        modeSubmenu.addItem(toggleItem)
-
-        let modeRoot = NSMenuItem(title: "Shortcut Mode", action: nil, keyEquivalent: "")
-        modeRoot.submenu = modeSubmenu
-        menu.addItem(modeRoot)
 
         // Microphone submenu
         let micSubmenu = NSMenu()
@@ -386,14 +374,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         NSApp.hide(nil)
     }
     @objc private func menuQuit() { handle(.quit) }
-
-    @objc private func menuSelectHold() {
-        viewModel.updateConfig { $0.shortcutMode = .hold }
-    }
-
-    @objc private func menuSelectToggle() {
-        viewModel.updateConfig { $0.shortcutMode = .toggle }
-    }
 
     @objc private func menuSelectMic(_ sender: NSMenuItem) {
         let uid = sender.representedObject as? String
@@ -459,8 +439,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         switch newState {
         case .idle:
             hud.hide()
-        case .recording:
-            hud.show(isToggleMode: config.shortcutMode.isToggle)
+        case .recording(let handsFree):
+            hud.show(isToggleMode: handsFree)
         case .transcribing:
             hud.busy()
         case .failed(let why):
@@ -473,21 +453,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         case .quit:
             NSApp.terminate(nil)
 
+        case .startHold:
+            switch state {
+            case .idle, .failed:
+                startRecording(handsFree: false)
+            case .recording, .transcribing:
+                break
+            }
+
+        case .stopHold:
+            if pendingStartHandsFree == false {
+                pendingStartHandsFree = nil
+                return
+            }
+            if case .recording(let handsFree) = state, !handsFree {
+                stopRecordingAndTranscribe()
+            }
+
+        case .toggleHandsFree:
+            if pendingStartHandsFree != nil {
+                // Fast tap of Fn+Space before async mic permission check completed -> lock into hands-free.
+                pendingStartHandsFree = true
+                return
+            }
+            switch state {
+            case .recording(let handsFree):
+                if handsFree {
+                    stopRecordingAndTranscribe()
+                } else {
+                    // Seamless hold -> hands-free lock-in without dropping audio!
+                    setState(.recording(handsFree: true))
+                }
+            case .idle, .failed:
+                startRecording(handsFree: true)
+            case .transcribing:
+                break
+            }
+
         case .toggle:
             switch state {
             case .recording:
                 stopRecordingAndTranscribe()
             case .idle, .failed:
-                startRecording()
+                startRecording(handsFree: true)
             case .transcribing:
-                break
-            }
-
-        case .start:
-            switch state {
-            case .idle, .failed:
-                startRecording()
-            case .recording, .transcribing:
                 break
             }
 
@@ -497,6 +506,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             }
 
         case .dismiss:
+            pendingStartHandsFree = nil
             switch state {
             case .recording:
                 cancelRecording()
@@ -526,27 +536,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
     }
 
-    private func startRecording() {
+    private func startRecording(handsFree: Bool) {
+        pendingStartHandsFree = handsFree
         Task { @MainActor [weak self] in
             guard let self else { return }
             let granted = await AudioRecorder.checkPermission()
             self.viewModel.refreshPermissions()
             guard granted else {
+                self.pendingStartHandsFree = nil
                 self.openMainWindow()
                 return
             }
-            guard case .idle = self.state, self.activeRecording == nil else {
-                // Also allow starting from .failed
-                if case .failed = self.state, self.activeRecording == nil {
-                    self.beginCapture()
-                }
-                return
+            guard let effectiveHandsFree = self.pendingStartHandsFree else { return }
+            self.pendingStartHandsFree = nil
+
+            guard self.activeRecording == nil else { return }
+            switch self.state {
+            case .idle, .failed:
+                self.beginCapture(handsFree: effectiveHandsFree)
+            case .recording, .transcribing:
+                break
             }
-            self.beginCapture()
         }
     }
 
-    private func beginCapture() {
+    private func beginCapture(handsFree: Bool) {
         failedSamples = nil
         let session = GoogleSpeechSession()
         let targetDeviceID = audioDevices.activeDevice()?.deviceID
@@ -563,7 +577,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 }
             )
             activeRecording = (recorder, session)
-            setState(.recording)
+            setState(.recording(handsFree: handsFree))
 
             if config.soundEffectsEnabled {
                 sounds.playStart()

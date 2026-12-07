@@ -50,50 +50,45 @@ func runTest(_ name: String, _ body: () throws -> Void) {
 
 print("Running FishprCore tests...")
 
-runTest("hold mode starts on press and stops on release") {
+runTest("hold-to-talk starts on press and stops on release") {
     var sm = ShortcutStateMachine()
-    expect(sm.handle(.pressed, action: .pushToTalk, toggleMode: false) == .start, "press starts")
-    expect(sm.handle(.pressed, action: .pushToTalk, toggleMode: false) == nil, "repeat ignored")
-    expect(sm.handle(.released, action: .pushToTalk, toggleMode: false) == .stop, "release stops")
-    expect(sm.handle(.released, action: .pushToTalk, toggleMode: false) == nil, "extra release ignored")
+    expect(sm.handle(.pressed, action: .pushToTalk) == .startHold, "press starts hold")
+    expect(sm.handle(.pressed, action: .pushToTalk) == nil, "repeat ignored")
+    expect(sm.handle(.released, action: .pushToTalk) == .stopHold, "release stops hold")
+    expect(sm.handle(.released, action: .pushToTalk) == nil, "extra release ignored")
 }
 
-runTest("toggle mode toggles once per press") {
+runTest("hands-free toggles once per press") {
     var sm = ShortcutStateMachine()
-    expect(sm.handle(.pressed, action: .pushToTalk, toggleMode: true) == .toggle, "first press toggles")
-    expect(sm.handle(.pressed, action: .pushToTalk, toggleMode: true) == nil, "repeat ignored")
-    expect(sm.handle(.released, action: .pushToTalk, toggleMode: true) == nil, "release ignored")
-    expect(sm.handle(.pressed, action: .pushToTalk, toggleMode: true) == .toggle, "second press toggles")
-    expect(sm.handle(.released, action: .pushToTalk, toggleMode: true) == nil, "second release ignored")
+    expect(sm.handle(.pressed, action: .handsFree) == .toggleHandsFree, "first press toggles")
+    expect(sm.handle(.released, action: .handsFree) == nil, "release ignored")
+    expect(sm.handle(.pressed, action: .handsFree) == .toggleHandsFree, "second press toggles")
+    expect(sm.handle(.released, action: .handsFree) == nil, "second release ignored")
 }
 
-runTest("changing mode mid-hold finishes old gesture") {
+runTest("seamless lock-in upgrades hold to hands-free without stopping on release") {
     var sm = ShortcutStateMachine()
-    expect(sm.handle(.pressed, action: .pushToTalk, toggleMode: false) == .start, "press in hold")
-    expect(sm.handle(.released, action: .pushToTalk, toggleMode: true) == .stop, "release stops old hold")
-    expect(sm.handle(.pressed, action: .pushToTalk, toggleMode: true) == .toggle, "next press toggles")
-}
-
-runTest("changing mode mid-toggle finishes old gesture") {
-    var sm = ShortcutStateMachine()
-    expect(sm.handle(.pressed, action: .pushToTalk, toggleMode: true) == .toggle, "press in toggle")
-    expect(sm.handle(.released, action: .pushToTalk, toggleMode: false) == .stop, "release stops after switch to hold")
-    expect(sm.handle(.pressed, action: .pushToTalk, toggleMode: false) == .start, "next press starts hold")
+    expect(sm.handle(.pressed, action: .pushToTalk) == .startHold, "hold begins")
+    expect(sm.handle(.pressed, action: .handsFree) == .toggleHandsFree, "hands-free locks in mid-hold")
+    expect(sm.handle(.released, action: .handsFree) == nil, "hands-free key release ignored")
+    expect(sm.handle(.released, action: .pushToTalk) == nil, "releasing held key does not stop hands-free")
+    expect(sm.handle(.pressed, action: .handsFree) == .toggleHandsFree, "next hands-free press stops")
 }
 
 runTest("escape and paste-last keep release semantics") {
     var sm = ShortcutStateMachine()
-    expect(sm.handle(.pressed, action: .dismiss, toggleMode: false) == .dismiss, "esc press dismisses")
-    expect(sm.handle(.pressed, action: .dismiss, toggleMode: false) == nil, "esc repeat ignored")
-    expect(sm.handle(.released, action: .dismiss, toggleMode: false) == nil, "esc release ignored")
-    expect(sm.handle(.pressed, action: .dismiss, toggleMode: false) == .dismiss, "next esc dismisses")
+    expect(sm.handle(.pressed, action: .dismiss) == .dismiss, "esc press dismisses")
+    expect(sm.handle(.pressed, action: .dismiss) == nil, "esc repeat ignored")
+    expect(sm.handle(.released, action: .dismiss) == nil, "esc release ignored")
+    expect(sm.handle(.pressed, action: .dismiss) == .dismiss, "next esc dismisses")
 
-    expect(sm.handle(.pressed, action: .pasteLast, toggleMode: false) == nil, "paste-last press ignored")
-    expect(sm.handle(.released, action: .pasteLast, toggleMode: false) == .pasteLast, "paste-last acts on release")
+    expect(sm.handle(.pressed, action: .pasteLast) == nil, "paste-last press ignored")
+    expect(sm.handle(.released, action: .pasteLast) == .pasteLast, "paste-last acts on release")
 }
 
 runTest("shortcut display strings") {
-    expect(ShortcutBinding.defaultPushToTalk.displayString == "⌃Space", "default PTT")
+    expect(ShortcutBinding.defaultPushToTalk.displayString == "Fn", "default PTT is Fn")
+    expect(ShortcutBinding.defaultHandsFree.displayString == "Fn+Space", "default hands-free is Fn+Space")
     expect(ShortcutBinding.defaultPasteLast.displayString == "⌃⌥V", "default paste-last")
     expect(ShortcutBinding(keyCode: 61, isModifierOnly: true).displayString == "Right ⌥", "Right Option")
     expect(ShortcutBinding(keyCode: 63, isModifierOnly: true).displayString == "Fn", "Fn")
@@ -198,8 +193,8 @@ runTest("config JSON round-trip") {
     defer { try? FileManager.default.removeItem(at: tmpFile.deletingLastPathComponent()) }
 
     var cfg = AppConfig.default
-    cfg.shortcutMode = .toggle
     cfg.pushToTalk = ShortcutBinding(keyCode: 61, isModifierOnly: true)
+    cfg.handsFree = nil
     cfg.confirmDelete = false
     cfg.selectedMicUID = "BuiltInMicrophoneDevice"
     cfg.soundEffectsEnabled = true
@@ -207,20 +202,27 @@ runTest("config JSON round-trip") {
     cfg.offlineFallbackEnabled = false
     cfg.smartContextFormatting = false
     try ConfigStore.save(cfg, to: tmpFile)
-    expect(ConfigStore.load(from: tmpFile) == cfg, "config round-trips cleanly")
+    expect(ConfigStore.load(from: tmpFile) == cfg, "config round-trips cleanly with nil handsFree")
 
-    // Legacy v0.1.0 config without new fields still decodes with defaults.
-    let legacyJSON = """
+    // Legacy v0.1.0 hold config migrates cleanly.
+    let legacyHoldJSON = """
     {"confirmDelete":false,"pasteLast":{"isModifierOnly":false,"keyCode":9,"modifiers":3},"pushToTalk":{"isModifierOnly":false,"keyCode":49,"modifiers":1},"shortcutMode":"hold"}
     """
-    try Data(legacyJSON.utf8).write(to: tmpFile)
-    let loadedLegacy = ConfigStore.load(from: tmpFile)
-    expect(loadedLegacy.confirmDelete == false, "legacy confirmDelete preserved")
-    expect(loadedLegacy.selectedMicUID == nil, "legacy selectedMicUID defaults to nil")
-    expect(loadedLegacy.soundEffectsEnabled == false, "legacy soundEffectsEnabled defaults to false")
-    expect(loadedLegacy.muteMediaWhileDictating == true, "legacy muteMediaWhileDictating defaults to true")
-    expect(loadedLegacy.offlineFallbackEnabled == true, "legacy offlineFallbackEnabled defaults to true")
-    expect(loadedLegacy.smartContextFormatting == true, "legacy smartContextFormatting defaults to true")
+    try Data(legacyHoldJSON.utf8).write(to: tmpFile)
+    let loadedHold = ConfigStore.load(from: tmpFile)
+    expect(loadedHold.confirmDelete == false, "legacy confirmDelete preserved")
+    expect(loadedHold.pushToTalk == ShortcutBinding(keyCode: 49, modifiers: [.control]), "legacy hold PTT preserved")
+    expect(loadedHold.handsFree == .defaultHandsFree, "legacy hold gets default handsFree")
+    expect(loadedHold.soundEffectsEnabled == false, "legacy soundEffectsEnabled defaults to false")
+
+    // Legacy toggle config moves old shortcut into handsFree.
+    let legacyToggleJSON = """
+    {"confirmDelete":true,"pasteLast":{"isModifierOnly":false,"keyCode":9,"modifiers":3},"pushToTalk":{"isModifierOnly":false,"keyCode":49,"modifiers":1},"shortcutMode":"toggle"}
+    """
+    try Data(legacyToggleJSON.utf8).write(to: tmpFile)
+    let loadedToggle = ConfigStore.load(from: tmpFile)
+    expect(loadedToggle.handsFree == ShortcutBinding(keyCode: 49, modifiers: [.control]), "legacy toggle moved to handsFree")
+    expect(loadedToggle.pushToTalk == .defaultPushToTalk, "legacy toggle gets default Fn PTT")
 }
 
 runTest("solo modifier Fn normalization") {

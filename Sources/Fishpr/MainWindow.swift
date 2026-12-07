@@ -20,6 +20,7 @@ enum SidebarPage: String, CaseIterable, Identifiable {
 
 enum ShortcutTarget: Equatable {
     case pushToTalk
+    case handsFree
     case pasteLast
 }
 
@@ -147,7 +148,7 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
         pendingModifierKeyCode = nil
         onShortcutCaptureChanged(true)
 
-        let allowModifierOnly = (target == .pushToTalk)
+        let allowModifierOnly = (target == .pushToTalk || target == .handsFree)
         shortcutMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { [weak self] event in
             guard let self else { return event }
             let rawCode = event.keyCode
@@ -205,6 +206,8 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
         switch target {
         case .pushToTalk:
             updateConfig { $0.pushToTalk = binding }
+        case .handsFree:
+            updateConfig { $0.handsFree = binding }
         case .pasteLast:
             updateConfig { $0.pasteLast = binding }
         }
@@ -436,10 +439,11 @@ private struct HistoryView: View {
 
             Group {
                 if vm.entries.isEmpty {
+                    let hint = vm.config.pushToTalk?.displayString ?? vm.config.handsFree?.displayString ?? "your shortcut"
                     ContentUnavailableView(
                         "No transcriptions yet",
                         systemImage: "clock.arrow.circlepath",
-                        description: Text("Press or hold \(vm.config.pushToTalk.displayString) and speak. What you say shows up here, with its recording.")
+                        description: Text("Hold or press \(hint) and speak. What you say shows up here, with its recording.")
                     )
                 } else if vm.groupedEntries.isEmpty {
                     ContentUnavailableView.search(text: vm.searchQuery)
@@ -595,13 +599,24 @@ private struct SettingsView: View {
     var body: some View {
         Form {
             Section {
-                LabeledContent("Push to talk") {
-                    HStack(spacing: 8) {
+                LabeledContent("Push to talk (hold)") {
+                    HStack(spacing: 6) {
                         ShortcutRecorderPill(
-                            label: vm.config.pushToTalk.displayString,
+                            label: vm.config.pushToTalk?.displayString ?? "Not set",
+                            isUnset: vm.config.pushToTalk == nil,
                             isRecording: vm.recordingTarget == .pushToTalk,
                             action: { vm.toggleShortcutRecording(for: .pushToTalk) }
                         )
+                        if vm.config.pushToTalk != nil {
+                            Button {
+                                vm.updateConfig { $0.pushToTalk = nil }
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.borderless)
+                            .help("Disable Push to talk")
+                        }
                         if vm.config.pushToTalk != .defaultPushToTalk {
                             Button("Reset") {
                                 vm.updateConfig { $0.pushToTalk = .defaultPushToTalk }
@@ -612,19 +627,39 @@ private struct SettingsView: View {
                     }
                 }
 
-                Picker("Shortcut Mode", selection: Binding(
-                    get: { vm.config.shortcutMode },
-                    set: { mode in vm.updateConfig { $0.shortcutMode = mode } }
-                )) {
-                    Text("Hold to Talk").tag(ShortcutMode.hold)
-                    Text("Press to Toggle").tag(ShortcutMode.toggle)
+                LabeledContent("Hands-free (toggle)") {
+                    HStack(spacing: 6) {
+                        ShortcutRecorderPill(
+                            label: vm.config.handsFree?.displayString ?? "Not set",
+                            isUnset: vm.config.handsFree == nil,
+                            isRecording: vm.recordingTarget == .handsFree,
+                            action: { vm.toggleShortcutRecording(for: .handsFree) }
+                        )
+                        if vm.config.handsFree != nil {
+                            Button {
+                                vm.updateConfig { $0.handsFree = nil }
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.borderless)
+                            .help("Disable Hands-free")
+                        }
+                        if vm.config.handsFree != .defaultHandsFree {
+                            Button("Reset") {
+                                vm.updateConfig { $0.handsFree = .defaultHandsFree }
+                            }
+                            .buttonStyle(.borderless)
+                            .foregroundStyle(.secondary)
+                        }
+                    }
                 }
-                .pickerStyle(.segmented)
 
                 LabeledContent("Paste last transcription") {
-                    HStack(spacing: 8) {
+                    HStack(spacing: 6) {
                         ShortcutRecorderPill(
                             label: vm.config.pasteLast.displayString,
+                            isUnset: false,
                             isRecording: vm.recordingTarget == .pasteLast,
                             action: { vm.toggleShortcutRecording(for: .pasteLast) }
                         )
@@ -643,9 +678,9 @@ private struct SettingsView: View {
                         .foregroundStyle(.secondary)
                 }
             } header: {
-                Text("Dictation Shortcut")
+                Text("Dictation Shortcuts")
             } footer: {
-                Text("Push to talk supports key combos (e.g. ⌃Space) or solo modifier keys—tap and release Fn or Right ⌥ while recording.")
+                Text("Hold Push to talk to dictate, or tap Hands-free to start and stop. If both share a modifier (like Fn and Fn+Space), pressing the second key mid-hold locks into hands-free.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
@@ -783,6 +818,7 @@ private struct SettingsView: View {
 /// Native SwiftUI shortcut recorder button (adopts macOS 26/27 Liquid Glass styling automatically).
 private struct ShortcutRecorderPill: View {
     let label: String
+    var isUnset: Bool = false
     let isRecording: Bool
     let action: () -> Void
 
@@ -798,7 +834,8 @@ private struct ShortcutRecorderPill: View {
             } else {
                 Button(action: action) {
                     Text(label)
-                        .font(.system(.body, design: .rounded).weight(.medium))
+                        .font(.system(.body, design: .rounded).weight(isUnset ? .regular : .medium))
+                        .foregroundStyle(isUnset ? .secondary : .primary)
                         .frame(minWidth: 112)
                 }
                 .buttonStyle(.bordered)

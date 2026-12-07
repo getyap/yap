@@ -5,23 +5,26 @@ import FishprCore
 import Foundation
 
 /// Global keyboard shortcut monitor using `CGEventTap`.
-/// Supports hold-to-talk, press-to-toggle, modifier-only shortcuts (e.g. Right ⌥, Fn),
-/// paste-last, and conditional Esc interception only while the HUD is visible.
+/// Supports simultaneous Push-to-Talk (hold) and Hands-Free (toggle) shortcuts,
+/// solo modifiers (Fn/Globe, Right ⌥, etc.), seamless hold → hands-free lock-in when
+/// shortcuts share a modifier (e.g. `Fn` + `Fn+Space`), paste-last, and conditional Esc.
 final class ShortcutManager: @unchecked Sendable {
     private let lock = NSLock()
-    private var pushToTalk: ShortcutBinding
+    private var pushToTalk: ShortcutBinding?
+    private var handsFree: ShortcutBinding?
     private var pasteLast: ShortcutBinding
-    private var toggleMode: Bool
     private var hudVisible = false
     private var paused = false
 
     private var stateMachine = ShortcutStateMachine()
-    /// Tracks whether the modifier-only or combo push-to-talk key is physically held.
+    /// Tracks whether the Push-to-Talk (hold) shortcut is actively holding a gesture.
     private var pttActive = false
-    /// For solo-modifier shortcuts in toggle mode, defer firing until clean key-up (no chord key pressed).
-    private var soloModifierPendingToggle = false
-    /// Timestamp when a solo-modifier hold started, used to auto-cancel if the user hits a chord (e.g. ⌥+Tab).
+    /// Timestamp when a solo-modifier hold started (used for chord-abort protection).
     private var soloHoldStartedAt: CFAbsoluteTime = 0
+    /// Tracks whether a combo Hands-Free key is down so its keyUp is cleanly swallowed.
+    private var handsFreeComboDown = false
+    /// Tracks a solo-modifier Hands-Free press until clean release without any chord key.
+    private var handsFreeSoloPending = false
     private var pasteLastDown = false
 
     private var eventTap: CFMachPort?
@@ -33,8 +36,8 @@ final class ShortcutManager: @unchecked Sendable {
         onEvent: @escaping @Sendable (FishprEvent) -> Void
     ) {
         self.pushToTalk = config.pushToTalk
+        self.handsFree = config.handsFree
         self.pasteLast = config.pasteLast
-        self.toggleMode = config.shortcutMode.isToggle
         self.onEvent = onEvent
     }
 
@@ -100,8 +103,8 @@ final class ShortcutManager: @unchecked Sendable {
     func update(config: AppConfig) {
         lock.lock()
         pushToTalk = config.pushToTalk
+        handsFree = config.handsFree
         pasteLast = config.pasteLast
-        toggleMode = config.shortcutMode.isToggle
         lock.unlock()
     }
 
@@ -120,7 +123,8 @@ final class ShortcutManager: @unchecked Sendable {
         paused = isPaused
         if isPaused {
             pttActive = false
-            soloModifierPendingToggle = false
+            handsFreeComboDown = false
+            handsFreeSoloPending = false
             pasteLastDown = false
             stateMachine = ShortcutStateMachine()
         }
@@ -147,8 +151,8 @@ final class ShortcutManager: @unchecked Sendable {
             return Unmanaged.passUnretained(event)
         }
         let ptt = pushToTalk
+        let hf = handsFree
         let paste = pasteLast
-        let toggle = toggleMode
         let visible = hudVisible
         lock.unlock()
 
@@ -159,127 +163,155 @@ final class ShortcutManager: @unchecked Sendable {
         if visible && keyCode == 53 && mods.isEmpty {
             if type == .keyDown {
                 lock.lock()
-                emitEvent = stateMachine.handle(.pressed, action: .dismiss, toggleMode: toggle)
+                emitEvent = stateMachine.handle(.pressed, action: .dismiss)
                 lock.unlock()
                 swallow = true
             } else if type == .keyUp {
                 lock.lock()
-                emitEvent = stateMachine.handle(.released, action: .dismiss, toggleMode: toggle)
+                emitEvent = stateMachine.handle(.released, action: .dismiss)
                 lock.unlock()
                 swallow = true
             }
         }
 
-        // 2. Push-to-Talk shortcut
-        if !swallow {
-            if ptt.isModifierOnly {
+        // 2. Hands-Free shortcut (checked before Push-to-Talk so e.g. Fn -> Fn+Space locks in cleanly)
+        if !swallow, let hf {
+            if hf.isModifierOnly {
                 let normCode = ShortcutBinding.normalizedModifierKeyCode(keyCode)
-                let normTarget = ShortcutBinding.normalizedModifierKeyCode(ptt.keyCode)
-                if type == .flagsChanged && normCode == normTarget,
-                   let flag = ShortcutBinding.modifierFlag(forModifierKeyCode: normTarget) {
+                let normHF = ShortcutBinding.normalizedModifierKeyCode(hf.keyCode)
+                if type == .flagsChanged && normCode == normHF,
+                   let flag = ShortcutBinding.modifierFlag(forModifierKeyCode: normHF) {
                     let isDown = mods.contains(flag)
                     let extraMods = mods.subtracting(flag)
                     lock.lock()
-                    if isDown && extraMods.isEmpty && !pttActive && !soloModifierPendingToggle {
-                        if toggle {
-                            // In toggle mode, wait for clean release without another key so chords like ⌥+Tab don't trigger.
-                            soloModifierPendingToggle = true
-                        } else {
-                            pttActive = true
-                            soloHoldStartedAt = CFAbsoluteTimeGetCurrent()
-                            emitEvent = stateMachine.handle(.pressed, action: .pushToTalk, toggleMode: false)
-                        }
-                    } else if !isDown {
-                        if soloModifierPendingToggle {
-                            soloModifierPendingToggle = false
-                            _ = stateMachine.handle(.pressed, action: .pushToTalk, toggleMode: true)
-                            _ = stateMachine.handle(.released, action: .pushToTalk, toggleMode: true)
-                            emitEvent = .toggle
-                        } else if pttActive {
-                            pttActive = false
-                            emitEvent = stateMachine.handle(.released, action: .pushToTalk, toggleMode: false)
-                        }
+                    if isDown && extraMods.isEmpty && !handsFreeSoloPending {
+                        handsFreeSoloPending = true
+                    } else if !isDown && handsFreeSoloPending {
+                        handsFreeSoloPending = false
+                        pttActive = false
+                        emitEvent = stateMachine.handle(.pressed, action: .handsFree)
                     } else if isDown && !extraMods.isEmpty {
-                        // Another modifier was pressed alongside our solo modifier (chord) -> abort.
-                        if soloModifierPendingToggle {
-                            soloModifierPendingToggle = false
-                        } else if pttActive {
+                        handsFreeSoloPending = false
+                    }
+                    lock.unlock()
+                } else if type == .flagsChanged || type == .keyDown {
+                    lock.lock()
+                    handsFreeSoloPending = false
+                    lock.unlock()
+                }
+            } else {
+                if type == .keyDown && keyCode == hf.keyCode && mods == hf.modifiers {
+                    swallow = true
+                    if !isRepeat {
+                        lock.lock()
+                        handsFreeComboDown = true
+                        // Disarm active Push-to-Talk hold so releasing the shared modifier won't fire .stopHold.
+                        pttActive = false
+                        emitEvent = stateMachine.handle(.pressed, action: .handsFree)
+                        lock.unlock()
+                    }
+                } else if type == .keyUp && keyCode == hf.keyCode {
+                    lock.lock()
+                    if handsFreeComboDown {
+                        handsFreeComboDown = false
+                        swallow = true
+                    }
+                    lock.unlock()
+                }
+            }
+        }
+
+        // 3. Push-to-Talk (hold) shortcut
+        if !swallow, let ptt {
+            if ptt.isModifierOnly {
+                let normCode = ShortcutBinding.normalizedModifierKeyCode(keyCode)
+                let normPTT = ShortcutBinding.normalizedModifierKeyCode(ptt.keyCode)
+                if type == .flagsChanged && normCode == normPTT,
+                   let flag = ShortcutBinding.modifierFlag(forModifierKeyCode: normPTT) {
+                    let isDown = mods.contains(flag)
+                    let extraMods = mods.subtracting(flag)
+                    lock.lock()
+                    if isDown && extraMods.isEmpty && !pttActive {
+                        pttActive = true
+                        soloHoldStartedAt = CFAbsoluteTimeGetCurrent()
+                        emitEvent = stateMachine.handle(.pressed, action: .pushToTalk)
+                    } else if !isDown && pttActive {
+                        pttActive = false
+                        emitEvent = stateMachine.handle(.released, action: .pushToTalk)
+                    } else if isDown && !extraMods.isEmpty && pttActive {
+                        let partOfHandsFree = hf.map { !$0.isModifierOnly && $0.modifiers.isSuperset(of: mods) } ?? false
+                        if !partOfHandsFree {
                             pttActive = false
-                            _ = stateMachine.handle(.released, action: .pushToTalk, toggleMode: false)
+                            _ = stateMachine.handle(.released, action: .pushToTalk)
                             emitEvent = .dismiss
                         }
                     }
                     lock.unlock()
                 } else if type == .flagsChanged {
-                    // Different modifier pressed while holding solo modifier -> cancel chord cleanly.
+                    let partOfHandsFree = hf.map { !$0.isModifierOnly && $0.modifiers.isSuperset(of: mods) } ?? false
                     lock.lock()
-                    if soloModifierPendingToggle {
-                        soloModifierPendingToggle = false
-                    } else if pttActive && (CFAbsoluteTimeGetCurrent() - soloHoldStartedAt) < 0.8 {
+                    if pttActive && !partOfHandsFree && (CFAbsoluteTimeGetCurrent() - soloHoldStartedAt) < 0.8 {
                         pttActive = false
-                        _ = stateMachine.handle(.released, action: .pushToTalk, toggleMode: false)
+                        _ = stateMachine.handle(.released, action: .pushToTalk)
                         emitEvent = .dismiss
                     }
                     lock.unlock()
                 } else if type == .keyDown {
-                    // User pressed a regular key while holding a solo modifier (e.g. Right ⌥ + E, Fn + Delete):
-                    // cancel dictation instead of polluting the app.
+                    // A non-handsFree key was pressed while holding the solo modifier (e.g. ⌥+Tab, Fn+Delete):
+                    // cancel dictation so normal chords don't trigger recording.
                     lock.lock()
-                    if soloModifierPendingToggle {
-                        soloModifierPendingToggle = false
-                    } else if pttActive {
+                    if pttActive {
                         pttActive = false
-                        _ = stateMachine.handle(.released, action: .pushToTalk, toggleMode: false)
+                        _ = stateMachine.handle(.released, action: .pushToTalk)
                         emitEvent = .dismiss
                     }
                     lock.unlock()
                 }
             } else {
-                // Modifier + key combo
+                // Modifier + key combo for Push-to-Talk
                 if type == .keyDown && keyCode == ptt.keyCode && mods == ptt.modifiers {
                     swallow = true
                     if !isRepeat {
                         lock.lock()
                         pttActive = true
-                        emitEvent = stateMachine.handle(.pressed, action: .pushToTalk, toggleMode: toggle)
+                        emitEvent = stateMachine.handle(.pressed, action: .pushToTalk)
                         lock.unlock()
                     }
                 } else if type == .keyUp && keyCode == ptt.keyCode {
                     lock.lock()
                     if pttActive {
                         pttActive = false
-                        emitEvent = stateMachine.handle(.released, action: .pushToTalk, toggleMode: toggle)
+                        emitEvent = stateMachine.handle(.released, action: .pushToTalk)
                         swallow = true
                     }
                     lock.unlock()
                 } else if type == .flagsChanged {
-                    // In hold mode, if user releases the modifier before releasing the main key (e.g. releases Ctrl before Space),
-                    // treat that as releasing push-to-talk!
+                    // Release modifier before main key (e.g. release Ctrl before Space) stops Push-to-Talk.
                     lock.lock()
                     if pttActive && !mods.isSuperset(of: ptt.modifiers) {
                         pttActive = false
-                        emitEvent = stateMachine.handle(.released, action: .pushToTalk, toggleMode: toggle)
+                        emitEvent = stateMachine.handle(.released, action: .pushToTalk)
                     }
                     lock.unlock()
                 }
             }
         }
 
-        // 3. Paste-Last shortcut (acts on release, matching fishpr)
+        // 4. Paste-Last shortcut (acts on release, matching fishpr)
         if !swallow && !paste.isModifierOnly {
             if type == .keyDown && keyCode == paste.keyCode && mods == paste.modifiers {
                 swallow = true
                 if !isRepeat {
                     lock.lock()
                     pasteLastDown = true
-                    _ = stateMachine.handle(.pressed, action: .pasteLast, toggleMode: toggle)
+                    _ = stateMachine.handle(.pressed, action: .pasteLast)
                     lock.unlock()
                 }
             } else if type == .keyUp && keyCode == paste.keyCode {
                 lock.lock()
                 if pasteLastDown {
                     pasteLastDown = false
-                    emitEvent = stateMachine.handle(.released, action: .pasteLast, toggleMode: toggle)
+                    emitEvent = stateMachine.handle(.released, action: .pasteLast)
                     swallow = true
                 }
                 lock.unlock()
@@ -287,7 +319,7 @@ final class ShortcutManager: @unchecked Sendable {
                 lock.lock()
                 if pasteLastDown && !mods.isSuperset(of: paste.modifiers) {
                     pasteLastDown = false
-                    emitEvent = stateMachine.handle(.released, action: .pasteLast, toggleMode: toggle)
+                    emitEvent = stateMachine.handle(.released, action: .pasteLast)
                 }
                 lock.unlock()
             }
@@ -301,10 +333,10 @@ final class ShortcutManager: @unchecked Sendable {
 
     static func modifiers(from flags: CGEventFlags) -> ModifierFlags {
         var result: ModifierFlags = []
-        if flags.contains(.maskControl)   { result.insert(.control) }
-        if flags.contains(.maskAlternate) { result.insert(.option) }
-        if flags.contains(.maskShift)     { result.insert(.shift) }
-        if flags.contains(.maskCommand)   { result.insert(.command) }
+        if flags.contains(.maskControl)     { result.insert(.control) }
+        if flags.contains(.maskAlternate)   { result.insert(.option) }
+        if flags.contains(.maskShift)       { result.insert(.shift) }
+        if flags.contains(.maskCommand)     { result.insert(.command) }
         if flags.contains(.maskSecondaryFn) { result.insert(.fn) }
         return result
     }

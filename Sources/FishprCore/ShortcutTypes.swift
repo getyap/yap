@@ -1,9 +1,16 @@
 import Foundation
 
-/// App-level events driven by the shortcut, menu bar, and HUD.
+/// App-level events driven by global shortcuts, menu bar, CLI, and HUD.
 public enum FishprEvent: Equatable, Sendable {
+    /// Press Push-to-Talk (hold) shortcut.
+    case startHold
+    /// Release Push-to-Talk (hold) shortcut.
+    case stopHold
+    /// Press Hands-Free (toggle) shortcut: starts hands-free from idle, locks in from hold, or stops hands-free.
+    case toggleHandsFree
+    /// Generic toggle (used by CLI `--toggle` and menu bar Start/Stop Recording).
     case toggle
-    case start
+    /// Explicit stop (used by the HUD Stop button).
     case stop
     case retry
     case pasteLast
@@ -24,8 +31,8 @@ public struct ModifierFlags: OptionSet, Codable, Hashable, Sendable {
     public static let fn      = ModifierFlags(rawValue: 1 << 4)
 }
 
-/// A keyboard shortcut: either a modifier+key combo (e.g. Ctrl+Space) or a single modifier key
-/// (e.g. Right Option or Fn/Globe).
+/// A keyboard shortcut: either a modifier+key combo (e.g. Fn+Space, ⌃Space) or a single modifier key
+/// (e.g. Fn/Globe, Right ⌥).
 public struct ShortcutBinding: Codable, Hashable, Sendable {
     /// macOS virtual key code (CGKeyCode).
     public var keyCode: UInt16
@@ -42,10 +49,11 @@ public struct ShortcutBinding: Codable, Hashable, Sendable {
 
     // Standard macOS virtual key codes:
     // Space = 49, V = 9, Escape = 53, Right Option = 61, Fn/Globe = 63
-    public static let defaultPushToTalk = ShortcutBinding(keyCode: 49, modifiers: [.control], isModifierOnly: false)
+    public static let defaultPushToTalk = ShortcutBinding(keyCode: 63, modifiers: [], isModifierOnly: true)
+    public static let defaultHandsFree  = ShortcutBinding(keyCode: 49, modifiers: [.fn], isModifierOnly: false)
     public static let defaultPasteLast  = ShortcutBinding(keyCode: 9, modifiers: [.control, .option], isModifierOnly: false)
 
-    /// Human-readable label like "⌃Space", "⌃⌥V", "Right ⌥", or "Fn".
+    /// Human-readable label like "Fn", "Fn+Space", "⌃Space", "⌃⌥V", or "Right ⌥".
     public var displayString: String {
         if isModifierOnly {
             return Self.modifierOnlyName(for: keyCode) ?? "Key \(keyCode)"
@@ -180,6 +188,7 @@ public struct ShortcutBinding: Codable, Hashable, Sendable {
 
 public enum ShortcutAction: Equatable, Sendable {
     case pushToTalk
+    case handsFree
     case pasteLast
     case dismiss
 }
@@ -189,30 +198,30 @@ public enum ShortcutSignal: Equatable, Sendable {
     case released
 }
 
-/// Pure press/release state machine matching srafis/fishpr's `ShortcutState`.
+/// Pure dual-shortcut press/release state machine supporting simultaneous
+/// Hold-to-Talk + Hands-Free shortcuts and seamless hold → hands-free lock-in.
 public struct ShortcutStateMachine: Sendable {
     public var escDown = false
-    /// nil while push-to-talk is up; otherwise whether that press began in toggle mode.
-    public var pushToTalkDown: Bool? = nil
+    /// True while Push-to-Talk is actively holding a recording gesture.
+    public var holdDown = false
 
     public init() {}
 
-    public mutating func handle(_ signal: ShortcutSignal, action: ShortcutAction, toggleMode: Bool) -> FishprEvent? {
+    public mutating func handle(_ signal: ShortcutSignal, action: ShortcutAction) -> FishprEvent? {
         switch (signal, action) {
         case (.pressed, .pushToTalk):
-            if pushToTalkDown != nil { return nil }
-            pushToTalkDown = toggleMode
-            return toggleMode ? .toggle : .start
+            guard !holdDown else { return nil }
+            holdDown = true
+            return .startHold
         case (.released, .pushToTalk):
-            guard let startedInToggle = pushToTalkDown else { return nil }
-            pushToTalkDown = nil
-            if !startedInToggle {
-                return .stop
-            }
-            if !toggleMode {
-                // Mode switched from toggle to hold while key was down.
-                return .stop
-            }
+            guard holdDown else { return nil }
+            holdDown = false
+            return .stopHold
+        case (.pressed, .handsFree):
+            // Upgrading from an active hold gesture disarms holdDown so releasing the held key won't stop hands-free.
+            holdDown = false
+            return .toggleHandsFree
+        case (.released, .handsFree):
             return nil
         case (.pressed, .dismiss):
             guard !escDown else { return nil }

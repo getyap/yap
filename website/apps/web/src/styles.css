@@ -56,14 +56,20 @@
   inset: 0;
   z-index: -1;
   pointer-events: none;
-  background: linear-gradient(
-    to bottom,
-    rgb(5 6 8 / 68%) 0%,
-    rgb(5 6 8 / 22%) 34%,
-    rgb(5 6 8 / 8%) 62%,
-    rgb(5 6 8 / 92%) 94%,
-    #050608 100%
-  );
+  background:
+    radial-gradient(
+      62% 54% at 24% 38%,
+      rgb(5 6 8 / 64%) 0%,
+      rgb(5 6 8 / 0%) 100%
+    ),
+    linear-gradient(
+      to bottom,
+      rgb(5 6 8 / 68%) 0%,
+      rgb(5 6 8 / 20%) 34%,
+      rgb(5 6 8 / 8%) 62%,
+      rgb(5 6 8 / 92%) 94%,
+      #050608 100%
+    );
 }
 
 /* Kamal's approved dark-slate pill CTA (no drop shadow, crisp hairline rim + top specular) */

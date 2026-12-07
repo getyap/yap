@@ -311,8 +311,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
 
         let recTitle = isRecording ? "Stop Recording" : "Start Recording"
-        let hintKey = config.handsFree?.displayString ?? config.pushToTalk?.displayString
-        let recLabel = hintKey.map { "\(recTitle)  (\($0))" } ?? recTitle
+        let shortcutHints = [config.pushToTalk?.displayString, config.handsFree?.displayString].compactMap { $0 }
+        let recLabel = shortcutHints.isEmpty ? recTitle : "\(recTitle)  (\(shortcutHints.joined(separator: " / ")))"
         let recItem = NSMenuItem(title: recLabel, action: #selector(menuToggleRecording), keyEquivalent: "")
         recItem.target = self
         recItem.isEnabled = !isBusy

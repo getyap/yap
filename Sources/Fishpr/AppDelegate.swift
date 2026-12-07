@@ -188,7 +188,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
         let appMenuItem = NSMenuItem()
         let appMenu = NSMenu(title: "fishpr")
-        appMenu.addItem(withTitle: "Hide fishpr", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        let hideItem = appMenu.addItem(withTitle: "Hide fishpr", action: #selector(menuHideWindow), keyEquivalent: "h")
+        hideItem.target = self
         let hideOthers = appMenu.addItem(
             withTitle: "Hide Others",
             action: #selector(NSApplication.hideOtherApplications(_:)),
@@ -314,6 +315,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @objc private func menuToggleRecording() { handle(.toggle) }
     @objc private func menuPasteLast() { handle(.pasteLast) }
     @objc private func menuOpenWindow() { openMainWindow() }
+    @objc private func menuHideWindow() {
+        mainWindow?.orderOut(nil)
+        NSApp.hide(nil)
+    }
     @objc private func menuQuit() { handle(.quit) }
 
     @objc private func menuSelectHold() {

@@ -1,0 +1,61 @@
+import { expect, test } from "@playwright/test"
+
+test.beforeEach(async ({ page }) => {
+  await page.route("**/*", (route) => {
+    const url = new URL(route.request().url())
+    if (url.hostname === "127.0.0.1" || url.hostname === "localhost") {
+      return route.continue()
+    }
+    return route.abort()
+  })
+})
+
+test("renders hero, interactive HUD states, benchmarks, and install section", async ({
+  page,
+}) => {
+  const errors: string[] = []
+  page.on("pageerror", (e) => errors.push(e.message))
+
+  await page.goto("/")
+  await expect(
+    page.getByRole("heading", { level: 1, name: /Voice dictation for macOS/i })
+  ).toBeVisible()
+
+  // Switch interactive HUD states
+  await page.getByRole("radio", { name: "Copy card" }).click()
+  await expect(page.getByLabel("Copy card HUD")).toBeVisible()
+  await page.getByRole("button", { name: "Copy", exact: true }).click()
+  await expect(page.getByRole("button", { name: "Copied" })).toBeVisible()
+
+  await page.getByRole("radio", { name: "Mic switched" }).click()
+  await expect(
+    page.getByText("Using MacBook Pro Microphone")
+  ).toBeVisible()
+
+  // Benchmarks present
+  await expect(page.getByText("177×", { exact: true })).toBeVisible()
+  await expect(page.getByText("616.3 MB", { exact: true })).toBeVisible()
+  await expect(page.getByText("24 MB", { exact: true })).toBeVisible()
+
+  // Build command copy button works
+  await page.getByRole("button", { name: "Copy build command" }).click()
+
+  expect(errors).toEqual([])
+})
+
+test("no horizontal overflow at 390px phone width", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto("/")
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth > window.innerWidth
+  )
+  expect(overflow).toBe(false)
+})
+
+test("respects prefers-reduced-motion", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" })
+  await page.goto("/")
+  await expect(
+    page.getByRole("heading", { name: /Benchmarked against Wispr Flow/i })
+  ).toBeVisible()
+})

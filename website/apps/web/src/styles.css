@@ -1,0 +1,211 @@
+/* Editorial launch page layout, typography, and calm scroll motion. */
+
+.site-container {
+  width: 100%;
+  max-width: 1180px;
+  margin-inline: auto;
+  padding-inline: 20px;
+}
+
+@media (min-width: 768px) {
+  .site-container {
+    padding-inline: 36px;
+  }
+}
+
+.display-heading {
+  font-family: var(--font-heading);
+  font-variation-settings: "wdth" 112;
+  font-weight: 520;
+  letter-spacing: -0.028em;
+}
+
+.section-heading {
+  font-family: var(--font-heading);
+  font-variation-settings: "wdth" 108;
+  font-weight: 520;
+  letter-spacing: -0.022em;
+}
+
+/* Full-viewport hero with calm nocturnal horizon sitting below the foreground copy */
+.hero {
+  position: relative;
+  isolation: isolate;
+  min-height: 100svh;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  overflow: hidden;
+  container-type: inline-size;
+}
+
+.hero-scene {
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 62% 66%;
+  pointer-events: none;
+  user-select: none;
+}
+
+.hero-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: linear-gradient(
+    to bottom,
+    rgb(5 6 8 / 68%) 0%,
+    rgb(5 6 8 / 22%) 34%,
+    rgb(5 6 8 / 8%) 62%,
+    rgb(5 6 8 / 92%) 94%,
+    #050608 100%
+  );
+}
+
+/* Kamal's approved dark-slate pill CTA (no drop shadow, crisp hairline rim + top specular) */
+.cta-pill {
+  background: var(--cta-fill);
+  border: 1px solid var(--cta-rim);
+  box-shadow: inset 0 1px 0 var(--cta-hi);
+  color: #f4f5f7;
+  transition:
+    background-color 180ms var(--ease-out),
+    border-color 180ms var(--ease-out),
+    box-shadow 180ms var(--ease-out);
+}
+
+.cta-pill:hover {
+  background: var(--cta-fill-hover);
+  border-color: var(--cta-rim-hover);
+  box-shadow: inset 0 1px 0 var(--cta-hi-hover);
+}
+
+.cta-chip {
+  background: rgb(255 255 255 / 9%);
+  border: 1px solid rgb(255 255 255 / 11%);
+  transition: background-color 180ms var(--ease-out);
+}
+
+.cta-pill:hover .cta-chip {
+  background: rgb(255 255 255 / 14%);
+}
+
+/* Calm opening animation on load (single short lift, zero word-by-word gimmickry) */
+@keyframes calm-enter {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.hero-enter {
+  animation: calm-enter 560ms var(--ease-out) both;
+}
+
+.hero-enter-delay {
+  animation: calm-enter 600ms var(--ease-out) 90ms both;
+}
+
+/* Calm scroll-linked reveal for sections */
+.reveal {
+  opacity: 0;
+  transform: translateY(14px);
+  transition:
+    opacity 520ms var(--ease-out),
+    transform 520ms var(--ease-out);
+}
+
+.reveal[data-visible="true"] {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+/* Wispr-accurate waveform bar pulse for the interactive HUD preview */
+@keyframes hud-bar-pulse {
+  0%,
+  100% {
+    transform: scaleY(0.35);
+  }
+  20% {
+    transform: scaleY(0.8);
+  }
+  42% {
+    transform: scaleY(1);
+  }
+  75% {
+    transform: scaleY(0.5);
+  }
+  88% {
+    transform: scaleY(0.85);
+  }
+}
+
+.hud-bar {
+  transform-origin: center;
+  animation: hud-bar-pulse 1s var(--ease-in-out) infinite;
+}
+
+@keyframes hud-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.hud-spinner {
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: conic-gradient(
+    from 0deg,
+    transparent 0deg 90deg,
+    #ffffff 360deg
+  );
+  -webkit-mask: radial-gradient(
+    farthest-side,
+    transparent calc(100% - 2px),
+    #000 calc(100% - 1.5px)
+  );
+  mask: radial-gradient(
+    farthest-side,
+    transparent calc(100% - 2px),
+    #000 calc(100% - 1.5px)
+  );
+  animation: hud-spin 1s linear infinite;
+}
+
+/* Keyboard keycap styling */
+.kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid rgb(255 255 255 / 13%);
+  background: rgb(255 255 255 / 5%);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 8%);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1;
+  color: #e8ecf5;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reveal {
+    opacity: 1;
+    transform: none;
+  }
+  .hero-enter,
+  .hero-enter-delay {
+    animation: none;
+  }
+}

@@ -4,3 +4,8 @@ build/
 dist/
 *.app
 .DS_Store
+website/node_modules/
+website/.turbo/
+website/apps/web/dist/
+website/apps/web/test-results/
+website/apps/web/playwright-report/

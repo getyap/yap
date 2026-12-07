@@ -13,17 +13,25 @@ swift build -c release --product "$APP_NAME"
 
 BIN_PATH="$(swift build -c release --show-bin-path)/$APP_NAME"
 BUNDLE_RES="$(swift build -c release --show-bin-path)/fishpr-mac_Fishpr.bundle"
+SDK_VER="$(xcrun --show-sdk-version 2>/dev/null || echo 26.0)"
 
-echo "Assembling $APP_DIR..."
+echo "Assembling $APP_DIR (SDK $SDK_VER)..."
 rm -rf "$APP_DIR"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 
 cp "$BIN_PATH" "$APP_DIR/Contents/MacOS/$APP_NAME"
+# Stamp the real macOS SDK version into LC_BUILD_VERSION so macOS 26+ enables Liquid Glass UI
+# instead of falling back to legacy macOS 14 compatibility chrome.
+if command -v vtool >/dev/null 2>&1; then
+  vtool -set-build-version macos 14.0 "$SDK_VER" -replace \
+    -output "$APP_DIR/Contents/MacOS/$APP_NAME" "$APP_DIR/Contents/MacOS/$APP_NAME"
+fi
+
 if [[ -d "$BUNDLE_RES" ]]; then
   cp -R "$BUNDLE_RES" "$APP_DIR/Contents/Resources/"
 fi
 
-# Also copy icon.png directly into Contents/Resources so Bundle.main finds it without SwiftPM's Bundle.module
+# Copy icon.png directly into Contents/Resources so Bundle.main finds it cleanly.
 ICON_SRC="$ROOT/Sources/Fishpr/Resources/icon.png"
 if [[ -f "$ICON_SRC" ]]; then
   cp "$ICON_SRC" "$APP_DIR/Contents/Resources/icon.png"
@@ -73,8 +81,19 @@ cat > "$APP_DIR/Contents/Info.plist" <<EOF
 </plist>
 EOF
 
-echo "Ad-hoc signing $APP_DIR..."
-codesign --force --deep --sign - "$APP_DIR"
+# Prefer a real local Apple Development identity so macOS TCC preserves Microphone/Accessibility
+# permissions across rebuilds; fall back to ad-hoc signing otherwise.
+SIGN_ID="${FISHPR_SIGN_IDENTITY:-}"
+if [[ -z "$SIGN_ID" ]]; then
+  SIGN_ID="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development:/ {print $2; exit}' || true)"
+fi
+if [[ -n "$SIGN_ID" ]]; then
+  echo "Signing $APP_DIR with '$SIGN_ID'..."
+  codesign --force --deep --sign "$SIGN_ID" "$APP_DIR"
+else
+  echo "Ad-hoc signing $APP_DIR..."
+  codesign --force --deep --sign - "$APP_DIR"
+fi
 
 if [[ "${1:-}" == "--install" ]]; then
   echo "Installing to /Applications/$APP_NAME.app..."

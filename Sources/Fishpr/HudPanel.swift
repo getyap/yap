@@ -107,6 +107,20 @@ final class HudController {
         view.targetLevel = CGFloat(level)
     }
 
+    func snapshotPNG(to url: URL) {
+        // Advance animation clock so entrance/morph settles cleanly for visual verification.
+        view.settleForSnapshot()
+        view.layoutSubtreeIfNeeded()
+        let bounds = view.bounds
+        guard bounds.width > 0, bounds.height > 0,
+              let rep = view.bitmapImageRepForCachingDisplay(in: bounds)
+        else { return }
+        view.cacheDisplay(in: bounds, to: rep)
+        if let png = rep.representation(using: .png, properties: [:]) {
+            try? png.write(to: url)
+        }
+    }
+
     private func ensureRunning() {
         guard timer == nil else { return }
         let t = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
@@ -336,6 +350,17 @@ private final class HudCanvasView: NSView {
         cardLines = Self.wrapText(text, font: Self.bodyFont, maxWidth: Self.cardW - 2 * Self.cardPad, maxLines: Self.maxLines)
         cardHeight = Self.cardPad + Self.headerH + Self.cardGap + Self.lineH * CGFloat(max(1, cardLines.count)) + Self.cardGap + Self.copyH + Self.cardPad
         setMode(.offer)
+    }
+
+    func settleForSnapshot() {
+        phase = .shown
+        level = targetLevel
+        open = (mode == .recording) ? 0 : 1
+        busyMix = (mode == .busy) ? 1 : 0
+        failedMix = (mode == .failed) ? 1 : 0
+        labelledMix = showingLabel ? 1 : 0
+        growMix = (mode == .offer) ? 1 : 0
+        needsDisplay = true
     }
 
     func beginHide() {

@@ -36,8 +36,18 @@ final class ShortcutManager: @unchecked Sendable {
 
     static func hasAccessibilityPermission(prompt: Bool = false) -> Bool {
         let key = "AXTrustedCheckOptionPrompt" as CFString
-        let options = [key: prompt] as CFDictionary
+        let options = [key: prompt ? kCFBooleanTrue! : kCFBooleanFalse!] as CFDictionary
         return AXIsProcessTrustedWithOptions(options)
+    }
+
+    /// Prompts macOS to register fishpr in Accessibility and opens System Settings directly
+    /// (macOS often suppresses repeat modal prompts, especially for menu-bar apps).
+    @MainActor
+    static func requestAccessibilityAccess() {
+        _ = hasAccessibilityPermission(prompt: true)
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+            NSWorkspace.shared.open(url)
+        }
     }
 
     @discardableResult

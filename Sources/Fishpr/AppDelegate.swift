@@ -84,6 +84,58 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
 
         startShortcutMonitorOrPoll()
+
+        // Optional visual verification hook: renders live UI views to PNGs and exits.
+        if let snapDir = ProcessInfo.processInfo.environment["FISHPR_SNAPSHOT_DIR"] {
+            runVisualSnapshots(to: URL(fileURLWithPath: snapDir))
+        }
+    }
+
+    private func runVisualSnapshots(to dir: URL) {
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.openMainWindow()
+            self.viewModel.selectedPage = .shortcuts
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            self.snapshotMainWindow(to: dir.appendingPathComponent("window_shortcuts.png"))
+
+            self.viewModel.selectedPage = .history
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            self.snapshotMainWindow(to: dir.appendingPathComponent("window_history.png"))
+
+            self.hud.show()
+            self.hud.setLevel(0.75)
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            self.hud.snapshotPNG(to: dir.appendingPathComponent("hud_recording.png"))
+
+            self.hud.busy()
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            self.hud.snapshotPNG(to: dir.appendingPathComponent("hud_busy.png"))
+
+            self.hud.fail(.noSpeech)
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            self.hud.snapshotPNG(to: dir.appendingPathComponent("hud_nospeech.png"))
+
+            self.hud.offer("Hey, this is a quick dictation test to verify the floating HUD card on macOS.")
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            self.hud.snapshotPNG(to: dir.appendingPathComponent("hud_offer.png"))
+
+            NSApp.terminate(nil)
+        }
+    }
+
+    private func snapshotMainWindow(to url: URL) {
+        guard let targetView = mainWindow?.contentView?.superview ?? mainWindow?.contentView else { return }
+        targetView.layoutSubtreeIfNeeded()
+        let bounds = targetView.bounds
+        guard bounds.width > 0, bounds.height > 0,
+              let rep = targetView.bitmapImageRepForCachingDisplay(in: bounds)
+        else { return }
+        targetView.cacheDisplay(in: bounds, to: rep)
+        if let png = rep.representation(using: .png, properties: [:]) {
+            try? png.write(to: url)
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -230,6 +282,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if let existing = mainWindow {
             viewModel.reloadHistory()
             viewModel.refreshPermissions()
+            viewModel.startPermissionPolling()
             NSApp.activate(ignoringOtherApps: true)
             existing.makeKeyAndOrderFront(nil)
             return
@@ -240,17 +293,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let window = NSWindow(contentViewController: hosting)
         window.title = "fishpr"
         window.setContentSize(NSSize(width: 720, height: 500))
-        window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+        window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+        window.toolbar = NSToolbar(identifier: "fishpr.main.toolbar")
+        window.toolbarStyle = .unified
+        window.titlebarSeparatorStyle = .none
         window.isReleasedWhenClosed = false
         window.delegate = self
         window.center()
         mainWindow = window
 
+        viewModel.startPermissionPolling()
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
     }
 
     func windowWillClose(_ notification: Notification) {
+        viewModel.stopPermissionPolling()
         shortcutManager.setPaused(false)
     }
 

@@ -18,6 +18,11 @@ enum SidebarPage: String, CaseIterable, Identifiable {
     }
 }
 
+enum ShortcutTarget: Equatable {
+    case pushToTalk
+    case pasteLast
+}
+
 @MainActor
 final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     @Published var selectedPage: SidebarPage = .history
@@ -32,8 +37,12 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     @Published var hasAccessibility: Bool = ShortcutManager.hasAccessibilityPermission(prompt: false)
     @Published var hasMicrophone: Bool = (AVCaptureDevice.authorizationStatus(for: .audio) == .authorized)
     @Published var launchAtLogin: Bool = (SMAppService.mainApp.status == .enabled)
+    @Published var recordingTarget: ShortcutTarget?
 
     private var player: AVAudioPlayer?
+    private var permissionTimer: Timer?
+    private var shortcutMonitor: Any?
+    private var pendingModifierKeyCode: UInt16?
     private let onConfigChanged: (AppConfig) -> Void
     private let onShortcutCaptureChanged: (Bool) -> Void
 
@@ -57,9 +66,28 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     }
 
     func refreshPermissions() {
-        hasAccessibility = ShortcutManager.hasAccessibilityPermission(prompt: false)
-        hasMicrophone = (AVCaptureDevice.authorizationStatus(for: .audio) == .authorized)
-        launchAtLogin = (SMAppService.mainApp.status == .enabled)
+        let ax = ShortcutManager.hasAccessibilityPermission(prompt: false)
+        let mic = (AVCaptureDevice.authorizationStatus(for: .audio) == .authorized)
+        let login = (SMAppService.mainApp.status == .enabled)
+        if hasAccessibility != ax { hasAccessibility = ax }
+        if hasMicrophone != mic { hasMicrophone = mic }
+        if launchAtLogin != login { launchAtLogin = login }
+    }
+
+    func startPermissionPolling() {
+        refreshPermissions()
+        guard permissionTimer == nil else { return }
+        permissionTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.refreshPermissions()
+            }
+        }
+    }
+
+    func stopPermissionPolling() {
+        permissionTimer?.invalidate()
+        permissionTimer = nil
+        stopShortcutRecording()
     }
 
     func updateConfig(_ mutate: (inout AppConfig) -> Void) {
@@ -68,9 +96,85 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
         onConfigChanged(config)
     }
 
-    func setShortcutCapturing(_ capturing: Bool) {
-        onShortcutCaptureChanged(capturing)
+    // MARK: - Native SwiftUI Shortcut Recorder
+
+    func toggleShortcutRecording(for target: ShortcutTarget) {
+        if recordingTarget == target {
+            stopShortcutRecording()
+        } else {
+            startShortcutRecording(for: target)
+        }
     }
+
+    func startShortcutRecording(for target: ShortcutTarget) {
+        stopShortcutRecording()
+        recordingTarget = target
+        pendingModifierKeyCode = nil
+        onShortcutCaptureChanged(true)
+
+        let allowModifierOnly = (target == .pushToTalk)
+        shortcutMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { [weak self] event in
+            guard let self else { return event }
+            let code = event.keyCode
+            let mods = ShortcutManager.modifiers(from: event.modifierFlags)
+
+            if event.type == .keyDown {
+                if code == 53 && mods.isEmpty {
+                    self.stopShortcutRecording()
+                    return nil
+                }
+                self.pendingModifierKeyCode = nil
+                guard !ShortcutBinding.isModifierKeyCode(code) else { return nil }
+                let isFnKey = (96...122).contains(code)
+                if !mods.isEmpty || isFnKey {
+                    let recorded = ShortcutBinding(keyCode: code, modifiers: mods, isModifierOnly: false)
+                    self.applyRecordedShortcut(recorded, to: target)
+                    self.stopShortcutRecording()
+                }
+                return nil
+            }
+
+            if event.type == .flagsChanged && allowModifierOnly && ShortcutBinding.isModifierKeyCode(code) {
+                if let flag = ShortcutBinding.modifierFlag(forModifierKeyCode: code) {
+                    if mods == flag {
+                        self.pendingModifierKeyCode = code
+                    } else if mods.isEmpty, let pending = self.pendingModifierKeyCode, pending == code {
+                        let recorded = ShortcutBinding(keyCode: code, modifiers: [], isModifierOnly: true)
+                        self.applyRecordedShortcut(recorded, to: target)
+                        self.stopShortcutRecording()
+                    } else {
+                        self.pendingModifierKeyCode = nil
+                    }
+                }
+                return nil
+            }
+
+            return event
+        }
+    }
+
+    func stopShortcutRecording() {
+        if let m = shortcutMonitor {
+            NSEvent.removeMonitor(m)
+            shortcutMonitor = nil
+        }
+        pendingModifierKeyCode = nil
+        if recordingTarget != nil {
+            recordingTarget = nil
+            onShortcutCaptureChanged(false)
+        }
+    }
+
+    private func applyRecordedShortcut(_ binding: ShortcutBinding, to target: ShortcutTarget) {
+        switch target {
+        case .pushToTalk:
+            updateConfig { $0.pushToTalk = binding }
+        case .pasteLast:
+            updateConfig { $0.pasteLast = binding }
+        }
+    }
+
+    // MARK: - System & History Actions
 
     func toggleLaunchAtLogin(_ enabled: Bool) {
         do {
@@ -201,7 +305,7 @@ struct MainWindowView: View {
                     .tag(page)
             }
             .listStyle(.sidebar)
-            .navigationSplitViewColumnWidth(min: 150, ideal: 170, max: 200)
+            .navigationSplitViewColumnWidth(min: 160, ideal: 180, max: 220)
         } detail: {
             switch vm.selectedPage {
             case .history:
@@ -210,7 +314,7 @@ struct MainWindowView: View {
                 ShortcutsSettingsView(vm: vm)
             }
         }
-        .frame(minWidth: 560, minHeight: 400)
+        .frame(minWidth: 620, minHeight: 420)
         .onAppear {
             vm.reloadHistory()
             vm.refreshPermissions()
@@ -379,13 +483,10 @@ private struct ShortcutsSettingsView: View {
             Section("Dictation Shortcut") {
                 LabeledContent("Push to talk") {
                     HStack(spacing: 8) {
-                        ShortcutRecorderControl(
-                            binding: vm.config.pushToTalk,
-                            allowModifierOnly: true,
-                            onCaptureChanged: vm.setShortcutCapturing,
-                            onRecorded: { newBinding in
-                                vm.updateConfig { $0.pushToTalk = newBinding }
-                            }
+                        ShortcutRecorderPill(
+                            label: vm.config.pushToTalk.displayString,
+                            isRecording: vm.recordingTarget == .pushToTalk,
+                            action: { vm.toggleShortcutRecording(for: .pushToTalk) }
                         )
                         if vm.config.pushToTalk != .defaultPushToTalk {
                             Button("Reset") {
@@ -408,13 +509,10 @@ private struct ShortcutsSettingsView: View {
 
                 LabeledContent("Paste last transcription") {
                     HStack(spacing: 8) {
-                        ShortcutRecorderControl(
-                            binding: vm.config.pasteLast,
-                            allowModifierOnly: false,
-                            onCaptureChanged: vm.setShortcutCapturing,
-                            onRecorded: { newBinding in
-                                vm.updateConfig { $0.pasteLast = newBinding }
-                            }
+                        ShortcutRecorderPill(
+                            label: vm.config.pasteLast.displayString,
+                            isRecording: vm.recordingTarget == .pasteLast,
+                            action: { vm.toggleShortcutRecording(for: .pasteLast) }
                         )
                         if vm.config.pasteLast != .defaultPasteLast {
                             Button("Reset") {
@@ -432,7 +530,7 @@ private struct ShortcutsSettingsView: View {
                 }
             }
 
-            Section("System") {
+            Section {
                 Toggle("Start at login", isOn: Binding(
                     get: { vm.launchAtLogin },
                     set: { vm.toggleLaunchAtLogin($0) }
@@ -449,6 +547,7 @@ private struct ShortcutsSettingsView: View {
                                 vm.refreshPermissions()
                             }
                         }
+                        .buttonBorderShape(.capsule)
                     }
                 }
 
@@ -457,171 +556,53 @@ private struct ShortcutsSettingsView: View {
                         Label("Granted", systemImage: "checkmark.circle.fill")
                             .foregroundStyle(.green)
                     } else {
-                        HStack(spacing: 8) {
-                            Button("Prompt") {
-                                _ = ShortcutManager.hasAccessibilityPermission(prompt: true)
-                            }
-                            Button("Open Settings") {
-                                if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
-                                    NSWorkspace.shared.open(url)
-                                }
-                            }
+                        Button("Grant Access…") {
+                            ShortcutManager.requestAccessibilityAccess()
                         }
+                        .buttonBorderShape(.capsule)
                     }
+                }
+            } header: {
+                Text("System")
+            } footer: {
+                if !vm.hasAccessibility {
+                    Text("In System Settings → Privacy & Security → Accessibility, turn on fishpr (or click + and choose /Applications/fishpr.app). Status updates automatically.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
             }
         }
         .formStyle(.grouped)
         .navigationTitle("Shortcuts")
         .onAppear { vm.refreshPermissions() }
+        .onDisappear { vm.stopShortcutRecording() }
     }
 }
 
-/// AppKit-backed shortcut recorder button wrapped for SwiftUI (no `@State` macro needed).
-private struct ShortcutRecorderControl: NSViewRepresentable {
-    let binding: ShortcutBinding
-    let allowModifierOnly: Bool
-    let onCaptureChanged: (Bool) -> Void
-    let onRecorded: (ShortcutBinding) -> Void
+/// Native SwiftUI shortcut recorder button (adopts macOS 26/27 Liquid Glass styling automatically).
+private struct ShortcutRecorderPill: View {
+    let label: String
+    let isRecording: Bool
+    let action: () -> Void
 
-    func makeNSView(context: Context) -> ShortcutRecorderNSButton {
-        let btn = ShortcutRecorderNSButton()
-        btn.bezelStyle = .rounded
-        btn.setContentHuggingPriority(.required, for: .horizontal)
-        btn.configure(
-            binding: binding,
-            allowModifierOnly: allowModifierOnly,
-            onCaptureChanged: onCaptureChanged,
-            onRecorded: onRecorded
-        )
-        return btn
-    }
-
-    func updateNSView(_ nsView: ShortcutRecorderNSButton, context: Context) {
-        nsView.configure(
-            binding: binding,
-            allowModifierOnly: allowModifierOnly,
-            onCaptureChanged: onCaptureChanged,
-            onRecorded: onRecorded
-        )
-    }
-}
-
-@MainActor
-private final class ShortcutRecorderNSButton: NSButton {
-    private var currentBinding: ShortcutBinding = .defaultPushToTalk
-    private var allowModifierOnly = false
-    private var onCaptureChanged: ((Bool) -> Void)?
-    private var onRecorded: ((ShortcutBinding) -> Void)?
-
-    private var isRecording = false
-    private var monitor: Any?
-    private var pendingModifierKeyCode: UInt16?
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        target = self
-        action = #selector(clicked)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError() }
-
-    override var intrinsicContentSize: NSSize {
-        let base = super.intrinsicContentSize
-        return NSSize(width: max(120, base.width + 12), height: base.height)
-    }
-
-    func configure(
-        binding: ShortcutBinding,
-        allowModifierOnly: Bool,
-        onCaptureChanged: @escaping (Bool) -> Void,
-        onRecorded: @escaping (ShortcutBinding) -> Void
-    ) {
-        self.currentBinding = binding
-        self.allowModifierOnly = allowModifierOnly
-        self.onCaptureChanged = onCaptureChanged
-        self.onRecorded = onRecorded
-        if !isRecording {
-            title = binding.displayString
-        }
-    }
-
-    @objc private func clicked() {
-        if isRecording {
-            stopRecording()
-        } else {
-            startRecording()
-        }
-    }
-
-    private func startRecording() {
-        isRecording = true
-        pendingModifierKeyCode = nil
-        title = "Press shortcut…"
-        contentTintColor = .controlAccentColor
-        onCaptureChanged?(true)
-
-        monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { [weak self] event in
-            guard let self else { return event }
-            let code = event.keyCode
-            let mods = ShortcutManager.modifiers(from: event.modifierFlags)
-
-            if event.type == .keyDown {
-                if code == 53 && mods.isEmpty {
-                    self.stopRecording()
-                    return nil
+    var body: some View {
+        Group {
+            if isRecording {
+                Button(action: action) {
+                    Text("Press shortcut…")
+                        .frame(minWidth: 112)
                 }
-                self.pendingModifierKeyCode = nil
-                guard !ShortcutBinding.isModifierKeyCode(code) else { return nil }
-                let isFnKey = (96...122).contains(code)
-                if !mods.isEmpty || isFnKey {
-                    let recorded = ShortcutBinding(keyCode: code, modifiers: mods, isModifierOnly: false)
-                    self.currentBinding = recorded
-                    self.onRecorded?(recorded)
-                    self.stopRecording()
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
+            } else {
+                Button(action: action) {
+                    Text(label)
+                        .font(.system(.body, design: .rounded).weight(.medium))
+                        .frame(minWidth: 112)
                 }
-                return nil
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.capsule)
             }
-
-            if event.type == .flagsChanged && self.allowModifierOnly && ShortcutBinding.isModifierKeyCode(code) {
-                if let flag = ShortcutBinding.modifierFlag(forModifierKeyCode: code) {
-                    if mods == flag {
-                        self.pendingModifierKeyCode = code
-                    } else if mods.isEmpty, let pending = self.pendingModifierKeyCode, pending == code {
-                        let recorded = ShortcutBinding(keyCode: code, modifiers: [], isModifierOnly: true)
-                        self.currentBinding = recorded
-                        self.onRecorded?(recorded)
-                        self.stopRecording()
-                    } else {
-                        self.pendingModifierKeyCode = nil
-                    }
-                }
-                return nil
-            }
-
-            return event
-        }
-    }
-
-    private func stopRecording() {
-        if let m = monitor {
-            NSEvent.removeMonitor(m)
-            monitor = nil
-        }
-        pendingModifierKeyCode = nil
-        if isRecording {
-            isRecording = false
-            title = currentBinding.displayString
-            contentTintColor = nil
-            onCaptureChanged?(false)
-        }
-    }
-
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        if window == nil {
-            stopRecording()
         }
     }
 }

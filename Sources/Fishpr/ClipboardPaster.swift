@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import Carbon
+import FishprCore
 import Foundation
 
 /// Pastes text into the focused app with Cmd+V while preserving the user's clipboard
@@ -48,7 +49,7 @@ final class ClipboardPaster {
 
     /// Pastes `text` into the currently focused app.
     /// Returns `true` if an app accepted the paste, `false` if nothing took it (so the HUD shows the offer card).
-    func paste(_ text: String) async -> Bool {
+    func paste(_ text: String, smartContext: Bool = true) async -> Bool {
         // 1. Wait for physical modifier keys to be released so Cmd+V isn't turned into Ctrl+Cmd+V etc.
         let released = await waitForModifiersReleased(timeout: 10.0)
         if !released {
@@ -62,12 +63,21 @@ final class ClipboardPaster {
             return false
         }
 
+        // 2.5. Inspect surrounding text via Accessibility to adjust spacing and mid-sentence casing.
+        let textToPaste: String
+        if smartContext {
+            let ctx = Self.readCursorContext()
+            textToPaste = TextContextFormatter.format(text, beforeCursor: ctx.before, afterCursor: ctx.after)
+        } else {
+            textToPaste = text
+        }
+
         // 3. Snapshot the current clipboard contents.
         let pb = NSPasteboard.general
         let saved = snapshot(pb)
 
         // 4. Put lazy item with transient/concealed markers so clipboard managers ignore it.
-        let provider = LeaseProvider(text: text)
+        let provider = LeaseProvider(text: textToPaste)
         let item = NSPasteboardItem()
         item.setData(Data(), forType: Self.transientType)
         item.setData(Data(), forType: Self.concealedType)
@@ -170,6 +180,91 @@ final class ClipboardPaster {
             usleep(12_000)
             up.post(tap: .cghidEventTap)
         }
+    }
+
+    /// Reads up to 16 UTF-16 units before and 4 UTF-16 units after the focused caret via Accessibility.
+    private static func readCursorContext() -> (before: String?, after: String?) {
+        let systemWide = AXUIElementCreateSystemWide()
+        var focusedRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(systemWide, kAXFocusedUIElementAttribute as CFString, &focusedRef) == .success,
+              let focusedRef,
+              CFGetTypeID(focusedRef) == AXUIElementGetTypeID()
+        else { return (nil, nil) }
+
+        let element = focusedRef as! AXUIElement
+
+        var rangeRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &rangeRef) == .success,
+              let rangeRef,
+              CFGetTypeID(rangeRef) == AXValueGetTypeID()
+        else { return (nil, nil) }
+
+        var cfRange = CFRange(location: 0, length: 0)
+        guard AXValueGetValue(rangeRef as! AXValue, .cfRange, &cfRange), cfRange.location >= 0 else {
+            return (nil, nil)
+        }
+
+        var numCharsRef: CFTypeRef?
+        let totalChars: Int? = {
+            if AXUIElementCopyAttributeValue(element, kAXNumberOfCharactersAttribute as CFString, &numCharsRef) == .success,
+               let n = numCharsRef as? NSNumber {
+                return n.intValue
+            }
+            return nil
+        }()
+
+        let beforeStart = max(0, cfRange.location - 16)
+        let beforeLen = cfRange.location - beforeStart
+        let afterStart = cfRange.location + max(0, cfRange.length)
+        let afterLen: Int = {
+            if let total = totalChars {
+                return max(0, min(4, total - afterStart))
+            }
+            return 4
+        }()
+
+        // Fast path: parameterized AXStringForRange avoids copying giant documents.
+        func readRange(loc: Int, len: Int) -> String? {
+            guard len > 0 else { return "" }
+            var r = CFRange(location: loc, length: len)
+            guard let val = AXValueCreate(.cfRange, &r) else { return nil }
+            var strRef: CFTypeRef?
+            let err = AXUIElementCopyParameterizedAttributeValue(
+                element,
+                kAXStringForRangeParameterizedAttribute as CFString,
+                val,
+                &strRef
+            )
+            if err == .success, let s = strRef as? String {
+                return s
+            }
+            return nil
+        }
+
+        let paramBefore = readRange(loc: beforeStart, len: beforeLen)
+        let paramAfter = readRange(loc: afterStart, len: afterLen)
+        if paramBefore != nil || paramAfter != nil {
+            return (paramBefore, paramAfter)
+        }
+
+        // Fallback: read AXValue string directly when small enough.
+        var valueRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXValueAttribute as CFString, &valueRef) == .success,
+              let fullStr = valueRef as? NSString
+        else { return (nil, nil) }
+
+        let len = fullStr.length
+        guard cfRange.location <= len else { return (nil, nil) }
+        let clampedBefore = min(beforeLen, cfRange.location)
+        let beforeStr = clampedBefore > 0
+            ? fullStr.substring(with: NSRange(location: cfRange.location - clampedBefore, length: clampedBefore))
+            : ""
+        let clampedAfterStart = min(afterStart, len)
+        let clampedAfterLen = max(0, min(4, len - clampedAfterStart))
+        let afterStr = clampedAfterLen > 0
+            ? fullStr.substring(with: NSRange(location: clampedAfterStart, length: clampedAfterLen))
+            : ""
+        return (beforeStr, afterStr)
     }
 
     private static func focusedElementAcceptsText() -> Bool {

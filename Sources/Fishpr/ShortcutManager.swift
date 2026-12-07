@@ -18,6 +18,10 @@ final class ShortcutManager: @unchecked Sendable {
     private var stateMachine = ShortcutStateMachine()
     /// Tracks whether the modifier-only or combo push-to-talk key is physically held.
     private var pttActive = false
+    /// For solo-modifier shortcuts in toggle mode, defer firing until clean key-up (no chord key pressed).
+    private var soloModifierPendingToggle = false
+    /// Timestamp when a solo-modifier hold started, used to auto-cancel if the user hits a chord (e.g. ⌥+Tab).
+    private var soloHoldStartedAt: CFAbsoluteTime = 0
     private var pasteLastDown = false
 
     private var eventTap: CFMachPort?
@@ -116,6 +120,7 @@ final class ShortcutManager: @unchecked Sendable {
         paused = isPaused
         if isPaused {
             pttActive = false
+            soloModifierPendingToggle = false
             pasteLastDown = false
             stateMachine = ShortcutStateMachine()
         }
@@ -168,23 +173,66 @@ final class ShortcutManager: @unchecked Sendable {
         // 2. Push-to-Talk shortcut
         if !swallow {
             if ptt.isModifierOnly {
-                if type == .flagsChanged && keyCode == ptt.keyCode,
-                   let flag = ShortcutBinding.modifierFlag(forModifierKeyCode: ptt.keyCode) {
+                let normCode = ShortcutBinding.normalizedModifierKeyCode(keyCode)
+                let normTarget = ShortcutBinding.normalizedModifierKeyCode(ptt.keyCode)
+                if type == .flagsChanged && normCode == normTarget,
+                   let flag = ShortcutBinding.modifierFlag(forModifierKeyCode: normTarget) {
                     let isDown = mods.contains(flag)
                     let extraMods = mods.subtracting(flag)
                     lock.lock()
-                    if isDown && extraMods.isEmpty && !pttActive {
-                        pttActive = true
-                        emitEvent = stateMachine.handle(.pressed, action: .pushToTalk, toggleMode: toggle)
-                    } else if !isDown && pttActive {
+                    if isDown && extraMods.isEmpty && !pttActive && !soloModifierPendingToggle {
+                        if toggle {
+                            // In toggle mode, wait for clean release without another key so chords like ⌥+Tab don't trigger.
+                            soloModifierPendingToggle = true
+                        } else {
+                            pttActive = true
+                            soloHoldStartedAt = CFAbsoluteTimeGetCurrent()
+                            emitEvent = stateMachine.handle(.pressed, action: .pushToTalk, toggleMode: false)
+                        }
+                    } else if !isDown {
+                        if soloModifierPendingToggle {
+                            soloModifierPendingToggle = false
+                            _ = stateMachine.handle(.pressed, action: .pushToTalk, toggleMode: true)
+                            _ = stateMachine.handle(.released, action: .pushToTalk, toggleMode: true)
+                            emitEvent = .toggle
+                        } else if pttActive {
+                            pttActive = false
+                            emitEvent = stateMachine.handle(.released, action: .pushToTalk, toggleMode: false)
+                        }
+                    } else if isDown && !extraMods.isEmpty {
+                        // Another modifier was pressed alongside our solo modifier (chord) -> abort.
+                        if soloModifierPendingToggle {
+                            soloModifierPendingToggle = false
+                        } else if pttActive {
+                            pttActive = false
+                            _ = stateMachine.handle(.released, action: .pushToTalk, toggleMode: false)
+                            emitEvent = .dismiss
+                        }
+                    }
+                    lock.unlock()
+                } else if type == .flagsChanged {
+                    // Different modifier pressed while holding solo modifier -> cancel chord cleanly.
+                    lock.lock()
+                    if soloModifierPendingToggle {
+                        soloModifierPendingToggle = false
+                    } else if pttActive && (CFAbsoluteTimeGetCurrent() - soloHoldStartedAt) < 0.8 {
                         pttActive = false
-                        emitEvent = stateMachine.handle(.released, action: .pushToTalk, toggleMode: toggle)
+                        _ = stateMachine.handle(.released, action: .pushToTalk, toggleMode: false)
+                        emitEvent = .dismiss
                     }
                     lock.unlock()
                 } else if type == .keyDown {
-                    // If user pressed another key while holding a modifier-only PTT (e.g. Option+Tab), cancel hold?
-                    // Leave untouched so regular modifier chords still work if user didn't want PTT — wait:
-                    // PTT already started on press; keep it simple and predictable.
+                    // User pressed a regular key while holding a solo modifier (e.g. Right ⌥ + E, Fn + Delete):
+                    // cancel dictation instead of polluting the app.
+                    lock.lock()
+                    if soloModifierPendingToggle {
+                        soloModifierPendingToggle = false
+                    } else if pttActive {
+                        pttActive = false
+                        _ = stateMachine.handle(.released, action: .pushToTalk, toggleMode: false)
+                        emitEvent = .dismiss
+                    }
+                    lock.unlock()
                 }
             } else {
                 // Modifier + key combo

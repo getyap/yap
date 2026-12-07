@@ -70,7 +70,7 @@ public struct ShortcutBinding: Codable, Hashable, Sendable {
         case 60: return "Right ⇧"
         case 61: return "Right ⌥"
         case 62: return "Right ⌃"
-        case 63: return "Fn"
+        case 63, 179: return "Fn"
         default: return nil
         }
     }
@@ -85,9 +85,14 @@ public struct ShortcutBinding: Codable, Hashable, Sendable {
         case 56, 60: return .shift
         case 58, 61: return .option
         case 59, 62: return .control
-        case 63: return .fn
+        case 63, 179: return .fn
         default: return nil
         }
+    }
+
+    /// Normalizes alternate Globe/Fn hardware key code (179) to canonical Fn (63).
+    public static func normalizedModifierKeyCode(_ keyCode: UInt16) -> UInt16 {
+        keyCode == 179 ? 63 : keyCode
     }
 
     public static func keyName(for keyCode: UInt16) -> String {

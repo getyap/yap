@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APP_NAME="fishpr"
 BUNDLE_ID="io.github.mohiwalla.fishpr"
-VERSION="0.1.0"
+VERSION="${FISHPR_VERSION:-0.2.0}"
 APP_DIR="$ROOT/dist/$APP_NAME.app"
 
 echo "Building release binary..."
@@ -75,21 +75,30 @@ cat > "$APP_DIR/Contents/Info.plist" <<EOF
   <true/>
   <key>NSMicrophoneUsageDescription</key>
   <string>fishpr records audio from your microphone while you hold the dictation shortcut.</string>
+  <key>NSSpeechRecognitionUsageDescription</key>
+  <string>fishpr uses Apple's on-device Speech Recognition as an automatic offline fallback when you are disconnected from the internet.</string>
   <key>NSHighResolutionCapable</key>
   <true/>
 </dict>
 </plist>
 EOF
 
-# Prefer a real local Apple Development identity so macOS TCC preserves Microphone/Accessibility
-# permissions across rebuilds; fall back to ad-hoc signing otherwise.
+# Prefer Developer ID Application (for notarized distribution), then Apple Development
+# (so macOS TCC preserves Microphone/Accessibility across rebuilds), else ad-hoc.
 SIGN_ID="${FISHPR_SIGN_IDENTITY:-}"
+if [[ -z "$SIGN_ID" ]]; then
+  SIGN_ID="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Developer ID Application:/ {print $2; exit}' || true)"
+fi
 if [[ -z "$SIGN_ID" ]]; then
   SIGN_ID="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development:/ {print $2; exit}' || true)"
 fi
 if [[ -n "$SIGN_ID" ]]; then
   echo "Signing $APP_DIR with '$SIGN_ID'..."
-  codesign --force --deep --sign "$SIGN_ID" "$APP_DIR"
+  if [[ "$SIGN_ID" == Developer\ ID\ Application:* ]]; then
+    codesign --force --deep --options runtime --timestamp --sign "$SIGN_ID" "$APP_DIR"
+  else
+    codesign --force --deep --sign "$SIGN_ID" "$APP_DIR"
+  fi
 else
   echo "Ad-hoc signing $APP_DIR..."
   codesign --force --deep --sign - "$APP_DIR"

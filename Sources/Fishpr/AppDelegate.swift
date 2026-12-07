@@ -25,9 +25,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var hud: HudController!
     private var shortcutManager: ShortcutManager!
     private let paster = ClipboardPaster()
+    private let sounds = SoundEffects()
+    private let mediaMuter = MediaMuter()
+    private var audioDevices: AudioDeviceManager!
 
     private var activeRecording: (recorder: AudioRecorder, session: GoogleSpeechSession)?
     private var activeTranscriptionTask: Task<Void, Never>?
+    private var delayedMuteTask: Task<Void, Never>?
     private var failedSamples: [Int16]?
     private var lastTranscript: String?
 
@@ -61,6 +65,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             }
         }
 
+        audioDevices = AudioDeviceManager(selectedUID: config.selectedMicUID)
+
         viewModel = AppViewModel(
             config: config,
             onConfigChanged: { [weak self] newConfig in
@@ -71,8 +77,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             },
             onPageChanged: { [weak self] page in
                 self?.mainWindow?.title = page.rawValue
+            },
+            onRefreshDevices: { [weak self] in
+                self?.audioDevices.refresh(notifySwitch: false)
             }
         )
+        viewModel.inputDevices = audioDevices.devices
+
+        audioDevices.onDevicesChanged = { [weak self] devices in
+            self?.viewModel.inputDevices = devices
+            self?.rebuildMenu()
+        }
+        audioDevices.onActiveDeviceChanged = { [weak self] device in
+            guard let self else { return }
+            self.rebuildMenu()
+            // Match Wispr Flow's MicSwitched mini HUD pill whenever the active audio input changes.
+            if case .idle = self.state {
+                self.hud.showNotice("Using \(device.name)", icon: "mic.fill")
+            }
+        }
 
         // Listen for CLI `--toggle` and `--window` commands from other invocations.
         let dnc = DistributedNotificationCenter.default()
@@ -100,9 +123,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         Task { @MainActor [weak self] in
             guard let self else { return }
             self.openMainWindow()
-            self.viewModel.selectedPage = .shortcuts
+            self.viewModel.selectedPage = .settings
             try? await Task.sleep(nanoseconds: 500_000_000)
-            self.snapshotMainWindow(to: dir.appendingPathComponent("window_shortcuts.png"))
+            self.snapshotMainWindow(to: dir.appendingPathComponent("window_settings.png"))
 
             self.viewModel.selectedPage = .history
             try? await Task.sleep(nanoseconds: 300_000_000)
@@ -134,6 +157,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             try? await Task.sleep(nanoseconds: 150_000_000)
             self.hud.snapshotPNG(to: dir.appendingPathComponent("hud_offer.png"))
 
+            self.hud.showNotice("Using MacBook Pro Microphone", icon: "mic.fill")
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            self.hud.snapshotPNG(to: dir.appendingPathComponent("hud_mic_switched.png"))
+
             NSApp.terminate(nil)
         }
     }
@@ -152,6 +179,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        delayedMuteTask?.cancel()
+        mediaMuter.restore()
         accessibilityPollTimer?.invalidate()
         shortcutManager?.stop()
         if let active = activeRecording {
@@ -308,11 +337,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         modeRoot.submenu = modeSubmenu
         menu.addItem(modeRoot)
 
+        // Microphone submenu
+        let micSubmenu = NSMenu()
+        let autoMic = NSMenuItem(title: "System Default (Auto)", action: #selector(menuSelectMic(_:)), keyEquivalent: "")
+        autoMic.target = self
+        autoMic.representedObject = nil
+        autoMic.state = config.selectedMicUID == nil ? .on : .off
+        micSubmenu.addItem(autoMic)
+        if let devices = audioDevices?.devices, !devices.isEmpty {
+            micSubmenu.addItem(.separator())
+            for dev in devices {
+                let title = dev.isDefault ? "\(dev.name) (Default)" : dev.name
+                let item = NSMenuItem(title: title, action: #selector(menuSelectMic(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = dev.id
+                item.state = config.selectedMicUID == dev.id ? .on : .off
+                micSubmenu.addItem(item)
+            }
+        }
+        let activeMicName = audioDevices?.activeDevice()?.name
+        let micRootTitle = activeMicName.map { "Microphone (\($0))" } ?? "Microphone"
+        let micRoot = NSMenuItem(title: micRootTitle, action: nil, keyEquivalent: "")
+        micRoot.submenu = micSubmenu
+        menu.addItem(micRoot)
+
         menu.addItem(.separator())
 
         let openItem = NSMenuItem(title: "Open fishpr", action: #selector(menuOpenWindow), keyEquivalent: "")
         openItem.target = self
         menu.addItem(openItem)
+
+        let updateItem = NSMenuItem(title: "Check for Updates…", action: #selector(menuCheckForUpdates), keyEquivalent: "")
+        updateItem.target = self
+        menu.addItem(updateItem)
 
         menu.addItem(.separator())
 
@@ -338,9 +395,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         viewModel.updateConfig { $0.shortcutMode = .toggle }
     }
 
+    @objc private func menuSelectMic(_ sender: NSMenuItem) {
+        let uid = sender.representedObject as? String
+        viewModel.updateConfig { $0.selectedMicUID = uid }
+    }
+
+    @objc private func menuCheckForUpdates() {
+        viewModel.selectedPage = .settings
+        openMainWindow()
+        viewModel.checkForUpdates()
+    }
+
     private func applyConfig(_ newConfig: AppConfig) {
+        let micChanged = (config.selectedMicUID != newConfig.selectedMicUID)
         config = newConfig
         shortcutManager.update(config: newConfig)
+        if micChanged {
+            audioDevices.setSelectedUID(newConfig.selectedMicUID, notifyIfChanged: true)
+        }
         rebuildMenu()
     }
 
@@ -477,8 +549,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private func beginCapture() {
         failedSamples = nil
         let session = GoogleSpeechSession()
+        let targetDeviceID = audioDevices.activeDevice()?.deviceID
         do {
             let recorder = try AudioRecorder.start(
+                deviceID: targetDeviceID,
                 onChunk: { chunk in
                     session.sendAudio(chunk)
                 },
@@ -490,8 +564,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             )
             activeRecording = (recorder, session)
             setState(.recording)
+
+            if config.soundEffectsEnabled {
+                sounds.playStart()
+            }
+            delayedMuteTask?.cancel()
+            if config.muteMediaWhileDictating {
+                if config.soundEffectsEnabled {
+                    // Let the subtle start pop finish before muting output.
+                    delayedMuteTask = Task { @MainActor [weak self] in
+                        try? await Task.sleep(nanoseconds: 80_000_000)
+                        guard !Task.isCancelled, let self, case .recording = self.state else { return }
+                        self.mediaMuter.muteForDictation()
+                    }
+                } else {
+                    mediaMuter.muteForDictation()
+                }
+            }
         } catch {
             session.cancel()
+            mediaMuter.restore()
             fputs("fishpr: couldn't start recording: \(error.localizedDescription)\n", stderr)
             setState(.failed(.error))
         }
@@ -500,6 +592,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private func stopRecordingAndTranscribe() {
         guard let (recorder, session) = activeRecording else { return }
         activeRecording = nil
+        delayedMuteTask?.cancel()
+        delayedMuteTask = nil
+        mediaMuter.restore()
+        if config.soundEffectsEnabled {
+            sounds.playStop()
+        }
         setState(.transcribing)
         do {
             let samples = try recorder.stop()
@@ -515,6 +613,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private func cancelRecording() {
         guard let (recorder, session) = activeRecording else { return }
         activeRecording = nil
+        delayedMuteTask?.cancel()
+        delayedMuteTask = nil
+        mediaMuter.restore()
         session.cancel()
         if let samples = try? recorder.stop() {
             failedSamples = samples
@@ -561,7 +662,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                     }
                 }
 
-                let text = try await session.finish()
+                let text: String
+                do {
+                    text = try await session.finish()
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    if Task.isCancelled { return }
+                    guard self.config.offlineFallbackEnabled else {
+                        throw error
+                    }
+                    fputs("fishpr: Google speech failed (\(error.localizedDescription)), trying on-device Apple Speech fallback...\n", stderr)
+                    text = try await OfflineSpeechTranscriber.transcribe(samples: samples)
+                }
                 if Task.isCancelled { return }
 
                 let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -600,7 +713,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     private func deliver(_ text: String) async {
-        let pasted = await paster.paste(text)
+        let pasted = await paster.paste(text, smartContext: config.smartContextFormatting)
         if pasted {
             setState(.idle)
         } else {

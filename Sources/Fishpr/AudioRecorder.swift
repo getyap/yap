@@ -1,4 +1,6 @@
+import AudioToolbox
 import AVFoundation
+import CoreAudio
 import FishprCore
 import Foundation
 
@@ -48,11 +50,28 @@ final class AudioRecorder: @unchecked Sendable {
     }
 
     static func start(
+        deviceID: AudioDeviceID? = nil,
         onChunk: @escaping @Sendable (Data) -> Void,
         onLevel: @escaping @Sendable (Float) -> Void
     ) throws -> AudioRecorder {
         let recorder = AudioRecorder()
         let inputNode = recorder.engine.inputNode
+
+        // Pin a specific CoreAudio input device if requested (avoids switching Bluetooth headphones to HFP).
+        if var devID = deviceID, devID != AudioDeviceID(kAudioObjectUnknown), let audioUnit = inputNode.audioUnit {
+            let status = AudioUnitSetProperty(
+                audioUnit,
+                kAudioOutputUnitProperty_CurrentDevice,
+                kAudioUnitScope_Global,
+                0,
+                &devID,
+                UInt32(MemoryLayout<AudioDeviceID>.size)
+            )
+            if status != noErr {
+                fputs("fishpr: couldn't bind input device \(devID) (OSStatus \(status)), using default\n", stderr)
+            }
+        }
+
         let inputFormat = inputNode.outputFormat(forBus: 0)
         guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
             throw RecorderError.invalidInputFormat

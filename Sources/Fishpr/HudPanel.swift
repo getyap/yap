@@ -105,6 +105,14 @@ final class HudController {
         reportVisible(true)
     }
 
+    func showNotice(_ text: String, icon: String = "mic.fill") {
+        ensureRunning()
+        view.setNotice(text, icon: icon)
+        positionPanel(size: view.desiredSurfaceSize)
+        panel.orderFrontRegardless()
+        reportVisible(true)
+    }
+
     func hide() {
         view.beginHide()
         reportVisible(false)
@@ -177,6 +185,7 @@ private final class HudCanvasView: NSView {
         case busy
         case failed
         case offer
+        case notice
     }
 
     enum Phase: Equatable {
@@ -231,7 +240,7 @@ private final class HudCanvasView: NSView {
     private static let colDestructive500 = CGColor(srgbRed: 0xEE / 255.0, green: 0x6A / 255.0, blue: 0x6A / 255.0, alpha: 1)
     private static let colVast950CG = CGColor(srgbRed: 0x1A / 255.0, green: 0x1A / 255.0, blue: 0x1A / 255.0, alpha: 1)
 
-    // Exact Wispr Flow Copy Card (module 27937)
+    // Exact Wispr Flow Copy Card (module 27937) & Mini Notice Pill (variant: "mini", MicSwitched)
     private static let cardW: CGFloat = 380
     private static let cardPad: CGFloat = 16
     private static let cardRadius: CGFloat = 24
@@ -245,19 +254,27 @@ private final class HudCanvasView: NSView {
     private static let cardCopyIcon: CGFloat = 13
     private static let cardCopyGap: CGFloat = 6
 
+    private static let noticeH: CGFloat = 44        // 12px top + 20px line + 12px bottom
+    private static let noticeRadius: CGFloat = 20   // ik.mini = 20
+    private static let noticePadX: CGFloat = 16
+    private static let noticeMaxW: CGFloat = 440
+    private static let noticeGap: CGFloat = 8
+    private static let noticeSecs: CGFloat = 2.8
+
     // Exact Wispr Flow typography
     private static let pillLabelFont = NSFont.systemFont(ofSize: 12, weight: .medium)
     private static let cardHintFont = NSFont.systemFont(ofSize: 12, weight: .regular)
     private static let cardBodyFont = NSFont.systemFont(ofSize: 14, weight: .regular)
     private static let cardCopyFont = NSFont.systemFont(ofSize: 14, weight: .semibold)
+    private static let noticeFont = NSFont.systemFont(ofSize: 14, weight: .regular)
 
-    private static let copySymbol: NSImage? = makeButtonSymbol("doc.on.doc", pointSize: 12.5)
-    private static let copiedSymbol: NSImage? = makeButtonSymbol("checkmark", pointSize: 12.5)
+    private static let copySymbol: NSImage? = makeButtonSymbol("doc.on.doc", pointSize: 12.5, color: colSand600)
+    private static let copiedSymbol: NSImage? = makeButtonSymbol("checkmark", pointSize: 12.5, color: colSand600)
 
-    private static func makeButtonSymbol(_ name: String, pointSize: CGFloat) -> NSImage? {
+    private static func makeButtonSymbol(_ name: String, pointSize: CGFloat, color: NSColor) -> NSImage? {
         guard let base = NSImage(systemSymbolName: name, accessibilityDescription: nil) else { return nil }
         let config = NSImage.SymbolConfiguration(pointSize: pointSize, weight: .semibold)
-            .applying(NSImage.SymbolConfiguration(paletteColors: [colSand600]))
+            .applying(NSImage.SymbolConfiguration(paletteColors: [color]))
         return base.withSymbolConfiguration(config)
     }
 
@@ -309,6 +326,9 @@ private final class HudCanvasView: NSView {
 
     private var cardLines: [String] = []
     private var cardHeight: CGFloat = 136
+    private var noticeText: String = ""
+    private var noticeSymbol: NSImage?
+    private var noticeWidth: CGFloat = 180
 
     override var isFlipped: Bool { true }
 
@@ -340,6 +360,9 @@ private final class HudCanvasView: NSView {
         if mode == .offer {
             return CGSize(width: ceil(Self.cardW + 2 * Self.shadowPad), height: ceil(cardHeight + 2 * Self.shadowPad))
         }
+        if mode == .notice {
+            return CGSize(width: ceil(noticeWidth + 2 * Self.shadowPad), height: ceil(Self.noticeH + 2 * Self.shadowPad))
+        }
         let labelW = max(
             Self.textWidth("No speech detected", font: Self.pillLabelFont),
             Self.textWidth("Cancelled", font: Self.pillLabelFont)
@@ -358,6 +381,7 @@ private final class HudCanvasView: NSView {
     func setMode(_ newMode: Mode) {
         let wasHidden = (phase == .hidden)
         let wasOffer = (mode == .offer)
+        let wasNotice = (mode == .notice)
         let wasRecording = (mode == .recording)
 
         if wasRecording && newMode == .busy {
@@ -376,13 +400,15 @@ private final class HudCanvasView: NSView {
             limit = (failure == .cancelled) ? Self.cancelledSecs : Self.retrySecs
         case .offer:
             limit = Self.offerSecs
+        case .notice:
+            limit = Self.noticeSecs
         case .recording, .busy:
             break
         }
         countdown = limit
 
         let now = CFAbsoluteTimeGetCurrent()
-        if wasHidden || (wasOffer && newMode != .offer) {
+        if wasHidden || (wasOffer && newMode != .offer) || (wasNotice != (newMode == .notice)) {
             phase = .entering
             since = now
             started = now
@@ -419,6 +445,17 @@ private final class HudCanvasView: NSView {
         setMode(.offer)
     }
 
+    func setNotice(_ text: String, icon: String = "mic.fill") {
+        let sym = Self.makeButtonSymbol(icon, pointSize: 13.5, color: Self.colSand50)
+        noticeSymbol = sym
+        let iconW = sym?.size.width ?? 0
+        let maxTextW = Self.noticeMaxW - 2 * Self.noticePadX - (iconW > 0 ? iconW + Self.noticeGap : 0)
+        noticeText = Self.truncateSingleLine(text, font: Self.noticeFont, maxWidth: maxTextW)
+        let textW = Self.textWidth(noticeText, font: Self.noticeFont)
+        noticeWidth = min(Self.noticeMaxW, ceil(2 * Self.noticePadX + (iconW > 0 ? iconW + Self.noticeGap : 0) + textW))
+        setMode(.notice)
+    }
+
     func settleForSnapshot() {
         phase = .shown
         level = targetLevel
@@ -449,7 +486,7 @@ private final class HudCanvasView: NSView {
         let dt = min(0.1, max(0.001, CGFloat(now - lastFrame)))
         lastFrame = now
 
-        if (mode == .failed || mode == .offer) && phase != .leaving && !hovered {
+        if (mode == .failed || mode == .offer || mode == .notice) && phase != .leaving && !hovered {
             countdown -= dt
             if countdown <= 0 {
                 beginHide()
@@ -606,10 +643,14 @@ private final class HudCanvasView: NSView {
         ctx.setAlpha(max(0, min(1, opacity)))
 
         let leftFraction = max(0, min(1, countdown / max(0.01, limit)))
-        if growMix > 0.001 {
-            drawCard(ctx: ctx, scale: scale, drop: drop, left: leftFraction)
+        if mode == .notice {
+            drawNotice(ctx: ctx, scale: scale, drop: drop)
+        } else {
+            if growMix > 0.001 {
+                drawCard(ctx: ctx, scale: scale, drop: drop, left: leftFraction)
+            }
+            drawPill(ctx: ctx, time: time, scale: scale, drop: drop, left: leftFraction)
         }
-        drawPill(ctx: ctx, time: time, scale: scale, drop: drop, left: leftFraction)
         ctx.restoreGState()
     }
 
@@ -790,6 +831,26 @@ private final class HudCanvasView: NSView {
             ctx.addArc(center: center, radius: radius, startAngle: a0, endAngle: a1, clockwise: false)
             ctx.strokePath()
         }
+    }
+
+    private func drawNotice(ctx: CGContext, scale: CGFloat, drop: CGFloat) {
+        let w = noticeWidth
+        let h = Self.noticeH
+        ctx.saveGState()
+        ctx.translateBy(x: bounds.width / 2, y: bounds.height - Self.shadowPad - h / 2 + drop)
+        ctx.scaleBy(x: scale, y: scale)
+        ctx.translateBy(x: -w / 2, y: -h / 2)
+
+        drawPillBody(ctx: ctx, w: w, h: h, r: Self.noticeRadius, borderColor: Self.colVast900, shadowBlur: 14, shadowY: 3, shadowAlpha: 0.44)
+
+        var x = Self.noticePadX
+        if let sym = noticeSymbol {
+            let iconRect = CGRect(x: x, y: (h - sym.size.height) / 2, width: sym.size.width, height: sym.size.height)
+            sym.draw(in: iconRect, from: .zero, operation: .sourceOver, fraction: 1.0, respectFlipped: true, hints: nil)
+            x += sym.size.width + Self.noticeGap
+        }
+        drawText(noticeText, font: Self.noticeFont, color: Self.colSand50, at: CGPoint(x: x, y: h / 2))
+        ctx.restoreGState()
     }
 
     private func drawCard(ctx: CGContext, scale: CGFloat, drop: CGFloat, left: CGFloat) {
@@ -985,6 +1046,15 @@ private final class HudCanvasView: NSView {
 
     private static func textWidth(_ text: String, font: NSFont) -> CGFloat {
         NSAttributedString(string: text, attributes: [.font: font]).size().width
+    }
+
+    private static func truncateSingleLine(_ text: String, font: NSFont, maxWidth: CGFloat) -> String {
+        if textWidth(text, font: font) <= maxWidth { return text }
+        var s = text
+        while !s.isEmpty && textWidth("\(s.trimmingCharacters(in: .whitespaces))…", font: font) > maxWidth {
+            s.removeLast()
+        }
+        return "\(s.trimmingCharacters(in: .whitespaces))…"
     }
 
     private static func wrapText(_ text: String, font: NSFont, maxWidth: CGFloat, maxLines: Int) -> [String] {

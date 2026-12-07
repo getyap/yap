@@ -201,8 +201,47 @@ runTest("config JSON round-trip") {
     cfg.shortcutMode = .toggle
     cfg.pushToTalk = ShortcutBinding(keyCode: 61, isModifierOnly: true)
     cfg.confirmDelete = false
+    cfg.selectedMicUID = "BuiltInMicrophoneDevice"
+    cfg.soundEffectsEnabled = false
+    cfg.muteMediaWhileDictating = false
+    cfg.offlineFallbackEnabled = false
+    cfg.smartContextFormatting = false
     try ConfigStore.save(cfg, to: tmpFile)
     expect(ConfigStore.load(from: tmpFile) == cfg, "config round-trips cleanly")
+
+    // Legacy v0.1.0 config without new fields still decodes with defaults.
+    let legacyJSON = """
+    {"confirmDelete":false,"pasteLast":{"isModifierOnly":false,"keyCode":9,"modifiers":3},"pushToTalk":{"isModifierOnly":false,"keyCode":49,"modifiers":1},"shortcutMode":"hold"}
+    """
+    try Data(legacyJSON.utf8).write(to: tmpFile)
+    let loadedLegacy = ConfigStore.load(from: tmpFile)
+    expect(loadedLegacy.confirmDelete == false, "legacy confirmDelete preserved")
+    expect(loadedLegacy.selectedMicUID == nil, "legacy selectedMicUID defaults to nil")
+    expect(loadedLegacy.soundEffectsEnabled == true, "legacy soundEffectsEnabled defaults to true")
+    expect(loadedLegacy.muteMediaWhileDictating == true, "legacy muteMediaWhileDictating defaults to true")
+    expect(loadedLegacy.offlineFallbackEnabled == true, "legacy offlineFallbackEnabled defaults to true")
+    expect(loadedLegacy.smartContextFormatting == true, "legacy smartContextFormatting defaults to true")
+}
+
+runTest("solo modifier Fn normalization") {
+    expect(ShortcutBinding.normalizedModifierKeyCode(179) == 63, "alternate Globe keyCode normalizes to 63")
+    expect(ShortcutBinding.isModifierKeyCode(179), "179 recognized as modifier key")
+    expect(ShortcutBinding(keyCode: 63, isModifierOnly: true).displayString == "Fn", "Fn displays cleanly")
+    expect(ShortcutBinding(keyCode: 179, isModifierOnly: true).displayString == "Fn", "179 displays as Fn")
+}
+
+runTest("cursor context smart spacing and capitalization") {
+    expect(TextContextFormatter.format("Hello world", beforeCursor: nil, afterCursor: nil) == "Hello world", "no context leaves text unchanged")
+    expect(TextContextFormatter.format("Hello world", beforeCursor: "", afterCursor: "") == "Hello world", "empty field keeps capital")
+    expect(TextContextFormatter.format("Hello world", beforeCursor: "First sentence. ", afterCursor: "") == "Hello world", "after period keeps capital")
+    expect(TextContextFormatter.format("Hello world", beforeCursor: "First line.\n", afterCursor: "") == "Hello world", "after newline keeps capital")
+    expect(TextContextFormatter.format("World", beforeCursor: "Hello", afterCursor: "") == " world", "inserts leading space and lowercases mid-sentence")
+    expect(TextContextFormatter.format("World", beforeCursor: "Hello ", afterCursor: "today") == "world ", "inserts trailing space when followed by word")
+    expect(TextContextFormatter.format("World", beforeCursor: "Hello ", afterCursor: ".") == "world", "no trailing space before period")
+    expect(TextContextFormatter.format("I'm here", beforeCursor: "Hello, ", afterCursor: "") == "I'm here", "preserves pronoun I'm mid-sentence")
+    expect(TextContextFormatter.format("API key", beforeCursor: "the ", afterCursor: "") == "API key", "preserves acronym API mid-sentence")
+    expect(TextContextFormatter.format("GitHub repo", beforeCursor: "my ", afterCursor: "") == "GitHub repo", "preserves PascalCase mid-sentence")
+    expect(TextContextFormatter.format("Test", beforeCursor: "(", afterCursor: ")") == "test", "no space inside parens")
 }
 
 // Optional live streaming test: `swift run FishprTests --live /path/to/16khz-mono-s16le.pcm`

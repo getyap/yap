@@ -25,7 +25,9 @@ enum ShortcutTarget: Equatable {
 
 @MainActor
 final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
-    @Published var selectedPage: SidebarPage = .history
+    @Published var selectedPage: SidebarPage = .history {
+        didSet { onPageChanged(selectedPage) }
+    }
     @Published var entries: [HistoryEntry] = []
     @Published var playingID: String?
     @Published var selectedID: String?
@@ -45,15 +47,18 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     private var pendingModifierKeyCode: UInt16?
     private let onConfigChanged: (AppConfig) -> Void
     private let onShortcutCaptureChanged: (Bool) -> Void
+    private let onPageChanged: (SidebarPage) -> Void
 
     init(
         config: AppConfig,
         onConfigChanged: @escaping (AppConfig) -> Void,
-        onShortcutCaptureChanged: @escaping (Bool) -> Void
+        onShortcutCaptureChanged: @escaping (Bool) -> Void,
+        onPageChanged: @escaping (SidebarPage) -> Void = { _ in }
     ) {
         self.config = config
         self.onConfigChanged = onConfigChanged
         self.onShortcutCaptureChanged = onShortcutCaptureChanged
+        self.onPageChanged = onPageChanged
         super.init()
         reloadHistory()
     }
@@ -291,22 +296,50 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     }
 }
 
-struct MainWindowView: View {
+/// Builds a native AppKit `NSSplitViewController` so macOS 26/27 renders the floating
+/// Liquid Glass sidebar and unified titlebar chrome (identical to System Settings).
+@MainActor
+func makeMainSplitViewController(vm: AppViewModel) -> NSSplitViewController {
+    let split = NSSplitViewController()
+    split.splitView.isVertical = true
+
+    let sidebarVC = NSHostingController(rootView: SidebarListView(vm: vm))
+    let sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebarVC)
+    sidebarItem.canCollapse = false
+    sidebarItem.minimumThickness = 170
+    sidebarItem.maximumThickness = 220
+    sidebarItem.allowsFullHeightLayout = true
+
+    let detailVC = NSHostingController(rootView: DetailContainerView(vm: vm))
+    let detailItem = NSSplitViewItem(viewController: detailVC)
+    detailItem.minimumThickness = 420
+    detailItem.allowsFullHeightLayout = true
+
+    split.addSplitViewItem(sidebarItem)
+    split.addSplitViewItem(detailItem)
+    return split
+}
+
+private struct SidebarListView: View {
     @ObservedObject var vm: AppViewModel
-    let appIcon: NSImage?
 
     var body: some View {
-        NavigationSplitView {
-            List(SidebarPage.allCases, selection: Binding(
-                get: { vm.selectedPage },
-                set: { if let p = $0 { vm.selectedPage = p } }
-            )) { page in
-                Label(page.rawValue, systemImage: page.icon)
-                    .tag(page)
-            }
-            .listStyle(.sidebar)
-            .navigationSplitViewColumnWidth(min: 160, ideal: 180, max: 220)
-        } detail: {
+        List(SidebarPage.allCases, selection: Binding(
+            get: { vm.selectedPage },
+            set: { if let p = $0 { vm.selectedPage = p } }
+        )) { page in
+            Label(page.rawValue, systemImage: page.icon)
+                .tag(page)
+        }
+        .listStyle(.sidebar)
+    }
+}
+
+private struct DetailContainerView: View {
+    @ObservedObject var vm: AppViewModel
+
+    var body: some View {
+        Group {
             switch vm.selectedPage {
             case .history:
                 HistoryView(vm: vm)
@@ -314,7 +347,7 @@ struct MainWindowView: View {
                 ShortcutsSettingsView(vm: vm)
             }
         }
-        .frame(minWidth: 620, minHeight: 420)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear {
             vm.reloadHistory()
             vm.refreshPermissions()
@@ -543,8 +576,13 @@ private struct ShortcutsSettingsView: View {
                     } else {
                         Button("Grant Access…") {
                             Task {
-                                _ = await AudioRecorder.checkPermission()
-                                vm.refreshPermissions()
+                                let status = AVCaptureDevice.authorizationStatus(for: .audio)
+                                if status == .notDetermined {
+                                    _ = await AudioRecorder.checkPermission()
+                                    vm.refreshPermissions()
+                                } else if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") {
+                                    NSWorkspace.shared.open(url)
+                                }
                             }
                         }
                         .buttonBorderShape(.capsule)
@@ -566,7 +604,7 @@ private struct ShortcutsSettingsView: View {
                 Text("System")
             } footer: {
                 if !vm.hasAccessibility {
-                    Text("In System Settings → Privacy & Security → Accessibility, turn on fishpr (or click + and choose /Applications/fishpr.app). Status updates automatically.")
+                    Text("In System Settings → Privacy & Security → Accessibility (or System & App Protection Override), click + → fishpr.app → choose \"Override System Protections\" (not \"Choose Apps\"). Status updates automatically.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }

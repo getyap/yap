@@ -67,6 +67,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             },
             onShortcutCaptureChanged: { [weak self] capturing in
                 self?.shortcutManager?.setPaused(capturing)
+            },
+            onPageChanged: { [weak self] page in
+                self?.mainWindow?.title = page.rawValue
             }
         )
 
@@ -288,11 +291,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             return
         }
 
-        let rootView = MainWindowView(vm: viewModel, appIcon: appLogo)
-        let hosting = NSHostingController(rootView: rootView)
-        let window = NSWindow(contentViewController: hosting)
-        window.title = "fishpr"
-        window.setContentSize(NSSize(width: 720, height: 500))
+        let splitVC = makeMainSplitViewController(vm: viewModel)
+        let window = NSWindow(contentViewController: splitVC)
+        window.title = viewModel.selectedPage.rawValue
+        window.setContentSize(NSSize(width: 720, height: 560))
+        window.minSize = NSSize(width: 600, height: 480)
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
         window.toolbar = NSToolbar(identifier: "fishpr.main.toolbar")
         window.toolbarStyle = .unified

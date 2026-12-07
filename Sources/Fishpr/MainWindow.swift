@@ -680,7 +680,7 @@ private struct SettingsView: View {
             } header: {
                 Text("Dictation Shortcuts")
             } footer: {
-                Text("Hold Push to talk to dictate, or tap Hands-free to start and stop. If both share a modifier (like Fn and Fn+Space), pressing the second key mid-hold locks into hands-free.")
+                Text("Hold Push to talk to dictate, or press Hands-free to lock in and stop. If Hands-free extends Push to talk (like Fn → Fn+Space, or Fn+Space → +⌃), adding the extra key mid-hold locks into hands-free—press either shortcut again to finish.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }

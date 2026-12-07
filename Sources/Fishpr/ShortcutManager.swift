@@ -21,8 +21,11 @@ final class ShortcutManager: @unchecked Sendable {
     private var pttActive = false
     /// Timestamp when a solo-modifier hold started (used for chord-abort protection).
     private var soloHoldStartedAt: CFAbsoluteTime = 0
-    /// Tracks whether a combo Hands-Free key is down so its keyUp is cleanly swallowed.
+    /// Tracks whether a combo Hands-Free key is down so its keyUp/autorepeats are cleanly swallowed.
     private var handsFreeComboDown = false
+    /// Tracks currently held non-modifier keyCodes so adding a modifier mid-hold (e.g. Fn+Space -> +⌃)
+    /// matches a combo Hands-Free shortcut on `flagsChanged` without requiring a new keyDown.
+    private var heldKeyCodes: Set<UInt16> = []
     /// Tracks a solo-modifier Hands-Free press until clean release without any chord key.
     private var handsFreeSoloPending = false
     private var pasteLastDown = false
@@ -125,6 +128,7 @@ final class ShortcutManager: @unchecked Sendable {
             pttActive = false
             handsFreeComboDown = false
             handsFreeSoloPending = false
+            heldKeyCodes.removeAll()
             pasteLastDown = false
             stateMachine = ShortcutStateMachine()
         }
@@ -154,6 +158,12 @@ final class ShortcutManager: @unchecked Sendable {
         let hf = handsFree
         let paste = pasteLast
         let visible = hudVisible
+        if type == .keyDown && !ShortcutBinding.isModifierKeyCode(keyCode) {
+            heldKeyCodes.insert(keyCode)
+        } else if type == .keyUp {
+            heldKeyCodes.remove(keyCode)
+        }
+        let currentHeldKeys = heldKeyCodes
         lock.unlock()
 
         var emitEvent: FishprEvent?
@@ -174,7 +184,8 @@ final class ShortcutManager: @unchecked Sendable {
             }
         }
 
-        // 2. Hands-Free shortcut (checked before Push-to-Talk so e.g. Fn -> Fn+Space locks in cleanly)
+        // 2. Hands-Free shortcut (checked before Push-to-Talk so lock-in works both when adding a key
+        //    like Fn -> Fn+Space AND when adding a modifier mid-hold like Fn+Space -> +⌃)
         if !swallow, let hf {
             if hf.isModifierOnly {
                 let normCode = ShortcutBinding.normalizedModifierKeyCode(keyCode)
@@ -205,11 +216,27 @@ final class ShortcutManager: @unchecked Sendable {
                     if !isRepeat {
                         lock.lock()
                         handsFreeComboDown = true
-                        // Disarm active Push-to-Talk hold so releasing the shared modifier won't fire .stopHold.
+                        // Disarm active Push-to-Talk hold so releasing the shared keys won't fire .stopHold.
                         pttActive = false
                         emitEvent = stateMachine.handle(.pressed, action: .handsFree)
                         lock.unlock()
                     }
+                } else if type == .flagsChanged && currentHeldKeys.contains(hf.keyCode) && mods == hf.modifiers {
+                    // User held Push-to-Talk combo (e.g. Fn+Space) and added a modifier (e.g. ⌃) -> lock into Hands-Free!
+                    lock.lock()
+                    if !handsFreeComboDown {
+                        handsFreeComboDown = true
+                        pttActive = false
+                        emitEvent = stateMachine.handle(.pressed, action: .handsFree)
+                    }
+                    lock.unlock()
+                } else if type == .keyDown && isRepeat && keyCode == hf.keyCode {
+                    // Swallow lingering autorepeats while user releases keys after locking into Hands-Free.
+                    lock.lock()
+                    if handsFreeComboDown {
+                        swallow = true
+                    }
+                    lock.unlock()
                 } else if type == .keyUp && keyCode == hf.keyCode {
                     lock.lock()
                     if handsFreeComboDown {
@@ -222,7 +249,7 @@ final class ShortcutManager: @unchecked Sendable {
         }
 
         // 3. Push-to-Talk (hold) shortcut
-        if !swallow, let ptt {
+        if !swallow && emitEvent == nil, let ptt {
             if ptt.isModifierOnly {
                 let normCode = ShortcutBinding.normalizedModifierKeyCode(keyCode)
                 let normPTT = ShortcutBinding.normalizedModifierKeyCode(ptt.keyCode)
@@ -277,6 +304,10 @@ final class ShortcutManager: @unchecked Sendable {
                         emitEvent = stateMachine.handle(.pressed, action: .pushToTalk)
                         lock.unlock()
                     }
+                } else if type == .keyDown && isRepeat && keyCode == ptt.keyCode {
+                    lock.lock()
+                    if pttActive { swallow = true }
+                    lock.unlock()
                 } else if type == .keyUp && keyCode == ptt.keyCode {
                     lock.lock()
                     if pttActive {

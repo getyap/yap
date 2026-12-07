@@ -457,7 +457,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             switch state {
             case .idle, .failed:
                 startRecording(handsFree: false)
-            case .recording, .transcribing:
+            case .recording(let handsFree):
+                if handsFree {
+                    // Pressing Push-to-Talk again while in Hands-Free mode stops and transcribes (matching Wispr Flow).
+                    stopRecordingAndTranscribe()
+                }
+            case .transcribing:
                 break
             }
 

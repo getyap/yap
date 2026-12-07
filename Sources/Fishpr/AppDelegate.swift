@@ -108,10 +108,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             try? await Task.sleep(nanoseconds: 300_000_000)
             self.snapshotMainWindow(to: dir.appendingPathComponent("window_history.png"))
 
-            self.hud.show()
-            self.hud.setLevel(0.75)
+            self.hud.show(isToggleMode: false)
+            self.hud.setLevel(0.65)
             try? await Task.sleep(nanoseconds: 150_000_000)
-            self.hud.snapshotPNG(to: dir.appendingPathComponent("hud_recording.png"))
+            self.hud.snapshotPNG(to: dir.appendingPathComponent("hud_recording_hold.png"))
+
+            self.hud.show(isToggleMode: true)
+            self.hud.setLevel(0.65)
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            self.hud.snapshotPNG(to: dir.appendingPathComponent("hud_recording_toggle.png"))
 
             self.hud.busy()
             try? await Task.sleep(nanoseconds: 150_000_000)
@@ -120,6 +125,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             self.hud.fail(.noSpeech)
             try? await Task.sleep(nanoseconds: 150_000_000)
             self.hud.snapshotPNG(to: dir.appendingPathComponent("hud_nospeech.png"))
+
+            self.hud.fail(.error)
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            self.hud.snapshotPNG(to: dir.appendingPathComponent("hud_error.png"))
 
             self.hud.offer("Hey, this is a quick dictation test to verify the floating HUD card on macOS.")
             try? await Task.sleep(nanoseconds: 150_000_000)
@@ -379,7 +388,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         case .idle:
             hud.hide()
         case .recording:
-            hud.show()
+            hud.show(isToggleMode: config.shortcutMode.isToggle)
         case .transcribing:
             hud.busy()
         case .failed(let why):

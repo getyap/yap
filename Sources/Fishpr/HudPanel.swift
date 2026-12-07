@@ -9,7 +9,8 @@ enum HudFailure: Equatable {
     case cancelled
 }
 
-/// Floating, non-activating macOS HUD overlay replicating srafis/fishpr's bottom pill and offer card.
+/// Floating, non-activating macOS HUD overlay modeled pixel-for-pixel after Wispr Flow's
+/// bottom Flow Bar pill and copy card (with the fishpr shark logo).
 @MainActor
 final class HudController {
     private let panel: NSPanel
@@ -28,7 +29,7 @@ final class HudController {
         self.onVisibilityChanged = onVisibilityChanged
 
         let panel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 424, height: 240),
+            contentRect: NSRect(x: 0, y: 0, width: 420, height: 220),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -48,6 +49,12 @@ final class HudController {
         self.panel = panel
         self.view = view
 
+        view.onCancel = { [weak self] in
+            self?.onEvent(.dismiss)
+        }
+        view.onStop = { [weak self] in
+            self?.onEvent(.stop)
+        }
         view.onRetry = { [weak self] in
             self?.onEvent(.retry)
             self?.busy()
@@ -66,9 +73,9 @@ final class HudController {
         }
     }
 
-    func show() {
+    func show(isToggleMode: Bool = false) {
         ensureRunning()
-        view.setMode(.recording)
+        view.setRecording(isToggleMode: isToggleMode)
         positionPanel(size: view.desiredSurfaceSize)
         panel.orderFrontRegardless()
         reportVisible(true)
@@ -108,7 +115,6 @@ final class HudController {
     }
 
     func snapshotPNG(to url: URL) {
-        // Advance animation clock so entrance/morph settles cleanly for visual verification.
         view.settleForSnapshot()
         view.layoutSubtreeIfNeeded()
         let bounds = view.bounds
@@ -147,13 +153,14 @@ final class HudController {
     }
 
     private func positionPanel(size: CGSize) {
-        // Prefer the screen containing the mouse pointer (active workspace display).
         let mouse = NSEvent.mouseLocation
         let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main ?? NSScreen.screens.first
-        guard let frame = screen?.frame else { return }
-        let bottomMargin: CGFloat = 96 - HudCanvasView.margin
-        let x = round(frame.midX - size.width / 2.0)
-        let y = round(frame.minY + bottomMargin)
+        guard let screen else { return }
+        // Anchor cleanly just above the Dock / visible bottom edge (matching Wispr Flow's bottom bar).
+        let visibleBottom = screen.visibleFrame.minY
+        let bottomInset: CGFloat = 14 - HudCanvasView.shadowPad
+        let x = round(screen.frame.midX - size.width / 2.0)
+        let y = round(visibleBottom + bottomInset)
         let rect = NSRect(x: x, y: y, width: size.width, height: size.height)
         if panel.frame != rect {
             panel.setFrame(rect, display: false)
@@ -162,7 +169,7 @@ final class HudController {
     }
 }
 
-// MARK: - CoreGraphics Canvas View (exact visual parity with srafis/fishpr/src/hud.rs)
+// MARK: - CoreGraphics Canvas View (exact Wispr Flow geometry, colors, typography & animations)
 
 private final class HudCanvasView: NSView {
     enum Mode: Equatable {
@@ -180,55 +187,83 @@ private final class HudCanvasView: NSView {
     }
 
     enum ButtonKind: Equatable {
+        case cancel
+        case stop
         case retry
         case close
         case copy
     }
 
-    // Geometry constants matching srafis/fishpr/src/hud.rs
-    static let margin: CGFloat = 12
-    private static let height: CGFloat = 33
-    private static let pad: CGFloat = 16.5
-    private static let barsCount = 10
-    private static let barW: CGFloat = 3
-    private static let barGap: CGFloat = 3
-    private static let barsW: CGFloat = CGFloat(barsCount) * barW + CGFloat(barsCount - 1) * barGap
-    private static let barMaxH: CGFloat = 18
-    private static let slot: CGFloat = 21
-    private static let slotGap: CGFloat = 10.5
-    private static let slotInset: CGFloat = (height - slot) / 2
-    private static let slotW: CGFloat = slotGap + slot + slotInset - pad
-    private static let surfaceH: CGFloat = height + 2 * margin
+    // Room around pill/card for drop shadow and entrance lift.
+    static let shadowPad: CGFloat = 20
 
-    private static let enterSecs: CGFloat = 0.45
-    private static let leaveSecs: CGFloat = 0.18
+    // Exact Wispr Flow pill geometry (bottom bar)
+    private static let pillH: CGFloat = 30
+    private static let pttWidth: CGFloat = 73        // activePtt
+    private static let popoWidth: CGFloat = 102.5    // activePopo (cancel + bars + stop)
+    private static let loadingWidth: CGFloat = 84    // dictationLoading (dimmed bars + 14pt conic spinner)
+    private static let errorBarsWidth: CGFloat = 91  // error pill with bars + retry
+    private static let popoBtnSize: CGFloat = 18     // 18x18 circle cancel/stop/retry buttons
+    private static let popoRowGap: CGFloat = 4
+    private static let spinnerSize: CGFloat = 14     // 14x14 conic-gradient spinner
+    private static let spinnerSlotW: CGFloat = 22
+
+    // Exact Wispr Flow waveform bars: 10 bars, 2pt wide, 2pt gap (38pt total)
+    private static let barsCount = 10
+    private static let barW: CGFloat = 2
+    private static let barGap: CGFloat = 2
+    private static let barsW: CGFloat = CGFloat(barsCount) * barW + CGFloat(barsCount - 1) * barGap // 38pt
+    private static let barMinH: CGFloat = 2
+    private static let barMaxH: CGFloat = 16
+    private static let barRadius: CGFloat = 0.75
+    private static let barDelays: [CGFloat] = [0, 1, 2, 3, 4, -5, -4, -3, -2, -1].map { $0 * 0.1 }
+
+    // Wispr Flow color palette tokens
+    private static let colShadeBlack = CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 1)
+    private static let colVast900 = CGColor(srgbRed: 0x30 / 255.0, green: 0x30 / 255.0, blue: 0x2F / 255.0, alpha: 1)
+    private static let colVast700 = CGColor(srgbRed: 0x5B / 255.0, green: 0x5B / 255.0, blue: 0x59 / 255.0, alpha: 1)
+    private static let colVast600 = CGColor(srgbRed: 0x71 / 255.0, green: 0x71 / 255.0, blue: 0x6E / 255.0, alpha: 1)
+    private static let colVast300 = NSColor(srgbRed: 0xB3 / 255.0, green: 0xB2 / 255.0, blue: 0xAD / 255.0, alpha: 1)
+    private static let colSand50 = NSColor(srgbRed: 0xFC / 255.0, green: 0xFC / 255.0, blue: 0xFB / 255.0, alpha: 1)
+    private static let colSand50CG = CGColor(srgbRed: 0xFC / 255.0, green: 0xFC / 255.0, blue: 0xFB / 255.0, alpha: 1)
+    private static let colSand600 = NSColor(srgbRed: 0xEE / 255.0, green: 0xEB / 255.0, blue: 0xE3 / 255.0, alpha: 1)
+    private static let colSand950CG = CGColor(srgbRed: 0x4D / 255.0, green: 0x4A / 255.0, blue: 0x42 / 255.0, alpha: 1)
+    private static let colDestructive500 = CGColor(srgbRed: 0xEE / 255.0, green: 0x6A / 255.0, blue: 0x6A / 255.0, alpha: 1)
+    private static let colVast950CG = CGColor(srgbRed: 0x1A / 255.0, green: 0x1A / 255.0, blue: 0x1A / 255.0, alpha: 1)
+
+    // Exact Wispr Flow Copy Card (module 27937)
+    private static let cardW: CGFloat = 380
+    private static let cardPad: CGFloat = 16
+    private static let cardRadius: CGFloat = 24
+    private static let cardLogoSize: CGFloat = 16
+    private static let cardCloseSize: CGFloat = 24
+    private static let cardHeaderH: CGFloat = 20
+    private static let cardLineH: CGFloat = 20
+    private static let cardMaxLines = 3
+    private static let cardCopyH: CGFloat = 32
+    private static let cardCopyPadX: CGFloat = 12
+    private static let cardCopyIcon: CGFloat = 13
+    private static let cardCopyGap: CGFloat = 6
+
+    // Exact Wispr Flow typography
+    private static let pillLabelFont = NSFont.systemFont(ofSize: 12, weight: .medium)
+    private static let cardHintFont = NSFont.systemFont(ofSize: 12, weight: .regular)
+    private static let cardBodyFont = NSFont.systemFont(ofSize: 14, weight: .regular)
+    private static let cardCopyFont = NSFont.systemFont(ofSize: 14, weight: .semibold)
+
+    // Timing constants
+    private static let enterSecs: CGFloat = 0.20
+    private static let leaveSecs: CGFloat = 0.14
     private static let retrySecs: CGFloat = 10.0
     private static let cancelledSecs: CGFloat = 3.0
     private static let offerSecs: CGFloat = 10.0
     private static let copiedSecs: CGFloat = 0.7
-    private static let morphRate: CGFloat = 14.0
-    private static let meterAttack: CGFloat = 30.0
-    private static let meterRelease: CGFloat = 8.0
+    private static let morphRate: CGFloat = 18.0
+    private static let meterAttack: CGFloat = 32.0
+    private static let meterRelease: CGFloat = 9.0
 
-    // Card constants
-    private static let cardW: CGFloat = 400
-    private static let cardPad: CGFloat = 18
-    private static let cardRadius: CGFloat = 24
-    private static let cardGap: CGFloat = 12
-    private static let headerH: CGFloat = 30
-    private static let logoSize: CGFloat = 24
-    private static let closeSize: CGFloat = 28
-    private static let lineH: CGFloat = 23
-    private static let maxLines = 4
-    private static let copyH: CGFloat = 34
-    private static let copyPad: CGFloat = 16
-    private static let copyIcon: CGFloat = 14
-    private static let copyIconGap: CGFloat = 7
-
-    private static let pillFont = NSFont.systemFont(ofSize: 15, weight: .medium)
-    private static let hintFont = NSFont.systemFont(ofSize: 13.5, weight: .medium)
-    private static let bodyFont = NSFont.systemFont(ofSize: 15.5, weight: .regular)
-
+    var onCancel: (() -> Void)?
+    var onStop: (() -> Void)?
     var onRetry: (() -> Void)?
     var onCopy: (() -> Void)?
     var onHideFinished: (() -> Void)?
@@ -239,6 +274,7 @@ private final class HudCanvasView: NSView {
 
     private let logo: NSImage?
     private var mode: Mode = .recording
+    private var isToggleRecording = false
     private var phase: Phase = .hidden
     private var failure: HudFailure = .error
 
@@ -247,7 +283,8 @@ private final class HudCanvasView: NSView {
     private var lastFrame = CFAbsoluteTimeGetCurrent()
 
     private var level: CGFloat = 0
-    private var open: CGFloat = 0
+    private var frozenBarHeights: [CGFloat]?
+    private var popoMix: CGFloat = 0
     private var busyMix: CGFloat = 0
     private var failedMix: CGFloat = 0
     private var labelledMix: CGFloat = 0
@@ -261,7 +298,7 @@ private final class HudCanvasView: NSView {
     private var trackingArea: NSTrackingArea?
 
     private var cardLines: [String] = []
-    private var cardHeight: CGFloat = 160
+    private var cardHeight: CGFloat = 136
 
     override var isFlipped: Bool { true }
 
@@ -291,17 +328,36 @@ private final class HudCanvasView: NSView {
 
     var desiredSurfaceSize: CGSize {
         if mode == .offer {
-            return CGSize(width: ceil(Self.cardW + 2 * Self.margin), height: ceil(cardHeight + 2 * Self.margin))
+            return CGSize(width: ceil(Self.cardW + 2 * Self.shadowPad), height: ceil(cardHeight + 2 * Self.shadowPad))
         }
-        let w1 = Self.textWidth("No speech detected", font: Self.pillFont)
-        let w2 = Self.textWidth("Cancelled", font: Self.pillFont)
-        let widest = max(Self.barsW, max(w1, w2))
-        return CGSize(width: ceil(Self.pillWidth(widest, open: 1) * 1.1 + 8), height: Self.surfaceH)
+        let labelW = max(
+            Self.textWidth("No speech detected", font: Self.pillLabelFont),
+            Self.textWidth("Cancelled", font: Self.pillLabelFont)
+        )
+        let failedLabelPillW = 14 + labelW + 8 + Self.popoBtnSize + 6
+        let maxW = max(Self.popoWidth, max(Self.loadingWidth, failedLabelPillW))
+        return CGSize(width: ceil(maxW + 2 * Self.shadowPad), height: ceil(Self.pillH + 2 * Self.shadowPad))
+    }
+
+    func setRecording(isToggleMode: Bool) {
+        self.isToggleRecording = isToggleMode
+        self.frozenBarHeights = nil
+        setMode(.recording)
     }
 
     func setMode(_ newMode: Mode) {
         let wasHidden = (phase == .hidden)
         let wasOffer = (mode == .offer)
+        let wasRecording = (mode == .recording)
+
+        if wasRecording && newMode == .busy {
+            // Freeze current bar heights like Wispr Flow's `frozenBarTransforms`
+            let time = CGFloat(CFAbsoluteTimeGetCurrent() - started)
+            frozenBarHeights = (0..<Self.barsCount).map { currentBarHeight(index: $0, time: time, audioLevel: level) }
+        } else if newMode != .busy {
+            frozenBarHeights = nil
+        }
+
         mode = newMode
         copiedAt = nil
 
@@ -325,7 +381,7 @@ private final class HudCanvasView: NSView {
             hoveredButton = nil
             level = 0
             targetLevel = 0
-            open = (newMode == .recording) ? 0 : 1
+            popoMix = (newMode == .recording && isToggleRecording) ? 1 : 0
             busyMix = (newMode == .busy) ? 1 : 0
             failedMix = (newMode == .failed) ? 1 : 0
             labelledMix = showingLabel ? 1 : 0
@@ -335,7 +391,7 @@ private final class HudCanvasView: NSView {
             since = now
         }
 
-        let interactive = (newMode == .failed || newMode == .offer) && phase != .leaving
+        let interactive = (newMode == .failed || newMode == .offer || (newMode == .recording && isToggleRecording)) && phase != .leaving
         onInteractivityChanged?(interactive)
         onDesiredSizeChanged?(desiredSurfaceSize)
         needsDisplay = true
@@ -347,19 +403,23 @@ private final class HudCanvasView: NSView {
     }
 
     func setOffer(_ text: String) {
-        cardLines = Self.wrapText(text, font: Self.bodyFont, maxWidth: Self.cardW - 2 * Self.cardPad, maxLines: Self.maxLines)
-        cardHeight = Self.cardPad + Self.headerH + Self.cardGap + Self.lineH * CGFloat(max(1, cardLines.count)) + Self.cardGap + Self.copyH + Self.cardPad
+        cardLines = Self.wrapText(text, font: Self.cardBodyFont, maxWidth: Self.cardW - 2 * Self.cardPad, maxLines: Self.cardMaxLines)
+        // Exact Wispr Flow vertical rhythm: top 16 + header 20 + gap 10 + body lines*20 + gap 14 + copyBtn 32 + bottom 16
+        cardHeight = Self.cardPad + Self.cardHeaderH + 10 + Self.cardLineH * CGFloat(max(1, cardLines.count)) + 14 + Self.cardCopyH + Self.cardPad
         setMode(.offer)
     }
 
     func settleForSnapshot() {
         phase = .shown
         level = targetLevel
-        open = (mode == .recording) ? 0 : 1
+        popoMix = (mode == .recording && isToggleRecording) ? 1 : 0
         busyMix = (mode == .busy) ? 1 : 0
         failedMix = (mode == .failed) ? 1 : 0
         labelledMix = showingLabel ? 1 : 0
         growMix = (mode == .offer) ? 1 : 0
+        if mode == .busy && frozenBarHeights == nil {
+            frozenBarHeights = (0..<Self.barsCount).map { currentBarHeight(index: $0, time: 0.35, audioLevel: 0.45) }
+        }
         needsDisplay = true
     }
 
@@ -394,7 +454,8 @@ private final class HudCanvasView: NSView {
         level += (effTarget - level) * min(1, rate * dt)
 
         let morph = min(1, Self.morphRate * dt)
-        open += ((mode != .recording ? 1 : 0) - open) * morph
+        let targetPopo: CGFloat = (mode == .recording && isToggleRecording) ? 1 : 0
+        popoMix += (targetPopo - popoMix) * morph
         busyMix += ((mode == .busy ? 1 : 0) - busyMix) * morph
         failedMix += ((mode == .failed ? 1 : 0) - failedMix) * morph
         labelledMix += ((showingLabel ? 1 : 0) - labelledMix) * morph
@@ -430,6 +491,10 @@ private final class HudCanvasView: NSView {
         let pt = convert(event.locationInWindow, from: nil)
         updateHover(at: pt)
         switch (mode, hoveredButton) {
+        case (.recording, .cancel):
+            onCancel?()
+        case (.recording, .stop):
+            onStop?()
         case (.failed, .retry):
             onRetry?()
         case (.offer, .close):
@@ -445,34 +510,46 @@ private final class HudCanvasView: NSView {
 
     private func updateHover(at pt: CGPoint) {
         guard phase != .leaving else { return }
-        var isInsideShape = false
+        var isInside = false
         var btn: ButtonKind?
 
-        if mode == .failed {
+        if mode == .recording && isToggleRecording {
+            let pw = Self.popoWidth
+            let left = (bounds.width - pw) / 2
+            let top = bounds.height - Self.shadowPad - Self.pillH
+            let pillRect = CGRect(x: left, y: top, width: pw, height: Self.pillH)
+            isInside = pillRect.contains(pt)
+            let cy = top + Self.pillH / 2
+            let inset: CGFloat = 6 + Self.popoBtnSize / 2
+            if hypot(pt.x - (left + inset), pt.y - cy) <= Self.popoBtnSize / 2 + 2 {
+                btn = .cancel
+            } else if hypot(pt.x - (left + pw - inset), pt.y - cy) <= Self.popoBtnSize / 2 + 2 {
+                btn = .stop
+            }
+        } else if mode == .failed {
             let (left, pw, center) = failedLayout()
-            let pillRect = CGRect(x: left, y: bounds.height - Self.margin - Self.height, width: pw, height: Self.height)
-            isInsideShape = pillRect.contains(pt)
-            if hypot(pt.x - center.x, pt.y - center.y) <= Self.slot / 2 + 2 {
+            let pillRect = CGRect(x: left, y: bounds.height - Self.shadowPad - Self.pillH, width: pw, height: Self.pillH)
+            isInside = pillRect.contains(pt)
+            if hypot(pt.x - center.x, pt.y - center.y) <= Self.popoBtnSize / 2 + 3 {
                 btn = .retry
             }
         } else if mode == .offer {
             let origin = cardOrigin()
             let rect = CGRect(x: origin.x, y: origin.y, width: Self.cardW, height: cardHeight)
-            isInsideShape = rect.contains(pt)
-            if isInsideShape {
+            isInside = rect.contains(pt)
+            if isInside {
                 let lx = pt.x - origin.x
                 let ly = pt.y - origin.y
-                let closeCenter = CGPoint(x: Self.cardW - Self.cardPad - Self.closeSize / 2, y: Self.cardPad + Self.headerH / 2)
-                let copyRect = self.copyButtonRect()
-                if hypot(lx - closeCenter.x, ly - closeCenter.y) <= Self.closeSize / 2 + 2 {
+                let closeCenter = CGPoint(x: Self.cardW - 12 - Self.cardCloseSize / 2, y: 12 + Self.cardCloseSize / 2)
+                if hypot(lx - closeCenter.x, ly - closeCenter.y) <= Self.cardCloseSize / 2 + 2 {
                     btn = .close
-                } else if copyRect.contains(CGPoint(x: lx, y: ly)) {
+                } else if copyButtonRect().contains(CGPoint(x: lx, y: ly)) {
                     btn = .copy
                 }
             }
         }
 
-        hovered = isInsideShape
+        hovered = isInside
         if btn != hoveredButton {
             hoveredButton = btn
             if btn != nil {
@@ -493,23 +570,23 @@ private final class HudCanvasView: NSView {
         let time = CGFloat(now - started)
         let elapsed = CGFloat(now - since)
 
-        let zoom: CGFloat
+        let scale: CGFloat
         let drop: CGFloat
         let opacity: CGFloat
         switch phase {
         case .entering:
             let p = min(1, elapsed / Self.enterSecs)
             if p >= 1 { phase = .shown }
-            let e = Self.bounce(p)
-            zoom = 0.6 + 0.4 * e
-            drop = 10.5 * (1 - e)
-            opacity = min(1, p * 4)
+            let e = Self.wisprEaseOut(p)
+            scale = 0.88 + 0.12 * e
+            drop = 6 * (1 - e)
+            opacity = min(1, p * 2.5)
         case .shown:
-            zoom = 1; drop = 0; opacity = 1
+            scale = 1; drop = 0; opacity = 1
         case .leaving:
             let p = min(1, elapsed / Self.leaveSecs)
-            zoom = 1 - 0.25 * p * p
-            drop = 4.5 * p * p
+            scale = 1 - 0.08 * p
+            drop = 4 * p
             opacity = 1 - p
         case .hidden:
             return
@@ -520,113 +597,167 @@ private final class HudCanvasView: NSView {
 
         let leftFraction = max(0, min(1, countdown / max(0.01, limit)))
         if growMix > 0.001 {
-            drawCard(ctx: ctx, zoom: zoom, drop: drop, left: leftFraction)
+            drawCard(ctx: ctx, scale: scale, drop: drop, left: leftFraction)
         }
-        drawPill(ctx: ctx, time: time, zoom: zoom, drop: drop, left: leftFraction)
+        drawPill(ctx: ctx, time: time, scale: scale, drop: drop, left: leftFraction)
         ctx.restoreGState()
     }
 
-    private func drawPill(ctx: CGContext, time: CGFloat, zoom: CGFloat, drop: CGFloat, left: CGFloat) {
+    private func currentPillWidth() -> CGFloat {
+        let baseRec = Self.pttWidth + (Self.popoWidth - Self.pttWidth) * popoMix
+        let busyW = Self.loadingWidth
+        let failW: CGFloat
+        if let txt = failureLabelText {
+            failW = 14 + Self.textWidth(txt, font: Self.pillLabelFont) + 8 + Self.popoBtnSize + 6
+        } else {
+            failW = Self.errorBarsWidth
+        }
+        var w = baseRec
+        w += (busyW - w) * busyMix
+        w += (failW - w) * failedMix
+        return w
+    }
+
+    private func drawPill(ctx: CGContext, time: CGFloat, scale: CGFloat, drop: CGFloat, left: CGFloat) {
         let fade = max(0, min(1, 1 - 4 * growMix))
         guard fade > 0.01 else { return }
 
-        let labelText = failureLabelText ?? "No speech detected"
-        let labelW = Self.textWidth(labelText, font: Self.pillFont)
-        let pw = Self.pillWidth(Self.barsW + (labelW - Self.barsW) * labelledMix, open: open)
-        let cy = Self.height / 2
+        let pw = currentPillWidth()
+        let cy = Self.pillH / 2
 
         ctx.saveGState()
-        ctx.translateBy(x: bounds.width / 2, y: bounds.height - Self.margin - cy + drop)
-        ctx.scaleBy(x: zoom, y: zoom)
+        ctx.translateBy(x: bounds.width / 2, y: bounds.height - Self.shadowPad - cy + drop)
+        ctx.scaleBy(x: scale, y: scale)
         ctx.translateBy(x: -pw / 2, y: -cy)
 
         if growMix < 0.001 {
-            drawShape(ctx: ctx, w: pw, h: Self.height, r: Self.height / 2, fillAlpha: 0.94)
+            let border = (failure == .error && failedMix > 0.2) ? Self.colDestructive500 : Self.colVast900
+            drawPillBody(ctx: ctx, w: pw, h: Self.pillH, r: Self.pillH / 2, borderColor: border, shadowBlur: 12, shadowY: 2, shadowAlpha: 0.42)
         }
 
-        // Level bars
+        // Toggle-mode left Cancel (×) and right Stop (■) circular buttons (Wispr Flow activePopo)
+        let btnAlpha = popoMix * (1 - busyMix) * (1 - failedMix) * fade
+        if btnAlpha > 0.01 {
+            let r = (Self.popoBtnSize / 2) * btnAlpha
+            let inset: CGFloat = 6 + Self.popoBtnSize / 2
+
+            // Left Cancel button (#4d4a42 circle + #fcfcfb ×)
+            let cx = inset
+            ctx.setFillColor(Self.colSand950CG.copy(alpha: (hoveredButton == .cancel ? 1.0 : 0.9) * btnAlpha)!)
+            ctx.addArc(center: CGPoint(x: cx, y: cy), radius: r, startAngle: 0, endAngle: .pi * 2, clockwise: false)
+            ctx.fillPath()
+
+            let arm: CGFloat = 3.2 * btnAlpha
+            ctx.setLineCap(.round)
+            ctx.setLineWidth(1.6)
+            ctx.setStrokeColor(Self.colSand50CG.copy(alpha: btnAlpha)!)
+            ctx.move(to: CGPoint(x: cx - arm, y: cy - arm))
+            ctx.addLine(to: CGPoint(x: cx + arm, y: cy + arm))
+            ctx.move(to: CGPoint(x: cx + arm, y: cy - arm))
+            ctx.addLine(to: CGPoint(x: cx - arm, y: cy + arm))
+            ctx.strokePath()
+
+            // Right Stop button (#fcfcfb circle + #1a1a1a rounded square)
+            let sx = pw - inset
+            ctx.setFillColor(Self.colSand50CG.copy(alpha: (hoveredButton == .stop ? 0.88 : 1.0) * btnAlpha)!)
+            ctx.addArc(center: CGPoint(x: sx, y: cy), radius: r, startAngle: 0, endAngle: .pi * 2, clockwise: false)
+            ctx.fillPath()
+
+            let sq: CGFloat = 6 * btnAlpha
+            let sqRect = CGRect(x: sx - sq / 2, y: cy - sq / 2, width: sq, height: sq)
+            ctx.setFillColor(Self.colVast950CG.copy(alpha: btnAlpha)!)
+            ctx.addPath(CGPath(roundedRect: sqRect, cornerWidth: 1.5, cornerHeight: 1.5, transform: nil))
+            ctx.fillPath()
+        }
+
+        // Waveform bars (10 thin 2pt bars, 2pt gap)
         let barsAlpha = (1 - labelledMix) * fade
         if barsAlpha > 0.01 {
-            let mid = CGFloat(Self.barsCount - 1) / 2
-            let r = 1.0
-            let g = 1.0 + (92.0 / 255.0 - 1.0) * failedMix
-            let b = 1.0 + (92.0 / 255.0 - 1.0) * failedMix
-            let a = (0.55 + 0.45 * level + 0.25 * failedMix) * barsAlpha
+            // Center bars when recording; shift slightly left when spinner or retry occupies right slot
+            let rightSlotOffset = (Self.spinnerSlotW * 0.5) * max(busyMix, failedMix)
+            let barsStartX = (pw - Self.barsW) / 2 - rightSlotOffset
+
+            // Wispr Flow color: hsla(0,0%,100%,.4) when silent/dimmed, #fff when micActive, red on error
+            let isMicActive = level > 0.06
+            let baseWhiteAlpha: CGFloat = isMicActive ? 1.0 : 0.42
+            let dimmedAlpha: CGFloat = baseWhiteAlpha + (0.40 - baseWhiteAlpha) * busyMix
+            let r: CGFloat = 1.0 + (0xEE / 255.0 - 1.0) * failedMix
+            let g: CGFloat = 1.0 + (0x6A / 255.0 - 1.0) * failedMix
+            let b: CGFloat = 1.0 + (0x6A / 255.0 - 1.0) * failedMix
+            let a = (dimmedAlpha + (0.90 - dimmedAlpha) * failedMix) * barsAlpha
             ctx.setFillColor(CGColor(srgbRed: r, green: g, blue: b, alpha: min(1, a)))
 
             for i in 0..<Self.barsCount {
-                let f = CGFloat(i)
-                let d = f - mid
-                let wave = 0.5 * sin(time * 5.3 + f * 1.4) + 0.5 * sin(time * 3.1 + f * 2.3)
-                let speech = level * (1 - 0.5 * pow(d / mid, 2)) * (0.75 + 0.25 * wave)
-                let ripple = busyMix * 0.3 * pow(max(0, sin(time * 7.0 - f * 0.6)), 3)
-                let barH = Self.barW + (Self.barMaxH - Self.barW) * min(1, speech + ripple)
-                let x = Self.pad + f * (Self.barW + Self.barGap)
-                let rect = CGRect(x: x, y: cy - barH / 2, width: Self.barW, height: barH)
-                ctx.addPath(CGPath(roundedRect: rect, cornerWidth: Self.barW / 2, cornerHeight: Self.barW / 2, transform: nil))
+                let h: CGFloat
+                if let frozen = frozenBarHeights, busyMix > 0.05 {
+                    h = frozen[i]
+                } else if failedMix > 0.5 {
+                    h = Self.barMinH + 2.0
+                } else {
+                    h = currentBarHeight(index: i, time: time, audioLevel: level)
+                }
+                let x = barsStartX + CGFloat(i) * (Self.barW + Self.barGap)
+                let rect = CGRect(x: x, y: cy - h / 2, width: Self.barW, height: h)
+                ctx.addPath(CGPath(roundedRect: rect, cornerWidth: Self.barRadius, cornerHeight: Self.barRadius, transform: nil))
                 ctx.fillPath()
             }
         }
 
-        // Failure label (No speech detected / Cancelled)
+        // Failure label ("No speech detected" / "Cancelled") — sleek 12pt medium
         if labelledMix > 0.01, let text = failureLabelText {
-            drawText(text, font: Self.pillFont, color: NSColor.white.withAlphaComponent(0.92 * labelledMix * fade), at: CGPoint(x: Self.pad, y: cy))
+            drawText(
+                text,
+                font: Self.pillLabelFont,
+                color: Self.colSand50.withAlphaComponent(0.92 * labelledMix * fade),
+                at: CGPoint(x: 14, y: cy)
+            )
         }
 
-        let sx = pw - Self.slotInset - Self.slot / 2
-        let sy = cy
-
-        // Busy spinner
-        let spinAlpha = busyMix * open * fade
+        // Wispr Flow Conic-Gradient Sweep Spinner (14pt diameter, 2pt stroke, transparent->white)
+        let spinAlpha = busyMix * fade
         if spinAlpha > 0.01 {
-            ctx.setLineCap(.round)
-            ctx.setLineWidth(1.9)
-            ctx.setStrokeColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.18 * spinAlpha))
-            ctx.addArc(center: CGPoint(x: sx, y: sy), radius: 6, startAngle: 0, endAngle: .pi * 2, clockwise: false)
-            ctx.strokePath()
-
-            let start = time * .pi * 2 * 1.1
-            ctx.setStrokeColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.95 * spinAlpha))
-            ctx.addArc(center: CGPoint(x: sx, y: sy), radius: 6, startAngle: start, endAngle: start + 1.9, clockwise: false)
-            ctx.strokePath()
+            let sx = pw - 14 - Self.spinnerSize / 2 + 4
+            drawConicSpinner(ctx: ctx, center: CGPoint(x: sx, y: cy), radius: Self.spinnerSize / 2 - 1, lineWidth: 2.0, angle: time * .pi * 2, alpha: spinAlpha)
         }
 
-        // Retry button with countdown ring
-        let failAlpha = failedMix * open * fade
+        // Retry button with countdown ring (18pt circle on right)
+        let failAlpha = failedMix * fade
         if failAlpha > 0.01 {
-            let fill = (hoveredButton == .retry ? 0.24 : 0.12) * failAlpha
-            ctx.setFillColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: fill))
-            ctx.addArc(center: CGPoint(x: sx, y: sy), radius: Self.slot / 2, startAngle: 0, endAngle: .pi * 2, clockwise: false)
+            let rx = pw - 6 - Self.popoBtnSize / 2
+            let btnR = Self.popoBtnSize / 2
+
+            ctx.setFillColor(Self.colSand950CG.copy(alpha: (hoveredButton == .retry ? 1.0 : 0.85) * failAlpha)!)
+            ctx.addArc(center: CGPoint(x: rx, y: cy), radius: btnR, startAngle: 0, endAngle: .pi * 2, clockwise: false)
             ctx.fillPath()
 
             if left > 0.005 {
                 ctx.setLineCap(.round)
-                ctx.setLineWidth(1.9)
-                ctx.setStrokeColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.9 * failAlpha))
-                ctx.addArc(center: CGPoint(x: sx, y: sy), radius: Self.slot / 2 - 0.95, startAngle: -.pi / 2, endAngle: -.pi / 2 + .pi * 2 * left, clockwise: false)
+                ctx.setLineWidth(1.5)
+                ctx.setStrokeColor(Self.colSand50CG.copy(alpha: 0.9 * failAlpha)!)
+                ctx.addArc(center: CGPoint(x: rx, y: cy), radius: btnR - 0.75, startAngle: -.pi / 2, endAngle: -.pi / 2 + .pi * 2 * left, clockwise: false)
                 ctx.strokePath()
             }
 
-            // Clockwise refresh arrow
-            let start: CGFloat = -.pi / 2 + 0.9
-            let sweep: CGFloat = .pi * 2 - 1.2
-            let radius: CGFloat = 4.5
+            // Refresh arrow icon
+            let start: CGFloat = -.pi / 2 + 0.85
+            let sweep: CGFloat = .pi * 2 - 1.25
+            let arrowR: CGFloat = 4.0
             ctx.setLineCap(.round)
-            ctx.setLineWidth(1.5)
-            ctx.setStrokeColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: failAlpha))
-            ctx.addArc(center: CGPoint(x: sx, y: sy), radius: radius, startAngle: start, endAngle: start + sweep, clockwise: false)
+            ctx.setLineWidth(1.35)
+            ctx.setStrokeColor(Self.colSand50CG.copy(alpha: failAlpha)!)
+            ctx.addArc(center: CGPoint(x: rx, y: cy), radius: arrowR, startAngle: start, endAngle: start + sweep, clockwise: false)
             ctx.strokePath()
 
             let end = start + sweep
-            let tipX = sx + radius * cos(end)
-            let tipY = sy + radius * sin(end)
+            let tipX = rx + arrowR * cos(end)
+            let tipY = cy + arrowR * sin(end)
             let tx = -sin(end), ty = cos(end)
             let nx = cos(end), ny = sin(end)
-            ctx.setFillColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: failAlpha))
+            ctx.setFillColor(Self.colSand50CG.copy(alpha: failAlpha)!)
             ctx.beginPath()
-            ctx.move(to: CGPoint(x: tipX + 2.25 * tx, y: tipY + 2.25 * ty))
-            ctx.addLine(to: CGPoint(x: tipX + 2.4 * nx - 0.75 * tx, y: tipY + 2.4 * ny - 0.75 * ty))
-            ctx.addLine(to: CGPoint(x: tipX - 2.4 * nx - 0.75 * tx, y: tipY - 2.4 * ny - 0.75 * ty))
+            ctx.move(to: CGPoint(x: tipX + 2.0 * tx, y: tipY + 2.0 * ty))
+            ctx.addLine(to: CGPoint(x: tipX + 2.1 * nx - 0.65 * tx, y: tipY + 2.1 * ny - 0.65 * ty))
+            ctx.addLine(to: CGPoint(x: tipX - 2.1 * nx - 0.65 * tx, y: tipY - 2.1 * ny - 0.65 * ty))
             ctx.closePath()
             ctx.fillPath()
         }
@@ -634,121 +765,138 @@ private final class HudCanvasView: NSView {
         ctx.restoreGState()
     }
 
-    private func drawCard(ctx: CGContext, zoom: CGFloat, drop: CGFloat, left: CGFloat) {
+    /// Wispr Flow's exact conic-gradient spinner: smooth sweep from transparent (0%..25%) to crisp white (100%).
+    private func drawConicSpinner(ctx: CGContext, center: CGPoint, radius: CGFloat, lineWidth: CGFloat, angle: CGFloat, alpha: CGFloat) {
+        let segments = 24
+        let sweep: CGFloat = .pi * 1.5 // 270 deg (25%..100%)
+        let step = sweep / CGFloat(segments)
+        ctx.setLineCap(.round)
+        ctx.setLineWidth(lineWidth)
+        for i in 0..<segments {
+            let t = CGFloat(i + 1) / CGFloat(segments)
+            let a0 = angle + CGFloat(i) * step
+            let a1 = a0 + step + 0.04
+            ctx.setStrokeColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: t * t * alpha))
+            ctx.addArc(center: center, radius: radius, startAngle: a0, endAngle: a1, clockwise: false)
+            ctx.strokePath()
+        }
+    }
+
+    private func drawCard(ctx: CGContext, scale: CGFloat, drop: CGFloat, left: CGFloat) {
         let g = growMix * growMix * (3 - 2 * growMix)
         func lerp(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * g }
 
-        let baseLabelW = Self.textWidth("No speech detected", font: Self.pillFont)
-        let pw = Self.pillWidth(Self.barsW + (baseLabelW - Self.barsW) * labelledMix, open: open)
+        let pw = currentPillWidth()
         let w = lerp(pw, Self.cardW)
-        let h = lerp(Self.height, cardHeight)
+        let h = lerp(Self.pillH, cardHeight)
 
         ctx.saveGState()
-        ctx.translateBy(x: bounds.width / 2, y: bounds.height - Self.margin - h / 2 + drop)
-        ctx.scaleBy(x: zoom, y: zoom)
+        ctx.translateBy(x: bounds.width / 2, y: bounds.height - Self.shadowPad - h / 2 + drop)
+        ctx.scaleBy(x: scale, y: scale)
         ctx.translateBy(x: -w / 2, y: -h / 2)
 
-        drawShape(ctx: ctx, w: w, h: h, r: lerp(Self.height / 2, Self.cardRadius), fillAlpha: lerp(0.94, 1.0))
+        drawPillBody(ctx: ctx, w: w, h: h, r: lerp(Self.pillH / 2, Self.cardRadius), borderColor: Self.colVast900, shadowBlur: 18, shadowY: 4, shadowAlpha: 0.48)
 
-        let contentAlpha = max(0, min(1, (growMix - 0.6) / 0.4))
+        let contentAlpha = max(0, min(1, (growMix - 0.55) / 0.45))
         guard contentAlpha > 0.01 else {
             ctx.restoreGState()
             return
         }
 
-        // Logo
+        // Header: 16pt fishpr logo (left) + 12pt 40%-opacity hint + 24pt close button (top:12, right:12)
+        let headerMidY = Self.cardPad + Self.cardHeaderH / 2
         if let logo {
-            let logoRect = CGRect(x: Self.cardPad, y: Self.cardPad + (Self.headerH - Self.logoSize) / 2, width: Self.logoSize, height: Self.logoSize)
+            let logoRect = CGRect(x: Self.cardPad, y: headerMidY - Self.cardLogoSize / 2, width: Self.cardLogoSize, height: Self.cardLogoSize)
             logo.draw(in: logoRect, from: .zero, operation: .sourceOver, fraction: contentAlpha, respectFlipped: true, hints: nil)
         }
 
-        // Close button + countdown ring
-        let cx = Self.cardW - Self.cardPad - Self.closeSize / 2
-        let cy = Self.cardPad + Self.headerH / 2
-
         let hintText = "Select a text field first, then dictate"
-        let hintW = Self.textWidth(hintText, font: Self.hintFont)
-        drawText(hintText, font: Self.hintFont, color: NSColor.white.withAlphaComponent(0.5 * contentAlpha), at: CGPoint(x: cx - Self.closeSize / 2 - 10 - hintW, y: cy))
+        let hintX = Self.cardPad + Self.cardLogoSize + 8
+        drawText(hintText, font: Self.cardHintFont, color: Self.colSand50.withAlphaComponent(0.40 * contentAlpha), at: CGPoint(x: hintX, y: headerMidY))
 
-        let closeFill = (hoveredButton == .close ? 0.16 : 0.06) * contentAlpha
+        // 24pt circular close button at top:12, right:12 (matching Wispr Flow module 16785 + 27937)
+        let cx = Self.cardW - 12 - Self.cardCloseSize / 2
+        let cy = 12 + Self.cardCloseSize / 2
+        let closeFill = (hoveredButton == .close ? 0.25 : 0.15) * contentAlpha
         ctx.setFillColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: closeFill))
-        ctx.addArc(center: CGPoint(x: cx, y: cy), radius: Self.closeSize / 2, startAngle: 0, endAngle: .pi * 2, clockwise: false)
+        ctx.addArc(center: CGPoint(x: cx, y: cy), radius: Self.cardCloseSize / 2, startAngle: 0, endAngle: .pi * 2, clockwise: false)
         ctx.fillPath()
 
-        ctx.setLineCap(.round)
-        ctx.setLineWidth(1.6)
-        ctx.setStrokeColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.2 * contentAlpha))
-        ctx.addArc(center: CGPoint(x: cx, y: cy), radius: Self.closeSize / 2 - 0.9, startAngle: 0, endAngle: .pi * 2, clockwise: false)
-        ctx.strokePath()
-
         if left > 0.005 {
-            ctx.setStrokeColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.85 * contentAlpha))
-            ctx.addArc(center: CGPoint(x: cx, y: cy), radius: Self.closeSize / 2 - 0.9, startAngle: -.pi / 2, endAngle: -.pi / 2 + .pi * 2 * left, clockwise: false)
+            ctx.setLineCap(.round)
+            ctx.setLineWidth(1.4)
+            ctx.setStrokeColor(Self.colSand50CG.copy(alpha: 0.7 * contentAlpha)!)
+            ctx.addArc(center: CGPoint(x: cx, y: cy), radius: Self.cardCloseSize / 2 - 0.7, startAngle: -.pi / 2, endAngle: -.pi / 2 + .pi * 2 * left, clockwise: false)
             ctx.strokePath()
         }
 
-        let arm: CGFloat = 4.25
-        ctx.setLineWidth(1.7)
-        ctx.setStrokeColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: contentAlpha))
+        let arm: CGFloat = 3.6
+        ctx.setLineCap(.round)
+        ctx.setLineWidth(1.5)
+        ctx.setStrokeColor(Self.colSand50CG.copy(alpha: contentAlpha)!)
         ctx.move(to: CGPoint(x: cx - arm, y: cy - arm))
         ctx.addLine(to: CGPoint(x: cx + arm, y: cy + arm))
         ctx.move(to: CGPoint(x: cx + arm, y: cy - arm))
         ctx.addLine(to: CGPoint(x: cx - arm, y: cy + arm))
         ctx.strokePath()
 
-        // Wrapped transcript lines
+        // Body text: 14pt regular #b3b2ad (--vast-300), 20pt line height, max 3 lines
         for (i, line) in cardLines.enumerated() {
-            let y = Self.cardPad + Self.headerH + Self.cardGap + Self.lineH * (CGFloat(i) + 0.5)
-            drawText(line, font: Self.bodyFont, color: NSColor.white.withAlphaComponent(0.88 * contentAlpha), at: CGPoint(x: Self.cardPad, y: y))
+            let y = Self.cardPad + Self.cardHeaderH + 10 + Self.cardLineH * (CGFloat(i) + 0.5)
+            drawText(line, font: Self.cardBodyFont, color: Self.colVast300.withAlphaComponent(contentAlpha), at: CGPoint(x: Self.cardPad, y: y))
         }
 
-        // Copy button
+        // Copy button: exact Wispr Flow module 27937 (border-radius 8pt, --vast-600/--vast-700, 14pt semibold --sand-600)
         let copyRect = copyButtonRect()
         let isCopied = copiedAt != nil
-        let copyFill = (hoveredButton == .copy && !isCopied ? 0.5 : 0.4) * contentAlpha
-        ctx.setFillColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: copyFill))
-        ctx.addPath(CGPath(roundedRect: copyRect, cornerWidth: 10, cornerHeight: 10, transform: nil))
+        let btnBg = (hoveredButton == .copy && !isCopied) ? Self.colVast700 : Self.colVast600
+        ctx.setFillColor(btnBg.copy(alpha: contentAlpha)!)
+        ctx.addPath(CGPath(roundedRect: copyRect, cornerWidth: 8, cornerHeight: 8, transform: nil))
         ctx.fillPath()
 
         let btnTitle = isCopied ? "Copied" : "Copy"
-        let titleW = Self.textWidth(btnTitle, font: Self.pillFont)
-        let contentLeft = copyRect.minX + (copyRect.width - Self.copyIcon - Self.copyIconGap - titleW) / 2
-        let iconY = copyRect.minY + (copyRect.height - Self.copyIcon) / 2
+        let titleW = Self.textWidth(btnTitle, font: Self.cardCopyFont)
+        let contentLeft = copyRect.minX + (copyRect.width - Self.cardCopyIcon - Self.cardCopyGap - titleW) / 2
+        let iconY = copyRect.minY + (copyRect.height - Self.cardCopyIcon) / 2
         ctx.setLineCap(.round)
         ctx.setLineJoin(.round)
-        ctx.setLineWidth(1.5)
-        ctx.setStrokeColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: contentAlpha))
+        ctx.setLineWidth(1.4)
+        ctx.setStrokeColor(Self.colSand600.cgColor.copy(alpha: contentAlpha)!)
 
         if isCopied {
-            let k = Self.copyIcon / 14
+            let k = Self.cardCopyIcon / 14
             ctx.move(to: CGPoint(x: contentLeft + 1.5 * k, y: iconY + 7.5 * k))
             ctx.addLine(to: CGPoint(x: contentLeft + 5.5 * k, y: iconY + 11.5 * k))
             ctx.addLine(to: CGPoint(x: contentLeft + 12.5 * k, y: iconY + 3.0 * k))
             ctx.strokePath()
         } else {
-            let s = Self.copyIcon * 0.7
-            let o = Self.copyIcon - s
-            let back = CGRect(x: contentLeft, y: iconY, width: s, height: s)
-            let front = CGRect(x: contentLeft + o, y: iconY + o, width: s, height: s)
-            ctx.addPath(CGPath(roundedRect: back, cornerWidth: 2, cornerHeight: 2, transform: nil))
-            ctx.addPath(CGPath(roundedRect: front, cornerWidth: 2, cornerHeight: 2, transform: nil))
+            let s = Self.cardCopyIcon * 0.68
+            let o = Self.cardCopyIcon - s
+            ctx.addPath(CGPath(roundedRect: CGRect(x: contentLeft, y: iconY, width: s, height: s), cornerWidth: 1.8, cornerHeight: 1.8, transform: nil))
+            ctx.addPath(CGPath(roundedRect: CGRect(x: contentLeft + o, y: iconY + o, width: s, height: s), cornerWidth: 1.8, cornerHeight: 1.8, transform: nil))
             ctx.strokePath()
         }
 
-        drawText(btnTitle, font: Self.pillFont, color: NSColor.white.withAlphaComponent(contentAlpha), at: CGPoint(x: contentLeft + Self.copyIcon + Self.copyIconGap, y: copyRect.midY))
+        drawText(btnTitle, font: Self.cardCopyFont, color: Self.colSand600.withAlphaComponent(contentAlpha), at: CGPoint(x: contentLeft + Self.cardCopyIcon + Self.cardCopyGap, y: copyRect.midY))
 
         ctx.restoreGState()
     }
 
-    private func drawShape(ctx: CGContext, w: CGFloat, h: CGFloat, r: CGFloat, fillAlpha: CGFloat) {
+    private func drawPillBody(ctx: CGContext, w: CGFloat, h: CGFloat, r: CGFloat, borderColor: CGColor, shadowBlur: CGFloat, shadowY: CGFloat, shadowAlpha: CGFloat) {
         let clampedR = min(r, min(w, h) / 2)
-        ctx.setFillColor(CGColor(srgbRed: 10.0 / 255.0, green: 10.0 / 255.0, blue: 10.0 / 255.0, alpha: fillAlpha))
-        ctx.addPath(CGPath(roundedRect: CGRect(x: 0, y: 0, width: w, height: h), cornerWidth: clampedR, cornerHeight: clampedR, transform: nil))
+        let bodyPath = CGPath(roundedRect: CGRect(x: 0, y: 0, width: w, height: h), cornerWidth: clampedR, cornerHeight: clampedR, transform: nil)
+
+        ctx.saveGState()
+        ctx.setShadow(offset: CGSize(width: 0, height: -shadowY), blur: shadowBlur, color: CGColor(srgbRed: 0, green: 0, blue: 0, alpha: shadowAlpha))
+        ctx.setFillColor(Self.colShadeBlack)
+        ctx.addPath(bodyPath)
         ctx.fillPath()
+        ctx.restoreGState()
 
         ctx.setLineWidth(1.0)
-        ctx.setStrokeColor(CGColor(srgbRed: 48.0 / 255.0, green: 48.0 / 255.0, blue: 47.0 / 255.0, alpha: 1.0))
-        ctx.addPath(CGPath(roundedRect: CGRect(x: 0.5, y: 0.5, width: max(1, w - 1), height: max(1, h - 1)), cornerWidth: max(0, clampedR - 0.5), cornerHeight: max(0, clampedR - 0.5), transform: nil))
+        ctx.setStrokeColor(borderColor)
+        let rimPath = CGPath(roundedRect: CGRect(x: 0.5, y: 0.5, width: max(1, w - 1), height: max(1, h - 1)), cornerWidth: max(0, clampedR - 0.5), cornerHeight: max(0, clampedR - 0.5), transform: nil)
+        ctx.addPath(rimPath)
         ctx.strokePath()
     }
 
@@ -757,6 +905,41 @@ private final class HudCanvasView: NSView {
         let str = NSAttributedString(string: text, attributes: attrs)
         let size = str.size()
         str.draw(at: CGPoint(x: centerLeft.x, y: centerLeft.y - size.height / 2))
+    }
+
+    // MARK: - Wispr Flow Waveform Math
+
+    private func currentBarHeight(index i: Int, time: CGFloat, audioLevel: CGFloat) -> CGFloat {
+        // Wispr Flow center bulge: max(0, 1 - (i - 4.5)^2 / 48)
+        let d = CGFloat(i) - CGFloat(Self.barsCount - 1) / 2.0
+        let bulge = max(0, 1.0 - (d * d) / 48.0)
+        // Wispr Flow keyframe curve [0:1, 0.2:1.2, 0.4:1.5, 0.8:1.1, 0.9:1.3, 1:1] staggered 0.1s per bar
+        let phase = (time - Self.barDelays[i]).truncatingRemainder(dividingBy: 1.0)
+        let p = phase < 0 ? phase + 1.0 : phase
+        let waveMult = Self.wisprWaveMult(p)
+        // Maps audioLevel (0..1) cleanly from resting 2pt dots up to 16pt peak height
+        let scale = 1.0 + audioLevel * 5.0
+        let h = Self.barMinH * scale * bulge * waveMult
+        return max(Self.barMinH, min(Self.barMaxH, h))
+    }
+
+    private static func wisprWaveMult(_ p: CGFloat) -> CGFloat {
+        let keys: [(CGFloat, CGFloat)] = [(0.0, 1.0), (0.2, 1.2), (0.4, 1.5), (0.8, 1.1), (0.9, 1.3), (1.0, 1.0)]
+        for i in 0..<(keys.count - 1) {
+            let (t0, v0) = keys[i]
+            let (t1, v1) = keys[i + 1]
+            if p <= t1 {
+                let u = (p - t0) / max(0.0001, t1 - t0)
+                let smooth = u * u * (3 - 2 * u)
+                return v0 + (v1 - v0) * smooth
+            }
+        }
+        return 1.0
+    }
+
+    private static func wisprEaseOut(_ p: CGFloat) -> CGFloat {
+        // Approximates cubic-bezier(0.05, 0.6, 0.4, 0.95)
+        1 - pow(1 - p, 3.2)
     }
 
     // MARK: - Layout Helpers
@@ -774,28 +957,25 @@ private final class HudCanvasView: NSView {
     }
 
     private func failedLayout() -> (CGFloat, CGFloat, CGPoint) {
-        let content = failureLabelText.map { Self.textWidth($0, font: Self.pillFont) } ?? Self.barsW
-        let pw = Self.pillWidth(content, open: 1)
+        let pw: CGFloat
+        if let txt = failureLabelText {
+            pw = 14 + Self.textWidth(txt, font: Self.pillLabelFont) + 8 + Self.popoBtnSize + 6
+        } else {
+            pw = Self.errorBarsWidth
+        }
         let left = (bounds.width - pw) / 2
-        let center = CGPoint(x: left + pw - Self.slotInset - Self.slot / 2, y: bounds.height - Self.margin - Self.height / 2)
+        let center = CGPoint(x: left + pw - 6 - Self.popoBtnSize / 2, y: bounds.height - Self.shadowPad - Self.pillH / 2)
         return (left, pw, center)
     }
 
     private func cardOrigin() -> CGPoint {
-        CGPoint(x: (bounds.width - Self.cardW) / 2, y: bounds.height - Self.margin - cardHeight)
+        CGPoint(x: (bounds.width - Self.cardW) / 2, y: bounds.height - Self.shadowPad - cardHeight)
     }
 
     private func copyButtonRect() -> CGRect {
-        let w = Self.copyIcon + Self.copyIconGap + max(Self.textWidth("Copy", font: Self.pillFont), Self.textWidth("Copied", font: Self.pillFont)) + 2 * Self.copyPad
-        return CGRect(x: Self.cardW - Self.cardPad - w, y: cardHeight - Self.cardPad - Self.copyH, width: w, height: Self.copyH)
-    }
-
-    private static func pillWidth(_ content: CGFloat, open: CGFloat) -> CGFloat {
-        pad + content + pad + slotW * open
-    }
-
-    private static func bounce(_ p: CGFloat) -> CGFloat {
-        1 - exp(-6 * p) * cos(3 * .pi * p)
+        let textW = max(Self.textWidth("Copy", font: Self.cardCopyFont), Self.textWidth("Copied", font: Self.cardCopyFont))
+        let w = Self.cardCopyIcon + Self.cardCopyGap + textW + 2 * Self.cardCopyPadX
+        return CGRect(x: Self.cardW - Self.cardPad - w, y: cardHeight - Self.cardPad - Self.cardCopyH, width: w, height: Self.cardCopyH)
     }
 
     private static func textWidth(_ text: String, font: NSFont) -> CGFloat {

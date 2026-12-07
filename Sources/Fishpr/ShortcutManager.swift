@@ -1,0 +1,263 @@
+import AppKit
+import ApplicationServices
+import Carbon
+import FishprCore
+import Foundation
+
+/// Global keyboard shortcut monitor using `CGEventTap`.
+/// Supports hold-to-talk, press-to-toggle, modifier-only shortcuts (e.g. Right ⌥, Fn),
+/// paste-last, and conditional Esc interception only while the HUD is visible.
+final class ShortcutManager: @unchecked Sendable {
+    private let lock = NSLock()
+    private var pushToTalk: ShortcutBinding
+    private var pasteLast: ShortcutBinding
+    private var toggleMode: Bool
+    private var hudVisible = false
+    private var paused = false
+
+    private var stateMachine = ShortcutStateMachine()
+    /// Tracks whether the modifier-only or combo push-to-talk key is physically held.
+    private var pttActive = false
+    private var pasteLastDown = false
+
+    private var eventTap: CFMachPort?
+    private var runLoopSource: CFRunLoopSource?
+    private let onEvent: @Sendable (FishprEvent) -> Void
+
+    init(
+        config: AppConfig,
+        onEvent: @escaping @Sendable (FishprEvent) -> Void
+    ) {
+        self.pushToTalk = config.pushToTalk
+        self.pasteLast = config.pasteLast
+        self.toggleMode = config.shortcutMode.isToggle
+        self.onEvent = onEvent
+    }
+
+    static func hasAccessibilityPermission(prompt: Bool = false) -> Bool {
+        let key = "AXTrustedCheckOptionPrompt" as CFString
+        let options = [key: prompt] as CFDictionary
+        return AXIsProcessTrustedWithOptions(options)
+    }
+
+    @discardableResult
+    func start() -> Bool {
+        guard eventTap == nil else { return true }
+        let mask: CGEventMask =
+            (1 << CGEventType.keyDown.rawValue) |
+            (1 << CGEventType.keyUp.rawValue) |
+            (1 << CGEventType.flagsChanged.rawValue)
+
+        let refcon = Unmanaged.passUnretained(self).toOpaque()
+        guard let tap = CGEvent.tapCreate(
+            tap: .cgSessionEventTap,
+            place: .headInsertEventTap,
+            options: .defaultTap,
+            eventsOfInterest: mask,
+            callback: { proxy, type, event, userInfo in
+                guard let userInfo else { return Unmanaged.passUnretained(event) }
+                let mgr = Unmanaged<ShortcutManager>.fromOpaque(userInfo).takeUnretainedValue()
+                return mgr.handleTap(proxy: proxy, type: type, event: event)
+            },
+            userInfo: refcon
+        ) else {
+            return false
+        }
+
+        let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        CGEvent.tapEnable(tap: tap, enable: true)
+        self.eventTap = tap
+        self.runLoopSource = source
+        return true
+    }
+
+    func stop() {
+        if let tap = eventTap {
+            CGEvent.tapEnable(tap: tap, enable: false)
+        }
+        if let source = runLoopSource {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
+        }
+        eventTap = nil
+        runLoopSource = nil
+    }
+
+    func update(config: AppConfig) {
+        lock.lock()
+        pushToTalk = config.pushToTalk
+        pasteLast = config.pasteLast
+        toggleMode = config.shortcutMode.isToggle
+        lock.unlock()
+    }
+
+    func setHudVisible(_ visible: Bool) {
+        lock.lock()
+        hudVisible = visible
+        if !visible {
+            stateMachine.escDown = false
+        }
+        lock.unlock()
+    }
+
+    /// Pauses global shortcut interception while the user is recording a new shortcut in the window.
+    func setPaused(_ isPaused: Bool) {
+        lock.lock()
+        paused = isPaused
+        if isPaused {
+            pttActive = false
+            pasteLastDown = false
+            stateMachine = ShortcutStateMachine()
+        }
+        lock.unlock()
+    }
+
+    // MARK: - CGEventTap Callback
+
+    private func handleTap(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            if let tap = eventTap {
+                CGEvent.tapEnable(tap: tap, enable: true)
+            }
+            return Unmanaged.passUnretained(event)
+        }
+
+        let keyCode = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
+        let mods = Self.modifiers(from: event.flags)
+        let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+
+        lock.lock()
+        if paused {
+            lock.unlock()
+            return Unmanaged.passUnretained(event)
+        }
+        let ptt = pushToTalk
+        let paste = pasteLast
+        let toggle = toggleMode
+        let visible = hudVisible
+        lock.unlock()
+
+        var emitEvent: FishprEvent?
+        var swallow = false
+
+        // 1. Esc (only while HUD is visible)
+        if visible && keyCode == 53 && mods.isEmpty {
+            if type == .keyDown {
+                lock.lock()
+                emitEvent = stateMachine.handle(.pressed, action: .dismiss, toggleMode: toggle)
+                lock.unlock()
+                swallow = true
+            } else if type == .keyUp {
+                lock.lock()
+                emitEvent = stateMachine.handle(.released, action: .dismiss, toggleMode: toggle)
+                lock.unlock()
+                swallow = true
+            }
+        }
+
+        // 2. Push-to-Talk shortcut
+        if !swallow {
+            if ptt.isModifierOnly {
+                if type == .flagsChanged && keyCode == ptt.keyCode,
+                   let flag = ShortcutBinding.modifierFlag(forModifierKeyCode: ptt.keyCode) {
+                    let isDown = mods.contains(flag)
+                    let extraMods = mods.subtracting(flag)
+                    lock.lock()
+                    if isDown && extraMods.isEmpty && !pttActive {
+                        pttActive = true
+                        emitEvent = stateMachine.handle(.pressed, action: .pushToTalk, toggleMode: toggle)
+                    } else if !isDown && pttActive {
+                        pttActive = false
+                        emitEvent = stateMachine.handle(.released, action: .pushToTalk, toggleMode: toggle)
+                    }
+                    lock.unlock()
+                } else if type == .keyDown {
+                    // If user pressed another key while holding a modifier-only PTT (e.g. Option+Tab), cancel hold?
+                    // Leave untouched so regular modifier chords still work if user didn't want PTT — wait:
+                    // PTT already started on press; keep it simple and predictable.
+                }
+            } else {
+                // Modifier + key combo
+                if type == .keyDown && keyCode == ptt.keyCode && mods == ptt.modifiers {
+                    swallow = true
+                    if !isRepeat {
+                        lock.lock()
+                        pttActive = true
+                        emitEvent = stateMachine.handle(.pressed, action: .pushToTalk, toggleMode: toggle)
+                        lock.unlock()
+                    }
+                } else if type == .keyUp && keyCode == ptt.keyCode {
+                    lock.lock()
+                    if pttActive {
+                        pttActive = false
+                        emitEvent = stateMachine.handle(.released, action: .pushToTalk, toggleMode: toggle)
+                        swallow = true
+                    }
+                    lock.unlock()
+                } else if type == .flagsChanged {
+                    // In hold mode, if user releases the modifier before releasing the main key (e.g. releases Ctrl before Space),
+                    // treat that as releasing push-to-talk!
+                    lock.lock()
+                    if pttActive && !mods.isSuperset(of: ptt.modifiers) {
+                        pttActive = false
+                        emitEvent = stateMachine.handle(.released, action: .pushToTalk, toggleMode: toggle)
+                    }
+                    lock.unlock()
+                }
+            }
+        }
+
+        // 3. Paste-Last shortcut (acts on release, matching fishpr)
+        if !swallow && !paste.isModifierOnly {
+            if type == .keyDown && keyCode == paste.keyCode && mods == paste.modifiers {
+                swallow = true
+                if !isRepeat {
+                    lock.lock()
+                    pasteLastDown = true
+                    _ = stateMachine.handle(.pressed, action: .pasteLast, toggleMode: toggle)
+                    lock.unlock()
+                }
+            } else if type == .keyUp && keyCode == paste.keyCode {
+                lock.lock()
+                if pasteLastDown {
+                    pasteLastDown = false
+                    emitEvent = stateMachine.handle(.released, action: .pasteLast, toggleMode: toggle)
+                    swallow = true
+                }
+                lock.unlock()
+            } else if type == .flagsChanged {
+                lock.lock()
+                if pasteLastDown && !mods.isSuperset(of: paste.modifiers) {
+                    pasteLastDown = false
+                    emitEvent = stateMachine.handle(.released, action: .pasteLast, toggleMode: toggle)
+                }
+                lock.unlock()
+            }
+        }
+
+        if let emitEvent {
+            onEvent(emitEvent)
+        }
+        return swallow ? nil : Unmanaged.passUnretained(event)
+    }
+
+    static func modifiers(from flags: CGEventFlags) -> ModifierFlags {
+        var result: ModifierFlags = []
+        if flags.contains(.maskControl)   { result.insert(.control) }
+        if flags.contains(.maskAlternate) { result.insert(.option) }
+        if flags.contains(.maskShift)     { result.insert(.shift) }
+        if flags.contains(.maskCommand)   { result.insert(.command) }
+        if flags.contains(.maskSecondaryFn) { result.insert(.fn) }
+        return result
+    }
+
+    static func modifiers(from flags: NSEvent.ModifierFlags) -> ModifierFlags {
+        var result: ModifierFlags = []
+        if flags.contains(.control)  { result.insert(.control) }
+        if flags.contains(.option)   { result.insert(.option) }
+        if flags.contains(.shift)    { result.insert(.shift) }
+        if flags.contains(.command)  { result.insert(.command) }
+        if flags.contains(.function) { result.insert(.fn) }
+        return result
+    }
+}

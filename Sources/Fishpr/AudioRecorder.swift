@@ -1,0 +1,137 @@
+import AVFoundation
+import FishprCore
+import Foundation
+
+/// Records 16 kHz mono signed 16-bit PCM from the default input device via AVAudioEngine,
+/// streaming chunks as they arrive and reporting live RMS loudness for the HUD bars.
+final class AudioRecorder: @unchecked Sendable {
+    enum RecorderError: LocalizedError {
+        case microphonePermissionDenied
+        case invalidInputFormat
+        case converterFailed
+        case recordingEmpty
+
+        var errorDescription: String? {
+            switch self {
+            case .microphonePermissionDenied:
+                return "Microphone access is required. Grant it in System Settings → Privacy & Security → Microphone."
+            case .invalidInputFormat:
+                return "Couldn't read audio format from the input device."
+            case .converterFailed:
+                return "Couldn't create 16 kHz mono audio converter."
+            case .recordingEmpty:
+                return "Recording was empty."
+            }
+        }
+    }
+
+    private static let minSamples = 512 // ~32 ms at 16 kHz
+
+    private let engine = AVAudioEngine()
+    private let lock = NSLock()
+    private var samples: [Int16] = []
+    private var isStopped = false
+
+    private init() {}
+
+    static func checkPermission() async -> Bool {
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized:
+            return true
+        case .notDetermined:
+            return await AVCaptureDevice.requestAccess(for: .audio)
+        case .denied, .restricted:
+            return false
+        @unknown default:
+            return false
+        }
+    }
+
+    static func start(
+        onChunk: @escaping @Sendable (Data) -> Void,
+        onLevel: @escaping @Sendable (Float) -> Void
+    ) throws -> AudioRecorder {
+        let recorder = AudioRecorder()
+        let inputNode = recorder.engine.inputNode
+        let inputFormat = inputNode.outputFormat(forBus: 0)
+        guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
+            throw RecorderError.invalidInputFormat
+        }
+
+        guard let targetFormat = AVAudioFormat(
+            commonFormat: .pcmFormatInt16,
+            sampleRate: 16_000,
+            channels: 1,
+            interleaved: true
+        ) else {
+            throw RecorderError.converterFailed
+        }
+
+        guard let converter = AVAudioConverter(from: inputFormat, to: targetFormat) else {
+            throw RecorderError.converterFailed
+        }
+
+        // Request ~20ms buffers at the native input rate for responsive HUD bars.
+        let bufferFrames = AVAudioFrameCount(max(256, Int(inputFormat.sampleRate * 0.02)))
+
+        inputNode.installTap(onBus: 0, bufferSize: bufferFrames, format: inputFormat) { [weak recorder] buffer, _ in
+            guard let recorder else { return }
+            let ratio = targetFormat.sampleRate / inputFormat.sampleRate
+            let outCapacity = AVAudioFrameCount(ceil(Double(buffer.frameLength) * ratio)) + 64
+            guard let outBuffer = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: outCapacity) else { return }
+
+            var error: NSError?
+            var consumed = false
+            let status = converter.convert(to: outBuffer, error: &error) { _, outStatus in
+                if consumed {
+                    outStatus.pointee = .noDataNow
+                    return nil
+                }
+                consumed = true
+                outStatus.pointee = .haveData
+                return buffer
+            }
+            guard status != .error, error == nil, outBuffer.frameLength > 0,
+                  let channelData = outBuffer.int16ChannelData
+            else { return }
+
+            let count = Int(outBuffer.frameLength)
+            let ptr = channelData[0]
+            let chunkSamples = Array(UnsafeBufferPointer(start: ptr, count: count))
+
+            recorder.lock.lock()
+            let stopped = recorder.isStopped
+            if !stopped {
+                recorder.samples.append(contentsOf: chunkSamples)
+            }
+            recorder.lock.unlock()
+
+            if !stopped {
+                onLevel(AudioUtils.level(samples: chunkSamples))
+                onChunk(AudioUtils.toLittleEndianBytes(chunkSamples))
+            }
+        }
+
+        recorder.engine.prepare()
+        try recorder.engine.start()
+        return recorder
+    }
+
+    func stop() throws -> [Int16] {
+        lock.lock()
+        isStopped = true
+        lock.unlock()
+
+        engine.inputNode.removeTap(onBus: 0)
+        engine.stop()
+
+        lock.lock()
+        let collected = samples
+        lock.unlock()
+
+        guard collected.count >= Self.minSamples else {
+            throw RecorderError.recordingEmpty
+        }
+        return collected
+    }
+}

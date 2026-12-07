@@ -1,0 +1,534 @@
+import AppKit
+import FishprCore
+import Foundation
+import SwiftUI
+
+extension Notification.Name {
+    static let fishprToggle = Notification.Name("io.github.mohiwalla.fishpr.toggle")
+    static let fishprOpenWindow = Notification.Name("io.github.mohiwalla.fishpr.openWindow")
+}
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate {
+    private enum AppState {
+        case idle
+        case recording
+        case transcribing
+        case failed(HudFailure)
+    }
+
+    private var config: AppConfig = ConfigStore.load()
+    private var state: AppState = .idle
+    private var statusItem: NSStatusItem!
+    private var menu: NSMenu!
+
+    private var hud: HudController!
+    private var shortcutManager: ShortcutManager!
+    private let paster = ClipboardPaster()
+
+    private var activeRecording: (recorder: AudioRecorder, session: GoogleSpeechSession)?
+    private var activeTranscriptionTask: Task<Void, Never>?
+    private var failedSamples: [Int16]?
+    private var lastTranscript: String?
+
+    private var viewModel: AppViewModel!
+    private var mainWindow: NSWindow?
+    private var accessibilityPollTimer: Timer?
+    private var appLogo: NSImage?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.accessory)
+
+        appLogo = Self.loadCroppedIcon()
+        lastTranscript = HistoryStore.list().first?.text
+
+        setupMenuBar()
+
+        hud = HudController(
+            logo: appLogo,
+            onEvent: { [weak self] event in
+                self?.handle(event)
+            },
+            onVisibilityChanged: { [weak self] visible in
+                self?.shortcutManager?.setHudVisible(visible)
+            }
+        )
+
+        shortcutManager = ShortcutManager(config: config) { [weak self] event in
+            Task { @MainActor [weak self] in
+                self?.handle(event)
+            }
+        }
+
+        viewModel = AppViewModel(
+            config: config,
+            onConfigChanged: { [weak self] newConfig in
+                self?.applyConfig(newConfig)
+            },
+            onShortcutCaptureChanged: { [weak self] capturing in
+                self?.shortcutManager?.setPaused(capturing)
+            }
+        )
+
+        // Listen for CLI `--toggle` and `--window` commands from other invocations.
+        let dnc = DistributedNotificationCenter.default()
+        dnc.addObserver(forName: .fishprToggle, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.handle(.toggle)
+            }
+        }
+        dnc.addObserver(forName: .fishprOpenWindow, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.openMainWindow()
+            }
+        }
+
+        startShortcutMonitorOrPoll()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        accessibilityPollTimer?.invalidate()
+        shortcutManager?.stop()
+        if let active = activeRecording {
+            _ = try? active.recorder.stop()
+            active.session.cancel()
+        }
+        activeTranscriptionTask?.cancel()
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        openMainWindow()
+        return true
+    }
+
+    // MARK: - Permissions & Global Shortcut
+
+    private func startShortcutMonitorOrPoll() {
+        if ShortcutManager.hasAccessibilityPermission(prompt: false) && shortcutManager.start() {
+            accessibilityPollTimer?.invalidate()
+            accessibilityPollTimer = nil
+            viewModel.refreshPermissions()
+            return
+        }
+
+        // Poll quietly until the user grants Accessibility in System Settings.
+        guard accessibilityPollTimer == nil else { return }
+        accessibilityPollTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if ShortcutManager.hasAccessibilityPermission(prompt: false) && self.shortcutManager.start() {
+                    self.accessibilityPollTimer?.invalidate()
+                    self.accessibilityPollTimer = nil
+                    self.viewModel.refreshPermissions()
+                }
+            }
+        }
+    }
+
+    // MARK: - Menu Bar
+
+    private func setupMenuBar() {
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        if let button = statusItem.button {
+            if let icon = appLogo {
+                let menuIcon = icon.copy() as! NSImage
+                menuIcon.size = NSSize(width: 18, height: 18)
+                button.image = menuIcon
+            } else {
+                button.image = NSImage(systemSymbolName: "waveform", accessibilityDescription: "fishpr")
+            }
+            button.toolTip = "fishpr"
+        }
+
+        menu = NSMenu()
+        menu.delegate = self
+        statusItem.menu = menu
+        rebuildMenu()
+    }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        rebuildMenu()
+    }
+
+    private func rebuildMenu() {
+        menu.removeAllItems()
+
+        let isRecording: Bool
+        let isBusy: Bool
+        switch state {
+        case .recording:
+            isRecording = true; isBusy = false
+        case .transcribing:
+            isRecording = false; isBusy = true
+        case .idle, .failed:
+            isRecording = false; isBusy = false
+        }
+
+        let recTitle = isRecording ? "Stop Recording" : "Start Recording"
+        let recItem = NSMenuItem(title: "\(recTitle)  (\(config.pushToTalk.displayString))", action: #selector(menuToggleRecording), keyEquivalent: "")
+        recItem.target = self
+        recItem.isEnabled = !isBusy
+        menu.addItem(recItem)
+
+        let pasteItem = NSMenuItem(title: "Paste Last Transcription  (\(config.pasteLast.displayString))", action: #selector(menuPasteLast), keyEquivalent: "")
+        pasteItem.target = self
+        pasteItem.isEnabled = (lastTranscript != nil && !isRecording && !isBusy)
+        menu.addItem(pasteItem)
+
+        menu.addItem(.separator())
+
+        let modeSubmenu = NSMenu()
+        let holdItem = NSMenuItem(title: "Hold to Talk", action: #selector(menuSelectHold), keyEquivalent: "")
+        holdItem.target = self
+        holdItem.state = config.shortcutMode == .hold ? .on : .off
+        modeSubmenu.addItem(holdItem)
+
+        let toggleItem = NSMenuItem(title: "Press to Toggle", action: #selector(menuSelectToggle), keyEquivalent: "")
+        toggleItem.target = self
+        toggleItem.state = config.shortcutMode == .toggle ? .on : .off
+        modeSubmenu.addItem(toggleItem)
+
+        let modeRoot = NSMenuItem(title: "Shortcut Mode", action: nil, keyEquivalent: "")
+        modeRoot.submenu = modeSubmenu
+        menu.addItem(modeRoot)
+
+        menu.addItem(.separator())
+
+        let openItem = NSMenuItem(title: "Open fishpr", action: #selector(menuOpenWindow), keyEquivalent: "")
+        openItem.target = self
+        menu.addItem(openItem)
+
+        menu.addItem(.separator())
+
+        let quitItem = NSMenuItem(title: "Quit", action: #selector(menuQuit), keyEquivalent: "q")
+        quitItem.target = self
+        menu.addItem(quitItem)
+    }
+
+    @objc private func menuToggleRecording() { handle(.toggle) }
+    @objc private func menuPasteLast() { handle(.pasteLast) }
+    @objc private func menuOpenWindow() { openMainWindow() }
+    @objc private func menuQuit() { handle(.quit) }
+
+    @objc private func menuSelectHold() {
+        viewModel.updateConfig { $0.shortcutMode = .hold }
+    }
+
+    @objc private func menuSelectToggle() {
+        viewModel.updateConfig { $0.shortcutMode = .toggle }
+    }
+
+    private func applyConfig(_ newConfig: AppConfig) {
+        config = newConfig
+        shortcutManager.update(config: newConfig)
+        rebuildMenu()
+    }
+
+    // MARK: - Main Window
+
+    func openMainWindow() {
+        if let existing = mainWindow {
+            viewModel.reloadHistory()
+            viewModel.refreshPermissions()
+            NSApp.activate(ignoringOtherApps: true)
+            existing.makeKeyAndOrderFront(nil)
+            return
+        }
+
+        let rootView = MainWindowView(vm: viewModel, appIcon: appLogo)
+        let hosting = NSHostingController(rootView: rootView)
+        let window = NSWindow(contentViewController: hosting)
+        window.title = "fishpr"
+        window.setContentSize(NSSize(width: 720, height: 500))
+        window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+        window.isReleasedWhenClosed = false
+        window.delegate = self
+        window.center()
+        mainWindow = window
+
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        shortcutManager.setPaused(false)
+    }
+
+    // MARK: - Core State Machine (exact parity with srafis/fishpr/src/main.rs)
+
+    private func setState(_ newState: AppState) {
+        state = newState
+        switch newState {
+        case .idle:
+            hud.hide()
+        case .recording:
+            hud.show()
+        case .transcribing:
+            hud.busy()
+        case .failed(let why):
+            hud.fail(why)
+        }
+    }
+
+    private func handle(_ event: FishprEvent) {
+        switch event {
+        case .quit:
+            NSApp.terminate(nil)
+
+        case .toggle:
+            switch state {
+            case .recording:
+                stopRecordingAndTranscribe()
+            case .idle, .failed:
+                startRecording()
+            case .transcribing:
+                break
+            }
+
+        case .start:
+            switch state {
+            case .idle, .failed:
+                startRecording()
+            case .recording, .transcribing:
+                break
+            }
+
+        case .stop:
+            if case .recording = state {
+                stopRecordingAndTranscribe()
+            }
+
+        case .dismiss:
+            switch state {
+            case .recording:
+                cancelRecording()
+            case .transcribing:
+                cancelTranscription()
+            case .idle, .failed:
+                failedSamples = nil
+                setState(.idle)
+            }
+
+        case .retry:
+            guard case .failed = state, let samples = failedSamples else { return }
+            failedSamples = nil
+            runTranscription(session: GoogleSpeechSession.replay(samples: samples), samples: samples, checkSpeech: false)
+
+        case .pasteLast:
+            guard case .idle = state, let text = lastTranscript else { return }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                await self.deliver(text)
+            }
+
+        case .copyLast:
+            if let text = lastTranscript {
+                paster.copyToClipboard(text)
+            }
+        }
+    }
+
+    private func startRecording() {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let granted = await AudioRecorder.checkPermission()
+            self.viewModel.refreshPermissions()
+            guard granted else {
+                self.openMainWindow()
+                return
+            }
+            guard case .idle = self.state, self.activeRecording == nil else {
+                // Also allow starting from .failed
+                if case .failed = self.state, self.activeRecording == nil {
+                    self.beginCapture()
+                }
+                return
+            }
+            self.beginCapture()
+        }
+    }
+
+    private func beginCapture() {
+        failedSamples = nil
+        let session = GoogleSpeechSession()
+        do {
+            let recorder = try AudioRecorder.start(
+                onChunk: { chunk in
+                    session.sendAudio(chunk)
+                },
+                onLevel: { [weak self] level in
+                    Task { @MainActor [weak self] in
+                        self?.hud.setLevel(level)
+                    }
+                }
+            )
+            activeRecording = (recorder, session)
+            setState(.recording)
+        } catch {
+            session.cancel()
+            fputs("fishpr: couldn't start recording: \(error.localizedDescription)\n", stderr)
+            setState(.failed(.error))
+        }
+    }
+
+    private func stopRecordingAndTranscribe() {
+        guard let (recorder, session) = activeRecording else { return }
+        activeRecording = nil
+        setState(.transcribing)
+        do {
+            let samples = try recorder.stop()
+            session.finishAudio()
+            runTranscription(session: session, samples: samples, checkSpeech: true)
+        } catch {
+            session.cancel()
+            fputs("fishpr: recording failed: \(error.localizedDescription)\n", stderr)
+            setState(.idle)
+        }
+    }
+
+    private func cancelRecording() {
+        guard let (recorder, session) = activeRecording else { return }
+        activeRecording = nil
+        session.cancel()
+        if let samples = try? recorder.stop() {
+            failedSamples = samples
+            setState(.failed(.cancelled))
+        } else {
+            setState(.idle)
+        }
+    }
+
+    private func cancelTranscription() {
+        activeTranscriptionTask?.cancel()
+        activeTranscriptionTask = nil
+        // failedSamples is already populated when transcription started
+        if failedSamples != nil {
+            setState(.failed(.cancelled))
+        } else {
+            setState(.idle)
+        }
+    }
+
+    private func runTranscription(session: GoogleSpeechSession, samples: [Int16], checkSpeech: Bool) {
+        setState(.transcribing)
+        failedSamples = samples
+
+        activeTranscriptionTask?.cancel()
+        activeTranscriptionTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.activeTranscriptionTask = nil }
+
+            do {
+                if checkSpeech {
+                    let hasSpeech = await Task.detached(priority: .userInitiated) {
+                        AudioUtils.hasSpeech(samples: samples)
+                    }.value
+                    if Task.isCancelled {
+                        session.cancel()
+                        return
+                    }
+                    if !hasSpeech {
+                        session.cancel()
+                        self.failedSamples = samples
+                        self.setState(.failed(.noSpeech))
+                        return
+                    }
+                }
+
+                let text = try await session.finish()
+                if Task.isCancelled { return }
+
+                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else {
+                    self.failedSamples = samples
+                    self.setState(.failed(.noSpeech))
+                    return
+                }
+
+                self.failedSamples = nil
+                self.lastTranscript = trimmed
+
+                // Save to history in background, then refresh window model.
+                let samplesCopy = samples
+                Task.detached(priority: .utility) { [weak self] in
+                    do {
+                        _ = try HistoryStore.save(text: trimmed, samples: samplesCopy)
+                        await MainActor.run { [weak self] in
+                            self?.viewModel.reloadHistory()
+                        }
+                    } catch {
+                        fputs("fishpr: couldn't save history: \(error)\n", stderr)
+                    }
+                }
+
+                await self.deliver(trimmed)
+            } catch is CancellationError {
+                session.cancel()
+            } catch {
+                if Task.isCancelled { return }
+                fputs("fishpr: transcription failed: \(error.localizedDescription)\n", stderr)
+                self.failedSamples = samples
+                self.setState(.failed(.error))
+            }
+        }
+    }
+
+    private func deliver(_ text: String) async {
+        let pasted = await paster.paste(text)
+        if pasted {
+            setState(.idle)
+        } else {
+            state = .idle
+            hud.offer(text)
+        }
+    }
+
+    // MARK: - Icon Helper
+
+    private static func loadCroppedIcon() -> NSImage? {
+        let url = Bundle.main.url(forResource: "icon", withExtension: "png")
+            ?? Bundle.main.resourceURL
+                .flatMap { Bundle(url: $0.appendingPathComponent("fishpr-mac_Fishpr.bundle")) }?
+                .url(forResource: "icon", withExtension: "png")
+            ?? Bundle.module.url(forResource: "icon", withExtension: "png")
+        guard let url,
+              let img = NSImage(contentsOf: url),
+              let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        else { return nil }
+
+        // Trim transparent border and center on a square canvas (matching fishpr's icon() helper).
+        let w = cg.width, h = cg.height
+        let bytesPerRow = w * 4
+        var rgba = [UInt8](repeating: 0, count: h * bytesPerRow)
+        guard let ctx = CGContext(
+            data: &rgba, width: w, height: h, bitsPerComponent: 8, bytesPerRow: bytesPerRow,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return img }
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+
+        var x0 = w, y0 = h, x1 = 0, y1 = 0
+        for y in 0..<h {
+            for x in 0..<w {
+                if rgba[(y * w + x) * 4 + 3] > 8 {
+                    if x < x0 { x0 = x }
+                    if y < y0 { y0 = y }
+                    if x > x1 { x1 = x }
+                    if y > y1 { y1 = y }
+                }
+            }
+        }
+        guard x0 <= x1, y0 <= y1,
+              let cropped = cg.cropping(to: CGRect(x: x0, y: y0, width: x1 - x0 + 1, height: y1 - y0 + 1))
+        else { return img }
+
+        let cw = cropped.width, ch = cropped.height
+        let side = max(cw, ch)
+        let out = NSImage(size: NSSize(width: side, height: side))
+        out.lockFocus()
+        let drawRect = NSRect(x: (side - cw) / 2, y: (side - ch) / 2, width: cw, height: ch)
+        NSImage(cgImage: cropped, size: NSSize(width: cw, height: ch)).draw(in: drawRect)
+        out.unlockFocus()
+        return out
+    }
+}

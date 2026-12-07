@@ -251,6 +251,16 @@ private final class HudCanvasView: NSView {
     private static let cardBodyFont = NSFont.systemFont(ofSize: 14, weight: .regular)
     private static let cardCopyFont = NSFont.systemFont(ofSize: 14, weight: .semibold)
 
+    private static let copySymbol: NSImage? = makeButtonSymbol("doc.on.doc", pointSize: 12.5)
+    private static let copiedSymbol: NSImage? = makeButtonSymbol("checkmark", pointSize: 12.5)
+
+    private static func makeButtonSymbol(_ name: String, pointSize: CGFloat) -> NSImage? {
+        guard let base = NSImage(systemSymbolName: name, accessibilityDescription: nil) else { return nil }
+        let config = NSImage.SymbolConfiguration(pointSize: pointSize, weight: .semibold)
+            .applying(NSImage.SymbolConfiguration(paletteColors: [colSand600]))
+        return base.withSymbolConfiguration(config)
+    }
+
     // Timing constants
     private static let enterSecs: CGFloat = 0.20
     private static let leaveSecs: CGFloat = 0.14
@@ -856,28 +866,23 @@ private final class HudCanvasView: NSView {
 
         let btnTitle = isCopied ? "Copied" : "Copy"
         let titleW = Self.textWidth(btnTitle, font: Self.cardCopyFont)
-        let contentLeft = copyRect.minX + (copyRect.width - Self.cardCopyIcon - Self.cardCopyGap - titleW) / 2
-        let iconY = copyRect.minY + (copyRect.height - Self.cardCopyIcon) / 2
-        ctx.setLineCap(.round)
-        ctx.setLineJoin(.round)
-        ctx.setLineWidth(1.4)
-        ctx.setStrokeColor(Self.colSand600.cgColor.copy(alpha: contentAlpha)!)
+        let symbol = isCopied ? Self.copiedSymbol : Self.copySymbol
+        let iconW = symbol?.size.width ?? Self.cardCopyIcon
+        let iconH = symbol?.size.height ?? Self.cardCopyIcon
+        let totalW = iconW + Self.cardCopyGap + titleW
+        let contentLeft = copyRect.minX + (copyRect.width - totalW) / 2
 
-        if isCopied {
-            let k = Self.cardCopyIcon / 14
-            ctx.move(to: CGPoint(x: contentLeft + 1.5 * k, y: iconY + 7.5 * k))
-            ctx.addLine(to: CGPoint(x: contentLeft + 5.5 * k, y: iconY + 11.5 * k))
-            ctx.addLine(to: CGPoint(x: contentLeft + 12.5 * k, y: iconY + 3.0 * k))
-            ctx.strokePath()
-        } else {
-            let s = Self.cardCopyIcon * 0.68
-            let o = Self.cardCopyIcon - s
-            ctx.addPath(CGPath(roundedRect: CGRect(x: contentLeft, y: iconY, width: s, height: s), cornerWidth: 1.8, cornerHeight: 1.8, transform: nil))
-            ctx.addPath(CGPath(roundedRect: CGRect(x: contentLeft + o, y: iconY + o, width: s, height: s), cornerWidth: 1.8, cornerHeight: 1.8, transform: nil))
-            ctx.strokePath()
+        if let symbol {
+            let iconRect = CGRect(
+                x: contentLeft,
+                y: copyRect.midY - iconH / 2,
+                width: iconW,
+                height: iconH
+            )
+            symbol.draw(in: iconRect, from: .zero, operation: .sourceOver, fraction: contentAlpha, respectFlipped: true, hints: nil)
         }
 
-        drawText(btnTitle, font: Self.cardCopyFont, color: Self.colSand600.withAlphaComponent(contentAlpha), at: CGPoint(x: contentLeft + Self.cardCopyIcon + Self.cardCopyGap, y: copyRect.midY))
+        drawText(btnTitle, font: Self.cardCopyFont, color: Self.colSand600.withAlphaComponent(contentAlpha), at: CGPoint(x: contentLeft + iconW + Self.cardCopyGap, y: copyRect.midY))
 
         ctx.restoreGState()
     }

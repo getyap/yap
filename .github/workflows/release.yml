@@ -36,11 +36,14 @@ jobs:
         run: swift run YapTests
 
       - name: Import Developer ID certificate (optional)
-        if: ${{ secrets.MACOS_CERT_P12 != '' }}
         env:
           MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
           MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
         run: |
+          if [[ -z "${MACOS_CERT_P12:-}" ]]; then
+            echo "No Developer ID certificate configured; skipping keychain import."
+            exit 0
+          fi
           KEYCHAIN_PATH="$RUNNER_TEMP/build.keychain-db"
           security create-keychain -p "temp-pass" "$KEYCHAIN_PATH"
           security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"

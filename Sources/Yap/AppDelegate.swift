@@ -315,14 +315,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
 
         let recTitle = isRecording ? "Stop Recording" : "Start Recording"
-        let shortcutHints = [config.pushToTalk?.displayString, config.handsFree?.displayString].compactMap { $0 }
-        let recLabel = shortcutHints.isEmpty ? recTitle : "\(recTitle)  (\(shortcutHints.joined(separator: " / ")))"
-        let recItem = NSMenuItem(title: recLabel, action: #selector(menuToggleRecording), keyEquivalent: "")
+        let recItem = NSMenuItem(title: recTitle, action: #selector(menuToggleRecording), keyEquivalent: "")
+        Self.applyShortcut(config.pushToTalk ?? config.handsFree, to: recItem)
         recItem.target = self
         recItem.isEnabled = !isBusy
         menu.addItem(recItem)
 
-        let pasteItem = NSMenuItem(title: "Paste Last Transcription  (\(config.pasteLast.displayString))", action: #selector(menuPasteLast), keyEquivalent: "")
+        let pasteItem = NSMenuItem(title: "Paste Last Transcription", action: #selector(menuPasteLast), keyEquivalent: "")
+        Self.applyShortcut(config.pasteLast, to: pasteItem)
         pasteItem.target = self
         pasteItem.isEnabled = (lastTranscript != nil && !isRecording && !isBusy)
         menu.addItem(pasteItem)
@@ -371,6 +371,77 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     @objc private func menuToggleRecording() { handle(.toggle) }
+
+    private static func applyShortcut(_ binding: ShortcutBinding?, to item: NSMenuItem) {
+        guard let binding else {
+            item.keyEquivalent = ""
+            item.keyEquivalentModifierMask = []
+            return
+        }
+        if binding.isModifierOnly {
+            switch binding.keyCode {
+            case 63, 179: item.keyEquivalent = "🌐"
+            case 54, 55:  item.keyEquivalent = "⌘"
+            case 56, 60:  item.keyEquivalent = "⇧"
+            case 58, 61:  item.keyEquivalent = "⌥"
+            case 59, 62:  item.keyEquivalent = "⌃"
+            default:      item.keyEquivalent = ""
+            }
+            item.keyEquivalentModifierMask = []
+            return
+        }
+        guard let keyEq = menuKeyEquivalent(for: binding.keyCode) else {
+            item.keyEquivalent = ""
+            item.keyEquivalentModifierMask = []
+            return
+        }
+        var mask: NSEvent.ModifierFlags = []
+        if binding.modifiers.contains(.control) { mask.insert(.control) }
+        if binding.modifiers.contains(.option)  { mask.insert(.option) }
+        if binding.modifiers.contains(.shift)   { mask.insert(.shift) }
+        if binding.modifiers.contains(.command) { mask.insert(.command) }
+        if binding.modifiers.contains(.fn)      { mask.insert(.function) }
+        item.keyEquivalent = keyEq
+        item.keyEquivalentModifierMask = mask
+    }
+
+    private static func menuKeyEquivalent(for keyCode: UInt16) -> String? {
+        switch keyCode {
+        case 36:  return "\r"
+        case 48:  return "\t"
+        case 49:  return " "
+        case 51:  return "\u{8}"
+        case 53:  return "\u{1b}"
+        case 96:  return String(UnicodeScalar(NSF5FunctionKey)!)
+        case 97:  return String(UnicodeScalar(NSF6FunctionKey)!)
+        case 98:  return String(UnicodeScalar(NSF7FunctionKey)!)
+        case 99:  return String(UnicodeScalar(NSF3FunctionKey)!)
+        case 100: return String(UnicodeScalar(NSF8FunctionKey)!)
+        case 101: return String(UnicodeScalar(NSF9FunctionKey)!)
+        case 103: return String(UnicodeScalar(NSF11FunctionKey)!)
+        case 105: return String(UnicodeScalar(NSF13FunctionKey)!)
+        case 107: return String(UnicodeScalar(NSF14FunctionKey)!)
+        case 109: return String(UnicodeScalar(NSF10FunctionKey)!)
+        case 111: return String(UnicodeScalar(NSF12FunctionKey)!)
+        case 113: return String(UnicodeScalar(NSF15FunctionKey)!)
+        case 115: return String(UnicodeScalar(NSHomeFunctionKey)!)
+        case 116: return String(UnicodeScalar(NSPageUpFunctionKey)!)
+        case 117: return String(UnicodeScalar(NSDeleteFunctionKey)!)
+        case 118: return String(UnicodeScalar(NSF4FunctionKey)!)
+        case 119: return String(UnicodeScalar(NSEndFunctionKey)!)
+        case 120: return String(UnicodeScalar(NSF2FunctionKey)!)
+        case 121: return String(UnicodeScalar(NSPageDownFunctionKey)!)
+        case 122: return String(UnicodeScalar(NSF1FunctionKey)!)
+        case 123: return String(UnicodeScalar(NSLeftArrowFunctionKey)!)
+        case 124: return String(UnicodeScalar(NSRightArrowFunctionKey)!)
+        case 125: return String(UnicodeScalar(NSDownArrowFunctionKey)!)
+        case 126: return String(UnicodeScalar(NSUpArrowFunctionKey)!)
+        default:
+            let name = ShortcutBinding.keyName(for: keyCode)
+            guard name.count == 1 else { return nil }
+            return name.lowercased()
+        }
+    }
     @objc private func menuPasteLast() { handle(.pasteLast) }
     @objc private func menuOpenWindow() { openMainWindow() }
     @objc private func menuHideWindow() {

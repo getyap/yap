@@ -152,12 +152,7 @@ struct OnboardingView: View {
                     )
                     .overlay(
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(
-                                hasTestedDictation
-                                    ? Color.green.opacity(0.55)
-                                    : Color(nsColor: .separatorColor).opacity(0.7),
-                                lineWidth: 0.75
-                            )
+                            .strokeBorder(Color(nsColor: .separatorColor).opacity(0.7), lineWidth: 0.75)
                     )
                 }
                 .padding(14)
@@ -224,11 +219,11 @@ private struct OnboardingPermissionRow: View {
         HStack(spacing: 12) {
             ZStack {
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(isGranted ? Color.green.opacity(0.14) : Color(nsColor: .quaternaryLabelColor).opacity(0.35))
+                    .fill(Color(nsColor: .quaternaryLabelColor).opacity(0.35))
                     .frame(width: 30, height: 30)
                 Image(systemName: icon)
                     .font(.system(size: 13.5, weight: .medium))
-                    .foregroundStyle(isGranted ? Color.green : Color.primary)
+                    .foregroundStyle(Color.primary)
             }
 
             VStack(alignment: .leading, spacing: 2) {

@@ -4,9 +4,9 @@ import { Check, Copy, Terminal } from "lucide-react"
 import { Cta } from "@/components/cta"
 
 const DMG_URL =
-  "https://github.com/mohiwalla/yap/releases/download/v0.3.0/yap-v0.3.0.dmg"
+  "https://github.com/mohiwalla/yap/releases/download/v0.3.1/yap-v0.3.1.dmg"
 const RELEASE_URL =
-  "https://github.com/mohiwalla/yap/releases/tag/v0.3.0"
+  "https://github.com/mohiwalla/yap/releases/tag/v0.3.1"
 
 const BUILD_CMD =
   "git clone https://github.com/mohiwalla/yap.git && cd yap && ./scripts/build-app.sh --install"
@@ -42,7 +42,7 @@ export function InstallSection() {
 
             <div className="flex flex-wrap items-center gap-3">
               <Cta href={DMG_URL} icon="download" download>
-                Download Yap v0.3.0
+                Download Yap v0.3.1
               </Cta>
               <Cta href={RELEASE_URL} variant="link">
                 Release notes

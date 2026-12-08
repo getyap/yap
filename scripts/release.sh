@@ -4,16 +4,16 @@ set -euo pipefail
 # Build, optionally notarize, package (.zip + .dmg), and optionally publish a GitHub Release.
 #
 # Usage:
-#   ./scripts/release.sh 0.3.0                # Build + package dist/yap-macos.zip & .dmg
-#   ./scripts/release.sh 0.3.0 --notarize     # Also notarize & staple (requires Developer ID + notarytool profile)
-#   ./scripts/release.sh 0.3.0 --publish      # Also create/upload GitHub release via `gh`
+#   ./scripts/release.sh 0.3.1                # Build + package dist/yap-macos.zip & .dmg
+#   ./scripts/release.sh 0.3.1 --notarize     # Also notarize & staple (requires Developer ID + notarytool profile)
+#   ./scripts/release.sh 0.3.1 --publish      # Also create/upload GitHub release via `gh`
 #
 # Environment variables for notarization:
 #   YAP_SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)"
 #   YAP_NOTARY_PROFILE="yap-notary"           # Created via `xcrun notarytool store-credentials`
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-VERSION="${1:-0.3.0}"
+VERSION="${1:-0.3.1}"
 shift || true
 
 DO_NOTARIZE=0

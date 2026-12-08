@@ -8,7 +8,7 @@ import { SiteFooter } from "@/components/site-footer"
 import { SiteHeader } from "@/components/site-header"
 
 const DMG_URL =
-  "https://github.com/mohiwalla/yap/releases/download/v0.3.0/yap-v0.3.0.dmg"
+  "https://github.com/mohiwalla/yap/releases/download/v0.3.1/yap-v0.3.1.dmg"
 const REPO_URL = "https://github.com/mohiwalla/yap"
 
 export function HomePage() {

@@ -1,6 +1,6 @@
 const REPO_URL = "https://github.com/mohiwalla/yap"
 const RELEASE_URL =
-  "https://github.com/mohiwalla/yap/releases/tag/v0.3.0"
+  "https://github.com/mohiwalla/yap/releases/tag/v0.3.1"
 
 export function SiteFooter() {
   return (
@@ -28,7 +28,7 @@ export function SiteFooter() {
             rel="noreferrer"
             className="transition-colors hover:text-foreground"
           >
-            v0.3.0 Release
+            v0.3.1 Release
           </a>
           <a
             href={REPO_URL}

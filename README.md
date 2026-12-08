@@ -53,13 +53,13 @@ On first launch, grant **Microphone** and **Accessibility** (required for global
 ## Releases & Notarization
 
 ```sh
-# Build dist/yap-macos.zip (auto-updater) and dist/yap-v0.3.0.dmg
-./scripts/release.sh 0.3.0
+# Build dist/yap-macos.zip (auto-updater) and dist/yap-v0.3.1.dmg
+./scripts/release.sh 0.3.1
 
 # Optional: notarize with Developer ID + publish to GitHub Releases
 YAP_SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" \
 YAP_NOTARY_PROFILE="yap-notary" \
-  ./scripts/release.sh 0.3.0 --notarize --publish
+  ./scripts/release.sh 0.3.1 --notarize --publish
 ```
 
 Pushing a `v*` tag also triggers [.github/workflows/release.yml](.github/workflows/release.yml) to test, package, optionally notarize (if Apple signing secrets are configured), and publish a GitHub Release automatically.

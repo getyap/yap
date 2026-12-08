@@ -19,7 +19,7 @@ export function SiteHeader() {
           />
           <span className="font-heading font-medium">Yap</span>
           <span className="hidden rounded-full border border-white/10 bg-white/[0.04] px-2 py-0.5 text-[11.5px] text-muted-foreground sm:inline-block">
-            v0.3.0
+            v0.3.1
           </span>
         </a>
 

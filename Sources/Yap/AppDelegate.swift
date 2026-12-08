@@ -1,11 +1,11 @@
 import AppKit
-import FishprCore
 import Foundation
 import SwiftUI
+import YapCore
 
 extension Notification.Name {
-    static let fishprToggle = Notification.Name("io.github.mohiwalla.fishpr.toggle")
-    static let fishprOpenWindow = Notification.Name("io.github.mohiwalla.fishpr.openWindow")
+    static let yapToggle = Notification.Name("io.github.mohiwalla.yap.toggle")
+    static let yapOpenWindow = Notification.Name("io.github.mohiwalla.yap.openWindow")
 }
 
 @MainActor
@@ -38,6 +38,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     private var viewModel: AppViewModel!
     private var mainWindow: NSWindow?
+    private var mainTabVC: MainTabViewController?
     private var accessibilityPollTimer: Timer?
     private var appLogo: NSImage?
 
@@ -70,14 +71,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
         viewModel = AppViewModel(
             config: config,
+            appIcon: appLogo,
             onConfigChanged: { [weak self] newConfig in
                 self?.applyConfig(newConfig)
             },
             onShortcutCaptureChanged: { [weak self] capturing in
                 self?.shortcutManager?.setPaused(capturing)
             },
-            onPageChanged: { [weak self] page in
-                self?.mainWindow?.title = page.rawValue
+            onTabChanged: { [weak self] tab in
+                self?.mainTabVC?.select(tab)
+                self?.mainWindow?.title = tab.title
             },
             onRefreshDevices: { [weak self] in
                 self?.audioDevices.refresh(notifySwitch: false)
@@ -100,12 +103,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
         // Listen for CLI `--toggle` and `--window` commands from other invocations.
         let dnc = DistributedNotificationCenter.default()
-        dnc.addObserver(forName: .fishprToggle, object: nil, queue: .main) { [weak self] _ in
+        dnc.addObserver(forName: .yapToggle, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.handle(.toggle)
             }
         }
-        dnc.addObserver(forName: .fishprOpenWindow, object: nil, queue: .main) { [weak self] _ in
+        dnc.addObserver(forName: .yapOpenWindow, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.openMainWindow()
             }
@@ -114,7 +117,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         startShortcutMonitorOrPoll()
 
         // Optional visual verification hook: renders live UI views to PNGs and exits.
-        if let snapDir = ProcessInfo.processInfo.environment["FISHPR_SNAPSHOT_DIR"] {
+        if let snapDir = ProcessInfo.processInfo.environment["YAP_SNAPSHOT_DIR"] {
             runVisualSnapshots(to: URL(fileURLWithPath: snapDir))
         }
     }
@@ -124,13 +127,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         Task { @MainActor [weak self] in
             guard let self else { return }
             self.openMainWindow()
-            self.viewModel.selectedPage = .settings
+            self.viewModel.selectedTab = .settings
             try? await Task.sleep(nanoseconds: 500_000_000)
             self.snapshotMainWindow(to: dir.appendingPathComponent("window_settings.png"))
 
-            self.viewModel.selectedPage = .history
+            self.viewModel.selectedTab = .history
             try? await Task.sleep(nanoseconds: 300_000_000)
             self.snapshotMainWindow(to: dir.appendingPathComponent("window_history.png"))
+
+            self.viewModel.selectedTab = .about
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            self.snapshotMainWindow(to: dir.appendingPathComponent("window_about.png"))
 
             self.hud.show(isToggleMode: false)
             self.hud.setLevel(0.65)
@@ -226,8 +233,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let mainMenu = NSMenu()
 
         let appMenuItem = NSMenuItem()
-        let appMenu = NSMenu(title: "fishpr")
-        let hideItem = appMenu.addItem(withTitle: "Hide fishpr", action: #selector(menuHideWindow), keyEquivalent: "h")
+        let appMenu = NSMenu(title: "Yap")
+        let hideItem = appMenu.addItem(withTitle: "Hide Yap", action: #selector(menuHideWindow), keyEquivalent: "h")
         hideItem.target = self
         let hideOthers = appMenu.addItem(
             withTitle: "Hide Others",
@@ -237,7 +244,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         hideOthers.keyEquivalentModifierMask = [.command, .option]
         appMenu.addItem(withTitle: "Show All", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "Quit fishpr", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(withTitle: "Quit Yap", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appMenuItem.submenu = appMenu
         mainMenu.addItem(appMenuItem)
 
@@ -276,14 +283,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private func setupMenuBar() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = statusItem.button {
-            if let icon = appLogo {
-                let menuIcon = icon.copy() as! NSImage
-                menuIcon.size = NSSize(width: 18, height: 18)
-                button.image = menuIcon
-            } else {
-                button.image = NSImage(systemSymbolName: "waveform", accessibilityDescription: "fishpr")
-            }
-            button.toolTip = "fishpr"
+            button.image = Self.loadMenuBarTemplateIcon()
+                ?? NSImage(systemSymbolName: "waveform", accessibilityDescription: "Yap")
+            button.toolTip = "Yap"
         }
 
         menu = NSMenu()
@@ -351,7 +353,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
         menu.addItem(.separator())
 
-        let openItem = NSMenuItem(title: "Open fishpr", action: #selector(menuOpenWindow), keyEquivalent: "")
+        let openItem = NSMenuItem(title: "Open Yap", action: #selector(menuOpenWindow), keyEquivalent: "")
         openItem.target = self
         menu.addItem(openItem)
 
@@ -381,7 +383,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     @objc private func menuCheckForUpdates() {
-        viewModel.selectedPage = .settings
+        viewModel.selectedTab = .about
         openMainWindow()
         viewModel.checkForUpdates()
     }
@@ -408,15 +410,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             return
         }
 
-        let splitVC = makeMainSplitViewController(vm: viewModel)
-        let window = NSWindow(contentViewController: splitVC)
-        window.title = viewModel.selectedPage.rawValue
-        window.setContentSize(NSSize(width: 720, height: 560))
-        window.minSize = NSSize(width: 600, height: 480)
-        window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
-        window.toolbar = NSToolbar(identifier: "fishpr.main.toolbar")
-        window.toolbarStyle = .unified
-        window.titlebarSeparatorStyle = .none
+        let tabVC = MainTabViewController(vm: viewModel)
+        mainTabVC = tabVC
+        let window = NSWindow(contentViewController: tabVC)
+        window.title = viewModel.selectedTab.title
+        window.setContentSize(NSSize(width: 620, height: 540))
+        window.minSize = NSSize(width: 540, height: 440)
+        window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+        window.toolbarStyle = .preference
         window.isReleasedWhenClosed = false
         window.delegate = self
         window.center()
@@ -448,7 +449,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
     }
 
-    private func handle(_ event: FishprEvent) {
+    private func handle(_ event: YapEvent) {
         switch event {
         case .quit:
             NSApp.terminate(nil)
@@ -603,7 +604,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         } catch {
             session.cancel()
             mediaMuter.restore()
-            fputs("fishpr: couldn't start recording: \(error.localizedDescription)\n", stderr)
+            fputs("yap: couldn't start recording: \(error.localizedDescription)\n", stderr)
             setState(.failed(.error))
         }
     }
@@ -624,7 +625,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             runTranscription(session: session, samples: samples, checkSpeech: true)
         } catch {
             session.cancel()
-            fputs("fishpr: recording failed: \(error.localizedDescription)\n", stderr)
+            fputs("yap: recording failed: \(error.localizedDescription)\n", stderr)
             setState(.idle)
         }
     }
@@ -691,7 +692,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                     guard self.config.offlineFallbackEnabled else {
                         throw error
                     }
-                    fputs("fishpr: Google speech failed (\(error.localizedDescription)), trying on-device Apple Speech fallback...\n", stderr)
+                    fputs("yap: Google speech failed (\(error.localizedDescription)), trying on-device Apple Speech fallback...\n", stderr)
                     text = try await OfflineSpeechTranscriber.transcribe(samples: samples)
                 }
                 if Task.isCancelled { return }
@@ -715,7 +716,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                             self?.viewModel.reloadHistory()
                         }
                     } catch {
-                        fputs("fishpr: couldn't save history: \(error)\n", stderr)
+                        fputs("yap: couldn't save history: \(error)\n", stderr)
                     }
                 }
 
@@ -724,7 +725,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 session.cancel()
             } catch {
                 if Task.isCancelled { return }
-                fputs("fishpr: transcription failed: \(error.localizedDescription)\n", stderr)
+                fputs("yap: transcription failed: \(error.localizedDescription)\n", stderr)
                 self.failedSamples = samples
                 self.setState(.failed(.error))
             }
@@ -741,20 +742,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
     }
 
-    // MARK: - Icon Helper
+    // MARK: - Icon Helpers
+
+    private static func resourceURL(named name: String, ext: String) -> URL? {
+        Bundle.main.url(forResource: name, withExtension: ext)
+            ?? Bundle.main.resourceURL
+                .flatMap { Bundle(url: $0.appendingPathComponent("yap_Yap.bundle")) }?
+                .url(forResource: name, withExtension: ext)
+            ?? Bundle.module.url(forResource: name, withExtension: ext)
+    }
+
+    /// Loads `menubar-icon.png` as a monochrome macOS template image (`isTemplate = true`)
+    /// so macOS automatically tints it to match light/dark menu bars, wallpaper vibrancy,
+    /// and inactive displays.
+    private static func loadMenuBarTemplateIcon() -> NSImage? {
+        guard let url = resourceURL(named: "menubar-icon", ext: "png"),
+              let img = NSImage(contentsOf: url)
+        else { return nil }
+        img.size = NSSize(width: 18, height: 18)
+        img.isTemplate = true
+        img.accessibilityDescription = "Yap"
+        return img
+    }
 
     private static func loadCroppedIcon() -> NSImage? {
-        let url = Bundle.main.url(forResource: "icon", withExtension: "png")
-            ?? Bundle.main.resourceURL
-                .flatMap { Bundle(url: $0.appendingPathComponent("fishpr-mac_Fishpr.bundle")) }?
-                .url(forResource: "icon", withExtension: "png")
-            ?? Bundle.module.url(forResource: "icon", withExtension: "png")
-        guard let url,
+        guard let url = resourceURL(named: "icon", ext: "png"),
               let img = NSImage(contentsOf: url),
               let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil)
         else { return nil }
 
-        // Trim transparent border and center on a square canvas (matching fishpr's icon() helper).
+        // Trim transparent border and center on a square canvas for compact HUD rendering.
         let w = cg.width, h = cg.height
         let bytesPerRow = w * 4
         var rgba = [UInt8](repeating: 0, count: h * bytesPerRow)

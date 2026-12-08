@@ -1,7 +1,7 @@
 import AudioToolbox
 import AVFoundation
 import CoreAudio
-import FishprCore
+import YapCore
 import Foundation
 
 /// Records 16 kHz mono signed 16-bit PCM from the default input device via AVAudioEngine,
@@ -68,7 +68,7 @@ final class AudioRecorder: @unchecked Sendable {
                 UInt32(MemoryLayout<AudioDeviceID>.size)
             )
             if status != noErr {
-                fputs("fishpr: couldn't bind input device \(devID) (OSStatus \(status)), using default\n", stderr)
+                fputs("yap: couldn't bind input device \(devID) (OSStatus \(status)), using default\n", stderr)
             }
         }
 

@@ -8,8 +8,8 @@ import { SiteFooter } from "@/components/site-footer"
 import { SiteHeader } from "@/components/site-header"
 
 const DMG_URL =
-  "https://github.com/mohiwalla/fishpr-mac/releases/download/v0.2.0/fishpr-v0.2.0.dmg"
-const REPO_URL = "https://github.com/mohiwalla/fishpr-mac"
+  "https://github.com/mohiwalla/yap/releases/download/v0.3.0/yap-v0.3.0.dmg"
+const REPO_URL = "https://github.com/mohiwalla/yap"
 
 export function HomePage() {
   return (
@@ -27,15 +27,14 @@ export function HomePage() {
           />
           <div className="hero-scrim" aria-hidden />
 
-          <div className="site-container flex flex-1 flex-col justify-between pt-20 pb-14 sm:pt-28 sm:pb-16">
-            <div className="hero-enter max-w-[740px]">
-              <h1 className="display-heading text-[42px] leading-[1.06] text-foreground sm:text-[60px] lg:text-[68px]">
-                Voice dictation for macOS, minus the gigabyte of Chromium.
+          <div className="site-container flex flex-1 flex-col justify-between pt-16 sm:pt-24">
+            <div className="hero-enter max-w-[820px]">
+              <h1 className="display-heading text-[38px] leading-[1.06] text-balance text-foreground sm:text-[52px] lg:text-[62px]">
+                Voice dictation for macOS, minus the bloat.
               </h1>
-              <p className="mt-6 max-w-[560px] text-[16.5px] leading-[1.6] text-foreground/72 sm:text-[18px]">
-                Hold a key to speak, tap to lock hands-free, and watch clean
-                text land at your cursor without touching your clipboard. Built
-                in pure Swift—3.5 MB on disk, 24 MB in memory.
+              <p className="mt-6 max-w-[520px] text-[16.5px] leading-[1.6] text-foreground/72 sm:text-[18px]">
+                Hold a key to speak, release to paste at your cursor—without
+                touching your clipboard.
               </p>
 
               <div className="hero-enter-delay mt-9 flex flex-wrap items-center gap-3.5">
@@ -49,11 +48,11 @@ export function HomePage() {
             </div>
 
             {/* Quiet bottom metadata strip */}
-            <div className="hero-enter-delay mt-16 flex flex-wrap items-center gap-x-8 gap-y-2 border-t border-white/[0.08] pt-5 font-mono text-[12px] text-muted-foreground">
-              <span>3.5 MB native arm64 app</span>
-              <span>24 MB steady RAM</span>
-              <span>macOS 14+ · Liquid Glass ready</span>
-              <span>Open source · MIT</span>
+            <div className="hero-enter-delay mt-16 flex flex-wrap items-center gap-x-8 gap-y-2 border-t border-white/[0.08] py-6 text-[13px] leading-4 text-muted-foreground sm:py-7">
+              <span>3.5 MB download</span>
+              <span>24 MB memory</span>
+              <span>macOS 14+ · Apple Silicon</span>
+              <span>Free &amp; open source</span>
             </div>
           </div>
         </section>

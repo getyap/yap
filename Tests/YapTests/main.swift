@@ -1,4 +1,4 @@
-import FishprCore
+import YapCore
 import Foundation
 
 final class TestRunner: @unchecked Sendable {
@@ -48,7 +48,7 @@ func runTest(_ name: String, _ body: () throws -> Void) {
     }
 }
 
-print("Running FishprCore tests...")
+print("Running YapCore tests...")
 
 runTest("hold-to-talk starts on press and stops on release") {
     var sm = ShortcutStateMachine()
@@ -246,7 +246,7 @@ runTest("cursor context smart spacing and capitalization") {
     expect(TextContextFormatter.format("Test", beforeCursor: "(", afterCursor: ")") == "test", "no space inside parens")
 }
 
-// Optional live streaming test: `swift run FishprTests --live /path/to/16khz-mono-s16le.pcm`
+// Optional live streaming test: `swift run YapTests --live /path/to/16khz-mono-s16le.pcm`
 let args = Array(CommandLine.arguments.dropFirst())
 if args.count == 2 && args[0] == "--live" {
     let pcmPath = args[1]

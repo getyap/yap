@@ -1,6 +1,6 @@
 import { ArrowUpRight } from "lucide-react"
 
-const REPO_URL = "https://github.com/mohiwalla/fishpr-mac"
+const REPO_URL = "https://github.com/mohiwalla/yap"
 
 export function SiteHeader() {
   return (
@@ -17,9 +17,9 @@ export function SiteHeader() {
             height={22}
             className="size-[22px] rounded-[5px] object-contain"
           />
-          <span className="font-heading font-medium">fishpr</span>
-          <span className="hidden rounded-full border border-white/10 bg-white/[0.04] px-2 py-0.5 font-mono text-[11px] text-muted-foreground sm:inline-block">
-            v0.2.0
+          <span className="font-heading font-medium">Yap</span>
+          <span className="hidden rounded-full border border-white/10 bg-white/[0.04] px-2 py-0.5 text-[11.5px] text-muted-foreground sm:inline-block">
+            v0.3.0
           </span>
         </a>
 
@@ -31,7 +31,7 @@ export function SiteHeader() {
             href="#hud"
             className="hidden transition-colors hover:text-foreground sm:inline"
           >
-            Interface
+            How it works
           </a>
           <a
             href="#benchmarks"
@@ -43,7 +43,7 @@ export function SiteHeader() {
             href="#architecture"
             className="hidden transition-colors hover:text-foreground md:inline"
           >
-            Architecture
+            Features
           </a>
           <a
             href="#install"

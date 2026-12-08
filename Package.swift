@@ -2,22 +2,22 @@
 import PackageDescription
 
 let package = Package(
-    name: "fishpr-mac",
+    name: "yap",
     platforms: [
         .macOS(.v14)
     ],
     products: [
-        .executable(name: "fishpr", targets: ["Fishpr"])
+        .executable(name: "yap", targets: ["Yap"])
     ],
     targets: [
         .target(
-            name: "FishprCore",
-            path: "Sources/FishprCore"
+            name: "YapCore",
+            path: "Sources/YapCore"
         ),
         .executableTarget(
-            name: "Fishpr",
-            dependencies: ["FishprCore"],
-            path: "Sources/Fishpr",
+            name: "Yap",
+            dependencies: ["YapCore"],
+            path: "Sources/Yap",
             resources: [
                 .process("Resources")
             ],
@@ -30,9 +30,9 @@ let package = Package(
             ]
         ),
         .executableTarget(
-            name: "FishprTests",
-            dependencies: ["FishprCore"],
-            path: "Tests/FishprTests"
+            name: "YapTests",
+            dependencies: ["YapCore"],
+            path: "Tests/YapTests"
         )
     ]
 )

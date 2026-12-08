@@ -1,19 +1,30 @@
 import AppKit
 import AVFoundation
-import FishprCore
+import YapCore
 import ServiceManagement
 import SwiftUI
 import UniformTypeIdentifiers
 
-enum SidebarPage: String, CaseIterable, Identifiable {
-    case history = "History"
-    case settings = "Settings"
+enum MainTab: Int, CaseIterable, Identifiable {
+    case history = 0
+    case settings = 1
+    case about = 2
 
-    var id: String { rawValue }
+    var id: Int { rawValue }
+
+    var title: String {
+        switch self {
+        case .history: return "History"
+        case .settings: return "Settings"
+        case .about: return "About"
+        }
+    }
+
     var icon: String {
         switch self {
         case .history: return "clock.arrow.circlepath"
         case .settings: return "gearshape"
+        case .about: return "info.circle"
         }
     }
 }
@@ -26,8 +37,12 @@ enum ShortcutTarget: Equatable {
 
 @MainActor
 final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
-    @Published var selectedPage: SidebarPage = .history {
-        didSet { onPageChanged(selectedPage) }
+    @Published var selectedTab: MainTab = .history {
+        didSet {
+            if oldValue != selectedTab {
+                onTabChanged(selectedTab)
+            }
+        }
     }
     @Published var entries: [HistoryEntry] = []
     @Published var searchQuery: String = ""
@@ -51,20 +66,23 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     private var pendingModifierKeyCode: UInt16?
     private let onConfigChanged: (AppConfig) -> Void
     private let onShortcutCaptureChanged: (Bool) -> Void
-    private let onPageChanged: (SidebarPage) -> Void
+    private let onTabChanged: (MainTab) -> Void
     private let onRefreshDevices: () -> Void
+    let appIcon: NSImage?
 
     init(
         config: AppConfig,
+        appIcon: NSImage? = nil,
         onConfigChanged: @escaping (AppConfig) -> Void,
         onShortcutCaptureChanged: @escaping (Bool) -> Void,
-        onPageChanged: @escaping (SidebarPage) -> Void = { _ in },
+        onTabChanged: @escaping (MainTab) -> Void = { _ in },
         onRefreshDevices: @escaping () -> Void = {}
     ) {
         self.config = config
+        self.appIcon = appIcon
         self.onConfigChanged = onConfigChanged
         self.onShortcutCaptureChanged = onShortcutCaptureChanged
-        self.onPageChanged = onPageChanged
+        self.onTabChanged = onTabChanged
         self.onRefreshDevices = onRefreshDevices
         super.init()
         reloadHistory()
@@ -224,7 +242,7 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
             }
             launchAtLogin = (SMAppService.mainApp.status == .enabled)
         } catch {
-            fputs("fishpr: couldn't update launch at login: \(error)\n", stderr)
+            fputs("yap: couldn't update launch at login: \(error)\n", stderr)
             launchAtLogin = (SMAppService.mainApp.status == .enabled)
         }
     }
@@ -273,7 +291,7 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
             player = p
             playingID = entry.id
         } catch {
-            fputs("fishpr: couldn't play recording: \(error)\n", stderr)
+            fputs("yap: couldn't play recording: \(error)\n", stderr)
         }
     }
 
@@ -297,7 +315,7 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
         let panel = NSSavePanel()
         panel.title = "Save Recording"
         panel.allowedContentTypes = [.wav]
-        panel.nameFieldStringValue = "fishpr \(entry.id).wav"
+        panel.nameFieldStringValue = "Yap \(entry.id).wav"
         panel.directoryURL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
         if panel.runModal() == .OK, let dest = panel.url {
             try? FileManager.default.removeItem(at: dest)
@@ -339,62 +357,62 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     }
 }
 
-/// Builds a native AppKit `NSSplitViewController` so macOS 26/27 renders the floating
-/// Liquid Glass sidebar and unified titlebar chrome (identical to System Settings).
+/// Native AppKit `NSTabViewController` with `.toolbar` style so macOS renders the
+/// classic Preferences top icon-tab bar (History · Settings · About) with zero sidebar bloat.
 @MainActor
-func makeMainSplitViewController(vm: AppViewModel) -> NSSplitViewController {
-    let split = NSSplitViewController()
-    split.splitView.isVertical = true
+final class MainTabViewController: NSTabViewController {
+    private let vm: AppViewModel
 
-    let sidebarVC = NSHostingController(rootView: SidebarListView(vm: vm))
-    let sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebarVC)
-    sidebarItem.canCollapse = false
-    sidebarItem.minimumThickness = 170
-    sidebarItem.maximumThickness = 220
-    sidebarItem.allowsFullHeightLayout = true
+    init(vm: AppViewModel) {
+        self.vm = vm
+        super.init(nibName: nil, bundle: nil)
+        self.tabStyle = .toolbar
+        self.transitionOptions = []
 
-    let detailVC = NSHostingController(rootView: DetailContainerView(vm: vm))
-    let detailItem = NSSplitViewItem(viewController: detailVC)
-    detailItem.minimumThickness = 440
-    detailItem.allowsFullHeightLayout = true
+        let historyItem = NSTabViewItem(viewController: NSHostingController(rootView: HistoryView(vm: vm)))
+        historyItem.label = MainTab.history.title
+        historyItem.image = NSImage(systemSymbolName: MainTab.history.icon, accessibilityDescription: MainTab.history.title)
 
-    split.addSplitViewItem(sidebarItem)
-    split.addSplitViewItem(detailItem)
-    return split
-}
+        let settingsItem = NSTabViewItem(viewController: NSHostingController(rootView: SettingsView(vm: vm)))
+        settingsItem.label = MainTab.settings.title
+        settingsItem.image = NSImage(systemSymbolName: MainTab.settings.icon, accessibilityDescription: MainTab.settings.title)
 
-private struct SidebarListView: View {
-    @ObservedObject var vm: AppViewModel
+        let aboutItem = NSTabViewItem(viewController: NSHostingController(rootView: AboutView(vm: vm)))
+        aboutItem.label = MainTab.about.title
+        aboutItem.image = NSImage(systemSymbolName: MainTab.about.icon, accessibilityDescription: MainTab.about.title)
 
-    var body: some View {
-        List(SidebarPage.allCases, selection: Binding(
-            get: { vm.selectedPage },
-            set: { if let p = $0 { vm.selectedPage = p } }
-        )) { page in
-            Label(page.rawValue, systemImage: page.icon)
-                .tag(page)
-        }
-        .listStyle(.sidebar)
+        addTabViewItem(historyItem)
+        addTabViewItem(settingsItem)
+        addTabViewItem(aboutItem)
     }
-}
 
-private struct DetailContainerView: View {
-    @ObservedObject var vm: AppViewModel
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
 
-    var body: some View {
-        Group {
-            switch vm.selectedPage {
-            case .history:
-                HistoryView(vm: vm)
-            case .settings:
-                SettingsView(vm: vm)
-            }
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        selectedTabViewItemIndex = vm.selectedTab.rawValue
+    }
+
+    func select(_ tab: MainTab) {
+        if selectedTabViewItemIndex != tab.rawValue {
+            selectedTabViewItemIndex = tab.rawValue
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .onAppear {
-            vm.reloadHistory()
-            vm.refreshPermissions()
+        view.window?.title = tab.title
+    }
+
+    override func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) {
+        super.tabView(tabView, didSelect: tabViewItem)
+        guard let tabViewItem,
+              let idx = tabViewItems.firstIndex(of: tabViewItem),
+              let tab = MainTab(rawValue: idx)
+        else { return }
+        if vm.selectedTab != tab {
+            vm.selectedTab = tab
         }
+        view.window?.title = tab.title
     }
 }
 
@@ -501,7 +519,7 @@ private struct HistoryView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .navigationTitle("History")
+        .onAppear { vm.reloadHistory() }
         .sheet(item: $vm.pendingDelete) { _ in
             VStack(alignment: .leading, spacing: 14) {
                 Text("Delete Transcription?")
@@ -755,63 +773,143 @@ private struct SettingsView: View {
                         .buttonBorderShape(.capsule)
                     }
                 }
-
-                LabeledContent("Version \(UpdateChecker.currentVersion)") {
-                    switch vm.updateState {
-                    case .idle:
-                        Button("Check for Updates") {
-                            vm.checkForUpdates()
-                        }
-                        .buttonBorderShape(.capsule)
-                    case .checking:
-                        HStack(spacing: 6) {
-                            ProgressView().controlSize(.small)
-                            Text("Checking…").foregroundStyle(.secondary)
-                        }
-                    case .upToDate:
-                        HStack(spacing: 8) {
-                            Label("Up to date", systemImage: "checkmark.circle.fill")
-                                .foregroundStyle(.green)
-                            Button("Recheck") { vm.checkForUpdates() }
-                                .buttonStyle(.borderless)
-                                .foregroundStyle(.secondary)
-                        }
-                    case .available(let release):
-                        Button("Update to v\(release.version)") {
-                            vm.installAvailableUpdate()
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .buttonBorderShape(.capsule)
-                    case .installing(let msg):
-                        HStack(spacing: 6) {
-                            ProgressView().controlSize(.small)
-                            Text(msg).foregroundStyle(.secondary)
-                        }
-                    case .failed(let msg):
-                        HStack(spacing: 8) {
-                            Text(msg)
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                            Button("Retry") { vm.checkForUpdates() }
-                                .buttonBorderShape(.capsule)
-                        }
-                    }
-                }
             } header: {
                 Text("System")
             } footer: {
                 if !vm.hasAccessibility {
-                    Text("In System Settings → Privacy & Security → Accessibility (or System & App Protection Override), click + → fishpr.app → choose \"Override System Protections\" (not \"Choose Apps\"). Status updates automatically.")
+                    Text("In System Settings → Privacy & Security → Accessibility (or System & App Protection Override), click + → Yap.app → choose \"Override System Protections\" (not \"Choose Apps\"). Status updates automatically.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
             }
         }
         .formStyle(.grouped)
-        .navigationTitle("Settings")
         .onAppear { vm.refreshPermissions() }
         .onDisappear { vm.stopShortcutRecording() }
+    }
+}
+
+// MARK: - About View
+
+private struct AboutView: View {
+    @ObservedObject var vm: AppViewModel
+
+    var body: some View {
+        VStack(spacing: 20) {
+            Spacer(minLength: 12)
+
+            VStack(spacing: 10) {
+                if let icon = vm.appIcon {
+                    Image(nsImage: icon)
+                        .resizable()
+                        .interpolation(.high)
+                        .aspectRatio(contentMode: .fit)
+                        .frame(width: 76, height: 76)
+                        .clipShape(RoundedRectangle(cornerRadius: 17, style: .continuous))
+                        .shadow(color: .black.opacity(0.28), radius: 10, y: 4)
+                } else {
+                    Image(systemName: "waveform")
+                        .font(.system(size: 40, weight: .medium))
+                        .frame(width: 76, height: 76)
+                }
+
+                Text("Yap")
+                    .font(.system(size: 22, weight: .semibold))
+
+                Text("Version \(UpdateChecker.currentVersion)")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+
+                Text("Lightweight native voice dictation for macOS.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.top, 2)
+            }
+
+            updateControls
+                .padding(.top, 4)
+
+            HStack(spacing: 12) {
+                Button("Website") {
+                    if let url = URL(string: "https://yap.mohiwalla.com") {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
+                .buttonBorderShape(.capsule)
+
+                Button("GitHub") {
+                    if let url = URL(string: "https://github.com/mohiwalla/yap") {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
+                .buttonBorderShape(.capsule)
+
+                Button("Releases") {
+                    if let url = URL(string: "https://github.com/mohiwalla/yap/releases") {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
+                .buttonBorderShape(.capsule)
+            }
+
+            Spacer(minLength: 12)
+
+            VStack(spacing: 4) {
+                Text("MIT License · Inspired by srafis/fishpr")
+                    .font(.footnote)
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.bottom, 16)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.horizontal, 28)
+    }
+
+    @ViewBuilder
+    private var updateControls: some View {
+        switch vm.updateState {
+        case .idle:
+            Button("Check for Updates") {
+                vm.checkForUpdates()
+            }
+            .buttonStyle(.borderedProminent)
+            .buttonBorderShape(.capsule)
+        case .checking:
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("Checking for updates…").foregroundStyle(.secondary)
+            }
+        case .upToDate:
+            HStack(spacing: 10) {
+                Label("You're up to date", systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(.green)
+                Button("Recheck") { vm.checkForUpdates() }
+                    .buttonStyle(.borderless)
+                    .foregroundStyle(.secondary)
+            }
+        case .available(let release):
+            Button("Update to v\(release.version)") {
+                vm.installAvailableUpdate()
+            }
+            .buttonStyle(.borderedProminent)
+            .buttonBorderShape(.capsule)
+        case .installing(let msg):
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text(msg).foregroundStyle(.secondary)
+            }
+        case .failed(let msg):
+            VStack(spacing: 8) {
+                Text(msg)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
+                Button("Retry Update Check") { vm.checkForUpdates() }
+                    .buttonBorderShape(.capsule)
+            }
+        }
     }
 }
 

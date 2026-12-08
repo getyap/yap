@@ -19,7 +19,7 @@ struct AudioInputDevice: Identifiable, Hashable, Sendable {
 }
 
 /// Enumerates macOS audio input devices and observes live CoreAudio device changes
-/// so fishpr can pin a specific mic (avoiding AirPods HFP drops) and display the
+/// so Yap can pin a specific mic (avoiding AirPods HFP drops) and display the
 /// Wispr-style "Using <Mic>" HUD pill whenever the active audio input switches.
 @MainActor
 final class AudioDeviceManager {

@@ -4,12 +4,12 @@ import { Check, Copy, Terminal } from "lucide-react"
 import { Cta } from "@/components/cta"
 
 const DMG_URL =
-  "https://github.com/mohiwalla/fishpr-mac/releases/download/v0.2.0/fishpr-v0.2.0.dmg"
+  "https://github.com/mohiwalla/yap/releases/download/v0.3.0/yap-v0.3.0.dmg"
 const RELEASE_URL =
-  "https://github.com/mohiwalla/fishpr-mac/releases/tag/v0.2.0"
+  "https://github.com/mohiwalla/yap/releases/tag/v0.3.0"
 
 const BUILD_CMD =
-  "git clone https://github.com/mohiwalla/fishpr-mac.git && cd fishpr-mac && ./scripts/build-app.sh --install"
+  "git clone https://github.com/mohiwalla/yap.git && cd yap && ./scripts/build-app.sh --install"
 
 export function InstallSection() {
   const [copied, setCopied] = useState(false)
@@ -30,19 +30,19 @@ export function InstallSection() {
           <div className="flex flex-col justify-between gap-8 lg:flex-row lg:items-center">
             <div className="max-w-xl">
               <h2 className="section-heading text-[28px] leading-[1.15] text-foreground sm:text-[36px]">
-                Install fishpr in thirty seconds.
+                Ready in thirty seconds.
               </h2>
               <p className="mt-3 text-[15px] leading-[1.6] text-muted-foreground">
-                Download the 3.1 MB disk image, drag{" "}
-                <code className="font-mono text-foreground/90">fishpr.app</code>{" "}
-                to Applications, and grant Microphone + Accessibility in
-                Settings. Built-in GitHub Releases updates keep it current.
+                Download the app, drag{" "}
+                <span className="font-medium text-foreground">Yap.app</span>{" "}
+                into Applications, and allow Microphone and Accessibility
+                access. Built-in updates keep it current.
               </p>
             </div>
 
             <div className="flex flex-wrap items-center gap-3">
               <Cta href={DMG_URL} icon="download" download>
-                Download fishpr v0.2.0
+                Download Yap v0.3.0
               </Cta>
               <Cta href={RELEASE_URL} variant="link">
                 Release notes
@@ -54,7 +54,7 @@ export function InstallSection() {
           <div className="mt-8 border-t border-white/[0.08] pt-6">
             <div className="flex items-center gap-2 text-[12.5px] text-muted-foreground">
               <Terminal className="size-3.5" />
-              <span>Or build locally with Swift 6 (macOS 14+, Apple Silicon)</span>
+              <span>Prefer to build from source?</span>
             </div>
             <div className="mt-2.5 flex items-center justify-between gap-3 rounded-[10px] border border-white/[0.08] bg-[#050608] px-4 py-3">
               <code className="overflow-x-auto font-mono text-[12.5px] whitespace-nowrap text-[#cbd5e1]">

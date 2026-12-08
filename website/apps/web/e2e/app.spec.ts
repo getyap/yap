@@ -32,10 +32,14 @@ test("renders hero, interactive HUD states, benchmarks, and install section", as
     page.getByText("Using MacBook Pro Microphone")
   ).toBeVisible()
 
-  // Benchmarks present
-  await expect(page.getByText("177×", { exact: true })).toBeVisible()
-  await expect(page.getByText("616.3 MB", { exact: true })).toBeVisible()
-  await expect(page.getByText("24 MB", { exact: true })).toBeVisible()
+  // Benchmarks interactive charts present
+  await expect(page.getByText("177×", { exact: true }).first()).toBeVisible()
+  await expect(page.getByText("616.3 MB", { exact: true }).first()).toBeVisible()
+  await expect(page.getByText("24 MB", { exact: true }).first()).toBeVisible()
+  await page.getByRole("radio", { name: "Log scale" }).click()
+  await expect(page.getByText("Logarithmic (0.1% – 100%)")).toBeVisible()
+  await page.getByRole("button", { name: /Memory 36×/i }).click()
+  await expect(page.getByText("Saves 847 MB RAM")).toBeVisible()
 
   // Build command copy button works
   await page.getByRole("button", { name: "Copy build command" }).click()

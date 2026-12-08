@@ -1,5 +1,5 @@
 import AppKit
-import FishprCore
+import YapCore
 import Foundation
 
 /// Why the HUD pill is offering a retry.
@@ -10,19 +10,19 @@ enum HudFailure: Equatable {
 }
 
 /// Floating, non-activating macOS HUD overlay modeled pixel-for-pixel after Wispr Flow's
-/// bottom Flow Bar pill and copy card (with the fishpr shark logo).
+/// bottom Flow Bar pill and copy card (with the Yap logo).
 @MainActor
 final class HudController {
     private let panel: NSPanel
     private let view: HudCanvasView
     private var timer: Timer?
-    private let onEvent: (FishprEvent) -> Void
+    private let onEvent: (YapEvent) -> Void
     private let onVisibilityChanged: (Bool) -> Void
     private var lastReportedVisible = false
 
     init(
         logo: NSImage?,
-        onEvent: @escaping (FishprEvent) -> Void,
+        onEvent: @escaping (YapEvent) -> Void,
         onVisibilityChanged: @escaping (Bool) -> Void
     ) {
         self.onEvent = onEvent
@@ -874,7 +874,7 @@ private final class HudCanvasView: NSView {
             return
         }
 
-        // Header: 16pt fishpr logo (left) + 12pt 40%-opacity hint + 24pt close button (top:12, right:12)
+        // Header: 16pt Yap logo (left) + 12pt 40%-opacity hint + 24pt close button (top:12, right:12)
         let headerMidY = Self.cardPad + Self.cardHeaderH / 2
         if let logo {
             let logoRect = CGRect(x: Self.cardPad, y: headerMidY - Self.cardLogoSize / 2, width: Self.cardLogoSize, height: Self.cardLogoSize)

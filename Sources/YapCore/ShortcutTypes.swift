@@ -1,7 +1,7 @@
 import Foundation
 
 /// App-level events driven by global shortcuts, menu bar, CLI, and HUD.
-public enum FishprEvent: Equatable, Sendable {
+public enum YapEvent: Equatable, Sendable {
     /// Press Push-to-Talk (hold) shortcut.
     case startHold
     /// Release Push-to-Talk (hold) shortcut.
@@ -19,7 +19,7 @@ public enum FishprEvent: Equatable, Sendable {
     case quit
 }
 
-/// Modifier flags stored independently of AppKit/CoreGraphics so FishprCore stays portable & testable.
+/// Modifier flags stored independently of AppKit/CoreGraphics so YapCore stays portable & testable.
 public struct ModifierFlags: OptionSet, Codable, Hashable, Sendable {
     public let rawValue: UInt32
     public init(rawValue: UInt32) { self.rawValue = rawValue }
@@ -207,7 +207,7 @@ public struct ShortcutStateMachine: Sendable {
 
     public init() {}
 
-    public mutating func handle(_ signal: ShortcutSignal, action: ShortcutAction) -> FishprEvent? {
+    public mutating func handle(_ signal: ShortcutSignal, action: ShortcutAction) -> YapEvent? {
         switch (signal, action) {
         case (.pressed, .pushToTalk):
             guard !holdDown else { return nil }

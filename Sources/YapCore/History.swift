@@ -133,7 +133,7 @@ public enum HistoryStore {
 
     public static func delete(id: String, in directory: URL = AppPaths.historyDir()) throws {
         guard isValidID(id) else {
-            throw NSError(domain: "FishprHistory", code: 1, userInfo: [NSLocalizedDescriptionKey: "Invalid history entry ID: \(id)"])
+            throw NSError(domain: "YapHistory", code: 1, userInfo: [NSLocalizedDescriptionKey: "Invalid history entry ID: \(id)"])
         }
         let fm = FileManager.default
         try fm.removeItem(at: directory.appendingPathComponent("\(id).txt"))

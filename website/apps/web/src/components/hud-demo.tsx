@@ -1,10 +1,12 @@
-import { useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import {
   SegmentedControl,
   SegmentedControlIndicator,
   SegmentedControlItem,
 } from "@ui-sdk/react/segmented-control"
 import { Check, Copy, Mic, RotateCcw, X } from "lucide-react"
+
+import { cn } from "@workspace/ui/lib/utils"
 
 type HudState =
   | "ptt"
@@ -14,42 +16,51 @@ type HudState =
   | "mic"
   | "retry"
 
-const HUD_ITEMS: { value: HudState; label: string; caption: string }[] = [
+const HUD_ITEMS: {
+  value: HudState
+  label: string
+  caption: string
+  durationMs: number
+}[] = [
   {
     value: "ptt",
     label: "Push to talk",
     caption:
-      "73 × 30 pt floating pill with 10 real-time RMS waveform bars. Hold your shortcut, speak, release.",
+      "Hold your shortcut, speak, and release. Your words paste right where you're typing.",
+    durationMs: 3000,
   },
   {
     value: "handsfree",
     label: "Hands-free",
     caption:
-      "102.5 × 30 pt morph with cancel and stop controls. Press your extra key mid-hold to lock in without dropping audio.",
+      "Tap a second key while holding to lock recording on—handy for longer thoughts.",
+    durationMs: 3000,
   },
   {
     value: "transcribing",
     label: "Transcribing",
-    caption:
-      "Bars freeze in place beside a conic-gradient spinner while Google WebChannel finalizes the last word (~0.7 s).",
+    caption: "Wraps up in under a second once you finish speaking.",
+    durationMs: 2800,
   },
   {
     value: "offer",
     label: "Copy card",
     caption:
-      "When no text field accepts ⌘V, the pill expands into a 380 pt copy card with a 10-second countdown ring.",
+      "Not in a text field? It turns into a quick copy card so nothing gets lost.",
+    durationMs: 3800,
   },
   {
     value: "mic",
     label: "Mic switched",
-    caption:
-      "44 pt mini notice triggered live by CoreAudio whenever you pin a mic or switch system input devices.",
+    caption: "Brief heads-up whenever you switch or unplug a microphone.",
+    durationMs: 2800,
   },
   {
     value: "retry",
     label: "Retry",
     caption:
-      "Silent press, Esc cancel, or network drop keeps your recording in memory and offers a one-click retry.",
+      "If the network drops or a clip comes up empty, your audio stays ready for one-click retry.",
+    durationMs: 3200,
   },
 ]
 
@@ -57,13 +68,45 @@ const BAR_HEIGHTS = [5, 8, 11, 14, 16, 15, 13, 10, 7, 5]
 const BAR_DELAYS = [0, 0.1, 0.2, 0.3, 0.4, -0.5, -0.4, -0.3, -0.2, -0.1]
 
 const SAMPLE_TRANSCRIPT =
-  "Ship v0.2.0 with dual shortcuts, smart spacing, and on-device Apple Speech fallback."
+  "Let's move the design review to Thursday afternoon—I'll share the updated link before lunch."
 
 export function HudDemo() {
-  const [state, setState] = useState<HudState>("handsfree")
+  const sectionRef = useRef<HTMLElement>(null)
+  const [state, setState] = useState<HudState>("ptt")
   const [copied, setCopied] = useState(false)
+  const [isVisible, setIsVisible] = useState(false)
+  const [isPaused, setIsPaused] = useState(false)
 
-  const activeMeta = HUD_ITEMS.find((i) => i.value === state) ?? HUD_ITEMS[0]
+  const activeIndex = Math.max(
+    0,
+    HUD_ITEMS.findIndex((i) => i.value === state)
+  )
+  const activeMeta = HUD_ITEMS[activeIndex] ?? HUD_ITEMS[0]
+
+  useEffect(() => {
+    const node = sectionRef.current
+    if (!node) return
+    const io = new IntersectionObserver(
+      (entries) => {
+        setIsVisible(entries.some((e) => e.isIntersecting))
+      },
+      { threshold: 0.2 }
+    )
+    io.observe(node)
+    return () => io.disconnect()
+  }, [])
+
+  useEffect(() => {
+    if (!isVisible || isPaused) return
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      return
+    }
+    const timer = window.setTimeout(() => {
+      const next = HUD_ITEMS[(activeIndex + 1) % HUD_ITEMS.length]
+      setState(next.value)
+    }, activeMeta.durationMs)
+    return () => window.clearTimeout(timer)
+  }, [activeIndex, activeMeta.durationMs, isVisible, isPaused])
 
   const handleCopySample = () => {
     void navigator.clipboard?.writeText(SAMPLE_TRANSCRIPT).catch(() => {})
@@ -72,46 +115,57 @@ export function HudDemo() {
   }
 
   return (
-    <section id="hud" className="border-t border-white/[0.06] py-24 sm:py-28">
+    <section
+      id="hud"
+      ref={sectionRef}
+      className="border-t border-white/[0.06] py-24 sm:py-28"
+    >
       <div className="site-container">
         <div className="max-w-2xl">
-          <h2 className="section-heading text-[30px] leading-[1.15] text-foreground sm:text-[38px]">
-            A quiet floating bar, never a heavy window.
+          <h2 className="section-heading text-[30px] leading-[1.15] text-balance text-foreground sm:text-[38px]">
+            A quiet floating pill, never a heavy window.
           </h2>
           <p className="mt-3 text-[15.5px] leading-[1.6] text-muted-foreground">
-            Drawn directly in CoreGraphics inside a non-activating NSPanel so
-            focus stays in your editor, terminal, or browser. Inspect every HUD
-            state below.
+            Floats quietly above your screen without stealing focus from
+            whatever you're typing in.
           </p>
         </div>
 
-        <div className="mt-8 flex justify-start overflow-x-auto pb-1">
-          <SegmentedControl
-            value={state}
-            onValueChange={(v) => {
-              if (v) setState(v as HudState)
-            }}
-            aria-label="Inspect HUD states"
-            className="flex-nowrap"
-          >
-            <SegmentedControlIndicator />
-            {HUD_ITEMS.map((item) => (
-              <SegmentedControlItem key={item.value} value={item.value}>
-                {item.label}
-              </SegmentedControlItem>
-            ))}
-          </SegmentedControl>
-        </div>
+        <div
+          onPointerEnter={() => setIsPaused(true)}
+          onPointerLeave={() => setIsPaused(false)}
+        >
+          <div className="mt-8 flex justify-start overflow-x-auto pb-1">
+            <SegmentedControl
+              value={state}
+              onValueChange={(v) => {
+                if (v) setState(v as HudState)
+              }}
+              aria-label="Inspect HUD states"
+              className="flex-nowrap"
+            >
+              <SegmentedControlIndicator />
+              {HUD_ITEMS.map((item) => (
+                <SegmentedControlItem key={item.value} value={item.value}>
+                  {item.label}
+                </SegmentedControlItem>
+              ))}
+            </SegmentedControl>
+          </div>
 
-        {/* Interactive HUD Stage */}
-        <div className="mt-4 overflow-hidden rounded-[16px] border border-white/[0.09] bg-[#090b10]">
-          <div
-            className="relative flex min-h-[270px] flex-col items-center justify-center px-6 py-14"
-            style={{
-              backgroundImage:
-                "radial-gradient(60% 70% at 50% 52%, rgb(28 38 60 / 26%) 0%, rgb(9 11 16 / 0%) 100%)",
-            }}
-          >
+          {/* Interactive HUD Stage */}
+          <div className="mt-4 overflow-hidden rounded-[16px] border border-white/[0.09] bg-[#090b10]">
+            <div
+              className="relative flex min-h-[270px] flex-col items-center justify-center px-6 py-14"
+              style={{
+                backgroundImage:
+                  "radial-gradient(60% 70% at 50% 52%, rgb(28 38 60 / 26%) 0%, rgb(9 11 16 / 0%) 100%)",
+              }}
+            >
+              <div
+                key={state}
+                className="hud-stage-enter flex w-full flex-col items-center"
+              >
             {/* Actual macOS HUD mockup */}
             {state === "ptt" && (
               <div
@@ -261,61 +315,111 @@ export function HudDemo() {
               </div>
             )}
 
-            <p className="mt-8 max-w-md text-center text-[13px] leading-[1.55] text-muted-foreground">
-              {activeMeta.caption}
-            </p>
-          </div>
+              <p className="mt-8 max-w-md text-center text-[13px] leading-[1.55] text-muted-foreground">
+                {activeMeta.caption}
+              </p>
+              </div>
+            </div>
 
-          {/* Dual-shortcut seamless lock-in workflow strip */}
-          <div className="grid grid-cols-1 divide-y divide-white/[0.07] border-t border-white/[0.07] md:grid-cols-4 md:divide-x md:divide-y-0">
-            <div className="p-5">
-              <div className="font-mono text-[12px] text-muted-foreground">
-                01 · Hold
+            {/* Dual-shortcut seamless lock-in workflow strip */}
+            <div className="grid grid-cols-1 divide-y divide-white/[0.07] border-t border-white/[0.07] md:grid-cols-4 md:divide-x md:divide-y-0">
+              <div
+                className={cn(
+                  "p-5 transition-colors duration-300",
+                  state === "ptt" && "bg-white/[0.025]"
+                )}
+              >
+                <div
+                  className={cn(
+                    "text-[12.5px] font-medium transition-colors duration-300",
+                    state === "ptt"
+                      ? "text-foreground"
+                      : "text-muted-foreground"
+                  )}
+                >
+                  01 · Hold
+                </div>
+                <div className="mt-2 flex items-center gap-1.5">
+                  <kbd className="kbd">Fn</kbd>
+                  <span className="text-xs text-muted-foreground">+</span>
+                  <kbd className="kbd">Space</kbd>
+                </div>
+                <p className="mt-2 text-[13px] text-muted-foreground">
+                  Start speaking right away. Release to paste.
+                </p>
               </div>
-              <div className="mt-2 flex items-center gap-1.5">
-                <kbd className="kbd">Fn</kbd>
-                <span className="text-xs text-muted-foreground">+</span>
-                <kbd className="kbd">Space</kbd>
+              <div
+                className={cn(
+                  "p-5 transition-colors duration-300",
+                  state === "handsfree" && "bg-white/[0.025]"
+                )}
+              >
+                <div
+                  className={cn(
+                    "text-[12.5px] font-medium transition-colors duration-300",
+                    state === "handsfree"
+                      ? "text-foreground"
+                      : "text-muted-foreground"
+                  )}
+                >
+                  02 · Lock hands-free
+                </div>
+                <div className="mt-2 flex items-center gap-1.5">
+                  <span className="text-[12px] text-muted-foreground">Add</span>
+                  <kbd className="kbd">⌃</kbd>
+                </div>
+                <p className="mt-2 text-[13px] text-muted-foreground">
+                  Tap while holding when a thought runs long.
+                </p>
               </div>
-              <p className="mt-2 text-[13px] text-muted-foreground">
-                Start speaking immediately. Release for quick replies.
-              </p>
-            </div>
-            <div className="p-5">
-              <div className="font-mono text-[12px] text-muted-foreground">
-                02 · Lock hands-free
+              <div
+                className={cn(
+                  "p-5 transition-colors duration-300",
+                  state === "handsfree" && "bg-white/[0.025]"
+                )}
+              >
+                <div
+                  className={cn(
+                    "text-[12.5px] font-medium transition-colors duration-300",
+                    state === "handsfree"
+                      ? "text-foreground"
+                      : "text-muted-foreground"
+                  )}
+                >
+                  03 · Keep talking
+                </div>
+                <div className="mt-2 flex items-center gap-1.5 text-[12.5px] font-medium text-[#5eead4]">
+                  Recording stays live
+                </div>
+                <p className="mt-2 text-[13px] text-muted-foreground">
+                  Lift your hands and talk normally. Cancel or stop anytime.
+                </p>
               </div>
-              <div className="mt-2 flex items-center gap-1.5">
-                <span className="text-[12px] text-muted-foreground">Add</span>
-                <kbd className="kbd">⌃</kbd>
+              <div
+                className={cn(
+                  "p-5 transition-colors duration-300",
+                  state === "transcribing" && "bg-white/[0.025]"
+                )}
+              >
+                <div
+                  className={cn(
+                    "text-[12.5px] font-medium transition-colors duration-300",
+                    state === "transcribing"
+                      ? "text-foreground"
+                      : "text-muted-foreground"
+                  )}
+                >
+                  04 · Finish
+                </div>
+                <div className="mt-2 flex items-center gap-1.5">
+                  <kbd className="kbd">Fn</kbd>
+                  <span className="text-xs text-muted-foreground">+</span>
+                  <kbd className="kbd">Space</kbd>
+                </div>
+                <p className="mt-2 text-[13px] text-muted-foreground">
+                  Tap again when done. Clean text drops in under a second.
+                </p>
               </div>
-              <p className="mt-2 text-[13px] text-muted-foreground">
-                Tap the extra modifier mid-hold when a thought runs long.
-              </p>
-            </div>
-            <div className="p-5">
-              <div className="font-mono text-[12px] text-muted-foreground">
-                03 · Lift hands
-              </div>
-              <div className="mt-2 flex items-center gap-1.5 font-mono text-[12px] text-[#5eead4]">
-                Recording stays live
-              </div>
-              <p className="mt-2 text-[13px] text-muted-foreground">
-                HUD morphs to show × and ■ without dropping a syllable.
-              </p>
-            </div>
-            <div className="p-5">
-              <div className="font-mono text-[12px] text-muted-foreground">
-                04 · Finish &amp; paste
-              </div>
-              <div className="mt-2 flex items-center gap-1.5">
-                <kbd className="kbd">Fn</kbd>
-                <span className="text-xs text-muted-foreground">+</span>
-                <kbd className="kbd">Space</kbd>
-              </div>
-              <p className="mt-2 text-[13px] text-muted-foreground">
-                Press either shortcut again. Context-aware text pastes in ~0.7 s.
-              </p>
             </div>
           </div>
         </div>

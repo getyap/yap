@@ -2,21 +2,21 @@ import { useEffect, useRef, useState } from "react"
 
 const DIAGRAM_LINES = [
   "  ┌─────────────────────────┐      ┌──────────────────────────┐",
-  "  │ CGEventTap              │      │ CoreAudio + AVAudioEngine│",
-  "  │ Fn · Fn+Space · +⌃ lock ├─────▶│ Pinned mic · 16 kHz PCM  │",
+  "  │ Global Shortcut         │      │ Your Pinned Mic          │",
+  "  │ Hold to talk · Tap lock ├─────▶│ Keeps AirPods in stereo  │",
   "  └─────────────────────────┘      └────────────┬─────────────┘",
   "                                                │",
   "                        ┌───────────────────────┴───────────────────────┐",
   "                        ▼                                               ▼",
   "          ┌───────────────────────────┐                   ┌───────────────────────────┐",
-  "          │ Google WebChannel Stream  │  ── offline ───▶  │ On-Device Apple Speech    │",
-  "          │ Multilingual · ~0.7 s end │                   │ SFSpeechRecognizer (0 MB) │",
+  "          │ Live Cloud Speech         │  ── offline ───▶  │ On-Device Apple Speech    │",
+  "          │ Multilingual · under 1 s  │                   │ Built into macOS · 0 MB   │",
   "          └─────────────┬─────────────┘                   └─────────────┬─────────────┘",
   "                        └───────────────────────┬───────────────────────┘",
   "                                                ▼",
   "  ┌─────────────────────────┐      ┌──────────────────────────┐",
-  "  │ Lazy Pasteboard (⌘V)    │◀─────┤ AX Cursor Context        │",
-  "  │ Restores your clipboard │      │ Smart spaces & casing    │",
+  "  │ Instant Paste           │◀─────┤ Smart Formatting         │",
+  "  │ Leaves clipboard intact │      │ Spacing & capitalization │",
   "  └─────────────────────────┘      └──────────────────────────┘",
 ]
 
@@ -24,20 +24,20 @@ const SHADE_STEPS = ["░", "▒", "▓"]
 
 const ARCHITECTURE_NOTES = [
   {
-    title: "Pinned microphone without AirPods HFP drops",
-    body: "Binds directly to your chosen CoreAudio AudioDeviceID before starting AVAudioEngine, keeping Bluetooth headphones in stereo playback mode.",
+    title: "AirPods stay in crisp stereo",
+    body: "Pin your MacBook or desk mic so dictating never drops your Bluetooth headphones into muddy call mode.",
   },
   {
-    title: "Clipboard-safe transient pasteboard lease",
-    body: "Marks dictated text with org.nspasteboard.TransientType and ConcealedType so Raycast and Maccy ignore it, then restores your previous clipboard.",
+    title: "Never overwrites your clipboard",
+    body: "Pastes cleanly without cluttering clipboard managers like Raycast or Maccy, then restores whatever you copied before.",
   },
   {
-    title: "Cursor-aware spacing and mid-sentence casing",
-    body: "Reads 16 characters before and 4 after the caret via Accessibility to add missing spaces and lowercase mid-sentence continuations while keeping acronyms intact.",
+    title: "Smart spacing and capitalization",
+    body: "Reads the words around your cursor so mid-sentence dictation gets the right spaces and casing automatically.",
   },
   {
-    title: "Automatic offline fallback with zero downloads",
-    body: "Streams live to Google's multilingual recognizer while online; if unreachable, falls back silently to macOS's built-in on-device Apple Speech framework.",
+    title: "Works offline automatically",
+    body: "Streams live while you're online, and switches silently to macOS's built-in on-device speech when you're not.",
   },
 ]
 
@@ -125,12 +125,11 @@ export function AsciiPipeline() {
       <div className="site-container">
         <div className="max-w-2xl">
           <h2 className="section-heading text-[30px] leading-[1.15] text-foreground sm:text-[38px]">
-            One native Swift binary. Every macOS API used directly.
+            Thoughtful details, zero setup.
           </h2>
           <p className="mt-3 text-[15.5px] leading-[1.6] text-muted-foreground">
-            Audio streams while you speak, so transcription latency stays under
-            a second even on long dictations. No background daemon, no Electron
-            bridge, no third-party frameworks.
+            Audio streams while you talk, so your words appear in under a
+            second—and fall back offline automatically if Wi-Fi drops.
           </p>
         </div>
 
@@ -138,7 +137,7 @@ export function AsciiPipeline() {
         <div className="mt-10 overflow-x-auto rounded-[14px] border border-white/[0.09] bg-[#090b10] px-5 py-7 sm:px-8">
           <pre
             ref={ref}
-            aria-label="Signal path from CGEventTap and CoreAudio through streaming transcription and Accessibility context to the lazy pasteboard"
+            aria-label="How Yap turns your voice into formatted text at your cursor"
             className="mx-auto w-fit font-mono text-[11.5px] leading-[1.55] text-[#cbd5e1] sm:text-[12.5px]"
           >
             {rendered}

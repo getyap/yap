@@ -1,4 +1,4 @@
-# fishpr-mac
+# Yap
 
 Lightweight native macOS dictation app written in pure Swift/AppKit — inspired by [srafis/fishpr](https://github.com/srafis/fishpr), built as a fast, zero-Electron replacement for Wispr Flow.
 
@@ -14,14 +14,14 @@ Hold <kbd>Fn</kbd> (or any combo you bind) to dictate, release to paste at your 
 - **Clipboard-safe pasting.** Synthesizes `⌘V` using a lazy transient/concealed pasteboard lease so clipboard managers ignore dictation text and your prior clipboard is restored afterward.
 - **Media auto-muting & optional audio cues.** Mutes system output while dictating and restores prior mute/volume state afterward (never unmuting if you were already muted). Subtle synthesized start/stop chimes are available in Settings (off by default).
 - **Automatic offline fallback.** Streams 16 kHz mono PCM over Google's multilingual WebChannel speech service (~0.7–1.0 s post-release latency), falling back automatically to macOS's built-in on-device Apple Speech recognizer when offline.
-- **Searchable history.** Every transcription and 16 kHz WAV clip is saved in `~/Library/Application Support/fishpr/history/`, with instant search, playback (`Space`), copy (`⌘C`), save (`⌘S`), Reveal in Finder (`Return`), and delete (`Delete`).
-- **Native GitHub Releases updater.** Check for updates from **Settings** or the menu bar to download, swap, and relaunch `fishpr.app` with zero third-party frameworks.
+- **Searchable history.** Every transcription and 16 kHz WAV clip is saved in `~/Library/Application Support/Yap/history/`, with instant search, playback (`Space`), copy (`⌘C`), save (`⌘S`), Reveal in Finder (`Return`), and delete (`Delete`).
+- **Native GitHub Releases updater.** Check for updates from **Settings** or the menu bar to download, swap, and relaunch `Yap.app` with zero third-party frameworks.
 
 ## Benchmarks vs Wispr Flow
 
 Measured live on the same Apple M4 MacBook (16 GB unified memory, macOS 27.3) using `du -sk`, macOS `footprint` (Activity Monitor physical memory metric), and `ps -M` after 15 s steady-state idle:
 
-| Metric | Wispr Flow | fishpr | Delta |
+| Metric | Wispr Flow | Yap | Delta |
 | --- | ---: | ---: | ---: |
 | **Stack** | Electron + Chromium + Swift | Native Swift / AppKit | No Chromium |
 | **App bundle (`/Applications`)** | 616.3 MB (1,145 files) | **3.5 MB** (7 files) | **177× smaller** |
@@ -37,7 +37,7 @@ Measured live on the same Apple M4 MacBook (16 GB unified memory, macOS 27.3) us
 
 ### From GitHub Releases
 
-Download `fishpr-vX.Y.Z.dmg` from [Releases](https://github.com/mohiwalla/fishpr-mac/releases), drag `fishpr.app` to **Applications**, and launch it.
+Download `yap-vX.Y.Z.dmg` from [Releases](https://github.com/mohiwalla/yap/releases), drag `Yap.app` to **Applications**, and launch it.
 
 ### Build from source
 
@@ -45,21 +45,21 @@ Requires macOS 14+ and Xcode Command Line Tools (`swift`).
 
 ```sh
 ./scripts/build-app.sh --install
-open /Applications/fishpr.app
+open /Applications/Yap.app
 ```
 
-On first launch, grant **Microphone** and **Accessibility** (required for global shortcuts, smart cursor context, and pasting) in **Open fishpr → Settings**.
+On first launch, grant **Microphone** and **Accessibility** (required for global shortcuts, smart cursor context, and pasting) in **Open Yap → Settings**.
 
 ## Releases & Notarization
 
 ```sh
-# Build dist/fishpr-macos.zip (auto-updater) and dist/fishpr-v0.2.0.dmg
-./scripts/release.sh 0.2.0
+# Build dist/yap-macos.zip (auto-updater) and dist/yap-v0.3.0.dmg
+./scripts/release.sh 0.3.0
 
 # Optional: notarize with Developer ID + publish to GitHub Releases
-FISHPR_SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" \
-FISHPR_NOTARY_PROFILE="fishpr-notary" \
-  ./scripts/release.sh 0.2.0 --notarize --publish
+YAP_SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" \
+YAP_NOTARY_PROFILE="yap-notary" \
+  ./scripts/release.sh 0.3.0 --notarize --publish
 ```
 
 Pushing a `v*` tag also triggers [.github/workflows/release.yml](.github/workflows/release.yml) to test, package, optionally notarize (if Apple signing secrets are configured), and publish a GitHub Release automatically.
@@ -67,7 +67,7 @@ Pushing a `v*` tag also triggers [.github/workflows/release.yml](.github/workflo
 ## Tests
 
 ```sh
-swift run FishprTests
+swift run YapTests
 ```
 
 ## License

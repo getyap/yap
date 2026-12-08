@@ -1,7 +1,7 @@
 import AppKit
 import ApplicationServices
 import Carbon
-import FishprCore
+import YapCore
 import Foundation
 
 /// Pastes text into the focused app with Cmd+V while preserving the user's clipboard
@@ -53,13 +53,13 @@ final class ClipboardPaster {
         // 1. Wait for physical modifier keys to be released so Cmd+V isn't turned into Ctrl+Cmd+V etc.
         let released = await waitForModifiersReleased(timeout: 10.0)
         if !released {
-            fputs("fishpr: modifier keys still held, not pasting\n", stderr)
+            fputs("yap: modifier keys still held, not pasting\n", stderr)
             return false
         }
 
         // 2. Check Accessibility permission (required to synthesize Cmd+V).
         guard ShortcutManager.hasAccessibilityPermission(prompt: false) else {
-            fputs("fishpr: Accessibility permission missing, showing copy card\n", stderr)
+            fputs("yap: Accessibility permission missing, showing copy card\n", stderr)
             return false
         }
 

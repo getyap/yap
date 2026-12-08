@@ -2,37 +2,42 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-APP_NAME="fishpr"
-BUNDLE_ID="io.github.mohiwalla.fishpr"
-VERSION="${FISHPR_VERSION:-0.2.0}"
+APP_NAME="Yap"
+BIN_NAME="yap"
+BUNDLE_ID="io.github.mohiwalla.yap"
+VERSION="${YAP_VERSION:-0.3.0}"
 APP_DIR="$ROOT/dist/$APP_NAME.app"
 
 echo "Building release binary..."
 cd "$ROOT"
-swift build -c release --product "$APP_NAME"
+swift build -c release --product "$BIN_NAME"
 
-BIN_PATH="$(swift build -c release --show-bin-path)/$APP_NAME"
-BUNDLE_RES="$(swift build -c release --show-bin-path)/fishpr-mac_Fishpr.bundle"
+BIN_PATH="$(swift build -c release --show-bin-path)/$BIN_NAME"
+BUNDLE_RES="$(swift build -c release --show-bin-path)/yap_Yap.bundle"
 SDK_VER="$(xcrun --show-sdk-version 2>/dev/null || echo 26.0)"
 
 echo "Assembling $APP_DIR (SDK $SDK_VER)..."
 rm -rf "$APP_DIR"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 
-cp "$BIN_PATH" "$APP_DIR/Contents/MacOS/$APP_NAME"
+cp "$BIN_PATH" "$APP_DIR/Contents/MacOS/$BIN_NAME"
 # Stamp the real macOS SDK version into LC_BUILD_VERSION so macOS 26+ enables Liquid Glass UI
 # instead of falling back to legacy macOS 14 compatibility chrome.
 if command -v vtool >/dev/null 2>&1; then
   vtool -set-build-version macos 14.0 "$SDK_VER" -replace \
-    -output "$APP_DIR/Contents/MacOS/$APP_NAME" "$APP_DIR/Contents/MacOS/$APP_NAME"
+    -output "$APP_DIR/Contents/MacOS/$BIN_NAME" "$APP_DIR/Contents/MacOS/$BIN_NAME"
 fi
 
 if [[ -d "$BUNDLE_RES" ]]; then
   cp -R "$BUNDLE_RES" "$APP_DIR/Contents/Resources/"
 fi
 
-# Copy icon.png directly into Contents/Resources so Bundle.main finds it cleanly.
-ICON_SRC="$ROOT/Sources/Fishpr/Resources/icon.png"
+# Copy app icon and menu bar template icon directly into Contents/Resources so Bundle.main finds them cleanly.
+ICON_SRC="$ROOT/Sources/Yap/Resources/icon.png"
+MENUBAR_ICON_SRC="$ROOT/Sources/Yap/Resources/menubar-icon.png"
+if [[ -f "$MENUBAR_ICON_SRC" ]]; then
+  cp "$MENUBAR_ICON_SRC" "$APP_DIR/Contents/Resources/menubar-icon.png"
+fi
 if [[ -f "$ICON_SRC" ]]; then
   cp "$ICON_SRC" "$APP_DIR/Contents/Resources/icon.png"
   ICONSET="$(mktemp -d)/AppIcon.iconset"
@@ -53,8 +58,10 @@ cat > "$APP_DIR/Contents/Info.plist" <<EOF
 <dict>
   <key>CFBundleDevelopmentRegion</key>
   <string>en</string>
-  <key>CFBundleExecutable</key>
+  <key>CFBundleDisplayName</key>
   <string>$APP_NAME</string>
+  <key>CFBundleExecutable</key>
+  <string>$BIN_NAME</string>
   <key>CFBundleIconFile</key>
   <string>AppIcon</string>
   <key>CFBundleIdentifier</key>
@@ -74,9 +81,9 @@ cat > "$APP_DIR/Contents/Info.plist" <<EOF
   <key>LSUIElement</key>
   <true/>
   <key>NSMicrophoneUsageDescription</key>
-  <string>fishpr records audio from your microphone while you hold the dictation shortcut.</string>
+  <string>Yap records audio from your microphone while you hold the dictation shortcut.</string>
   <key>NSSpeechRecognitionUsageDescription</key>
-  <string>fishpr uses Apple's on-device Speech Recognition as an automatic offline fallback when you are disconnected from the internet.</string>
+  <string>Yap uses Apple's on-device Speech Recognition as an automatic offline fallback when you are disconnected from the internet.</string>
   <key>NSHighResolutionCapable</key>
   <true/>
 </dict>
@@ -85,7 +92,7 @@ EOF
 
 # Prefer Developer ID Application (for notarized distribution), then Apple Development
 # (so macOS TCC preserves Microphone/Accessibility across rebuilds), else ad-hoc.
-SIGN_ID="${FISHPR_SIGN_IDENTITY:-}"
+SIGN_ID="${YAP_SIGN_IDENTITY:-}"
 if [[ -z "$SIGN_ID" ]]; then
   SIGN_ID="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Developer ID Application:/ {print $2; exit}' || true)"
 fi

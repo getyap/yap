@@ -1,7 +1,7 @@
 import AppKit
 import ApplicationServices
 import Carbon
-import FishprCore
+import YapCore
 import Foundation
 
 /// Global keyboard shortcut monitor using `CGEventTap`.
@@ -32,11 +32,11 @@ final class ShortcutManager: @unchecked Sendable {
 
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
-    private let onEvent: @Sendable (FishprEvent) -> Void
+    private let onEvent: @Sendable (YapEvent) -> Void
 
     init(
         config: AppConfig,
-        onEvent: @escaping @Sendable (FishprEvent) -> Void
+        onEvent: @escaping @Sendable (YapEvent) -> Void
     ) {
         self.pushToTalk = config.pushToTalk
         self.handsFree = config.handsFree
@@ -50,7 +50,7 @@ final class ShortcutManager: @unchecked Sendable {
         return AXIsProcessTrustedWithOptions(options)
     }
 
-    /// Prompts macOS to register fishpr in Accessibility and opens System Settings directly
+    /// Prompts macOS to register Yap in Accessibility and opens System Settings directly
     /// (macOS often suppresses repeat modal prompts, especially for menu-bar apps).
     @MainActor
     static func requestAccessibilityAccess() {
@@ -166,7 +166,7 @@ final class ShortcutManager: @unchecked Sendable {
         let currentHeldKeys = heldKeyCodes
         lock.unlock()
 
-        var emitEvent: FishprEvent?
+        var emitEvent: YapEvent?
         var swallow = false
 
         // 1. Esc (only while HUD is visible)
@@ -328,7 +328,7 @@ final class ShortcutManager: @unchecked Sendable {
             }
         }
 
-        // 4. Paste-Last shortcut (acts on release, matching fishpr)
+        // 4. Paste-Last shortcut (acts on release)
         if !swallow && !paste.isModifierOnly {
             if type == .keyDown && keyCode == paste.keyCode && mods == paste.modifiers {
                 swallow = true

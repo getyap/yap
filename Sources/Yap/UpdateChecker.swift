@@ -2,10 +2,10 @@ import AppKit
 import Foundation
 
 /// Lightweight native GitHub Releases updater (zero external frameworks).
-/// Checks `mohiwalla/fishpr-mac` releases and can download, replace, and relaunch `fishpr.app`.
+/// Checks `mohiwalla/yap` releases and can download, replace, and relaunch `Yap.app`.
 @MainActor
 final class UpdateChecker {
-    static let repo = "mohiwalla/fishpr-mac"
+    static let repo = "mohiwalla/yap"
 
     struct ReleaseInfo: Equatable, Sendable {
         let version: String
@@ -24,7 +24,7 @@ final class UpdateChecker {
     }
 
     static var currentVersion: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.2.0"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.3.0"
     }
 
     static func checkForUpdates() async -> State {
@@ -33,7 +33,7 @@ final class UpdateChecker {
         }
         var req = URLRequest(url: url, timeoutInterval: 10)
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        req.setValue("fishpr/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+        req.setValue("yap/\(currentVersion)", forHTTPHeaderField: "User-Agent")
 
         do {
             let (data, resp) = try await URLSession.shared.data(for: req)
@@ -79,7 +79,7 @@ final class UpdateChecker {
         }
     }
 
-    /// Downloads the release zip, replaces the installed `.app`, and relaunches fishpr.
+    /// Downloads the release zip, replaces the installed `.app`, and relaunches Yap.
     static func downloadAndInstall(_ release: ReleaseInfo) async throws {
         guard let zipURL = release.zipAssetURL else {
             NSWorkspace.shared.open(release.htmlURL)
@@ -87,9 +87,9 @@ final class UpdateChecker {
         }
 
         let tmpDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("fishpr-update-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("yap-update-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
-        let zipPath = tmpDir.appendingPathComponent("fishpr.zip")
+        let zipPath = tmpDir.appendingPathComponent("yap.zip")
 
         let (downloadedURL, resp) = try await URLSession.shared.download(from: zipURL)
         if let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
@@ -113,17 +113,17 @@ final class UpdateChecker {
             ])
         }
 
-        let candidateApp = extractDir.appendingPathComponent("fishpr.app")
+        let candidateApp = extractDir.appendingPathComponent("Yap.app")
         guard FileManager.default.fileExists(atPath: candidateApp.path) else {
             throw NSError(domain: "UpdateChecker", code: 1, userInfo: [
-                NSLocalizedDescriptionKey: "Update archive did not contain fishpr.app."
+                NSLocalizedDescriptionKey: "Update archive did not contain Yap.app."
             ])
         }
 
-        // Determine target install bundle (current bundle if inside .app, else /Applications/fishpr.app).
+        // Determine target install bundle (current bundle if inside .app, else /Applications/Yap.app).
         let targetApp: URL = Bundle.main.bundleURL.pathExtension == "app"
             ? Bundle.main.bundleURL
-            : URL(fileURLWithPath: "/Applications/fishpr.app")
+            : URL(fileURLWithPath: "/Applications/Yap.app")
 
         // Spawn a detached shell script that waits for this PID to exit, swaps the bundle, and relaunches.
         let pid = ProcessInfo.processInfo.processIdentifier

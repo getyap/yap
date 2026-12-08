@@ -1,6 +1,6 @@
-const REPO_URL = "https://github.com/mohiwalla/fishpr-mac"
+const REPO_URL = "https://github.com/mohiwalla/yap"
 const RELEASE_URL =
-  "https://github.com/mohiwalla/fishpr-mac/releases/tag/v0.2.0"
+  "https://github.com/mohiwalla/yap/releases/tag/v0.3.0"
 const UPSTREAM_URL = "https://github.com/srafis/fishpr"
 
 export function SiteFooter() {
@@ -15,7 +15,7 @@ export function SiteFooter() {
             height={18}
             className="size-[18px] rounded-[4px] object-contain"
           />
-          <span className="font-medium text-foreground/90">fishpr-mac</span>
+          <span className="font-medium text-foreground/90">Yap</span>
           <span aria-hidden className="text-white/20">
             ·
           </span>
@@ -43,7 +43,7 @@ export function SiteFooter() {
             rel="noreferrer"
             className="transition-colors hover:text-foreground"
           >
-            v0.2.0 Release
+            v0.3.0 Release
           </a>
           <a
             href={REPO_URL}

@@ -33,7 +33,7 @@ jobs:
           fi
 
       - name: Run unit tests
-        run: swift run FishprTests
+        run: swift run YapTests
 
       - name: Import Developer ID certificate (optional)
         if: ${{ secrets.MACOS_CERT_P12 != '' }}
@@ -52,21 +52,21 @@ jobs:
 
       - name: Build, package, and optionally notarize
         env:
-          FISHPR_VERSION: ${{ steps.ver.outputs.version }}
-          FISHPR_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+          YAP_VERSION: ${{ steps.ver.outputs.version }}
+          YAP_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
         run: |
-          chmod +x scripts/build-app.sh scripts/release.sh
-          if [[ -n "${APPLE_ID:-}" && -n "${APPLE_TEAM_ID:-}" && -n "${APPLE_APP_PASSWORD:-}" && -n "${FISHPR_SIGN_IDENTITY:-}" ]]; then
-            xcrun notarytool store-credentials "fishpr-notary" \
+          chmod +x scripts/build-app.sh scripts/build-dmg.sh scripts/release.sh
+          if [[ -n "${APPLE_ID:-}" && -n "${APPLE_TEAM_ID:-}" && -n "${APPLE_APP_PASSWORD:-}" && -n "${YAP_SIGN_IDENTITY:-}" ]]; then
+            xcrun notarytool store-credentials "yap-notary" \
               --apple-id "$APPLE_ID" \
               --team-id "$APPLE_TEAM_ID" \
               --password "$APPLE_APP_PASSWORD"
-            ./scripts/release.sh "$FISHPR_VERSION" --notarize
+            ./scripts/release.sh "$YAP_VERSION" --notarize
           else
-            ./scripts/release.sh "$FISHPR_VERSION"
+            ./scripts/release.sh "$YAP_VERSION"
           fi
 
       - name: Publish GitHub Release
@@ -76,9 +76,9 @@ jobs:
           TAG="${{ steps.ver.outputs.tag }}"
           VER="${{ steps.ver.outputs.version }}"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "dist/fishpr-macos.zip" "dist/fishpr-v${VER}.dmg" --clobber
+            gh release upload "$TAG" "dist/yap-macos.zip" "dist/yap-v${VER}.dmg" --clobber
           else
-            gh release create "$TAG" "dist/fishpr-macos.zip" "dist/fishpr-v${VER}.dmg" \
-              --title "fishpr ${TAG}" \
+            gh release create "$TAG" "dist/yap-macos.zip" "dist/yap-v${VER}.dmg" \
+              --title "Yap ${TAG}" \
               --generate-notes
           fi

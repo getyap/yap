@@ -1,6 +1,6 @@
 import Foundation
 
-/// Persisted user settings in `~/Library/Application Support/fishpr/config.json`.
+/// Persisted user settings in `~/Library/Application Support/Yap/config.json`.
 public struct AppConfig: Codable, Equatable, Sendable {
     /// Hold-to-talk shortcut (hold while speaking, release to paste). `nil` disables hold-to-talk.
     public var pushToTalk: ShortcutBinding?
@@ -107,11 +107,23 @@ public struct AppConfig: Codable, Equatable, Sendable {
 }
 
 public enum AppPaths {
-    /// `~/Library/Application Support/fishpr`
+    /// `~/Library/Application Support/Yap`
     public static func dataDir(fileManager: FileManager = .default) -> URL {
         let base = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? fileManager.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
-        return base.appendingPathComponent("fishpr", isDirectory: true)
+        return base.appendingPathComponent("Yap", isDirectory: true)
+    }
+
+    /// One-time migration from legacy `~/Library/Application Support/fishpr` to `Yap`.
+    public static func migrateLegacyDataIfNeeded(fileManager: FileManager = .default) {
+        let base = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? fileManager.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
+        let newDir = base.appendingPathComponent("Yap", isDirectory: true)
+        let legacyDir = base.appendingPathComponent("fishpr", isDirectory: true)
+        guard !fileManager.fileExists(atPath: newDir.path),
+              fileManager.fileExists(atPath: legacyDir.path)
+        else { return }
+        try? fileManager.moveItem(at: legacyDir, to: newDir)
     }
 
     public static func historyDir(fileManager: FileManager = .default) -> URL {

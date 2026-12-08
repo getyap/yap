@@ -145,9 +145,14 @@ final class AudioDeviceManager {
         var result: [AudioInputDevice] = []
         for id in ids {
             guard hasInputChannels(deviceID: id),
+                  isAlive(deviceID: id),
+                  !isHidden(deviceID: id),
+                  canBeDefaultInput(deviceID: id),
                   let uid = stringProperty(deviceID: id, selector: kAudioDevicePropertyDeviceUID),
                   let name = stringProperty(deviceID: id, selector: kAudioObjectPropertyName),
-                  !uid.isEmpty, !name.isEmpty
+                  !uid.isEmpty, !name.isEmpty,
+                  !uid.hasPrefix("CADefaultDeviceAggregate-"),
+                  !name.hasPrefix("CADefaultDeviceAggregate-")
             else { continue }
 
             let transport = transportType(deviceID: id)
@@ -175,6 +180,41 @@ final class AudioDeviceManager {
             if ra != rb { return ra < rb }
             return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
         }
+    }
+
+    private static func uint32Property(
+        deviceID: AudioDeviceID,
+        selector: AudioObjectPropertySelector,
+        scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal
+    ) -> UInt32? {
+        var addr = AudioObjectPropertyAddress(
+            mSelector: selector,
+            mScope: scope,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        guard AudioObjectHasProperty(deviceID, &addr) else { return nil }
+        var val: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        guard AudioObjectGetPropertyData(deviceID, &addr, 0, nil, &size, &val) == noErr else {
+            return nil
+        }
+        return val
+    }
+
+    private static func isAlive(deviceID: AudioDeviceID) -> Bool {
+        (uint32Property(deviceID: deviceID, selector: kAudioDevicePropertyDeviceIsAlive) ?? 1) != 0
+    }
+
+    private static func isHidden(deviceID: AudioDeviceID) -> Bool {
+        (uint32Property(deviceID: deviceID, selector: kAudioDevicePropertyIsHidden) ?? 0) != 0
+    }
+
+    private static func canBeDefaultInput(deviceID: AudioDeviceID) -> Bool {
+        (uint32Property(
+            deviceID: deviceID,
+            selector: kAudioDevicePropertyDeviceCanBeDefaultDevice,
+            scope: kAudioDevicePropertyScopeInput
+        ) ?? 1) != 0
     }
 
     private static func hasInputChannels(deviceID: AudioDeviceID) -> Bool {

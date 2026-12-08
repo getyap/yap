@@ -844,75 +844,55 @@ private struct SettingsView: View {
         Form {
             Section {
                 LabeledContent("Push to talk (hold)") {
-                    HStack(spacing: 6) {
-                        ShortcutRecorderPill(
-                            label: vm.config.pushToTalk?.displayString ?? "Not set",
-                            isUnset: vm.config.pushToTalk == nil,
-                            isRecording: vm.recordingTarget == .pushToTalk,
-                            action: { vm.toggleShortcutRecording(for: .pushToTalk) }
-                        )
-                        if vm.config.pushToTalk != nil {
-                            Button {
-                                vm.updateConfig { $0.pushToTalk = nil }
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .foregroundStyle(.secondary)
-                            }
-                            .buttonStyle(.borderless)
-                            .help("Disable Push to talk")
-                        }
-                        if vm.config.pushToTalk != .defaultPushToTalk {
-                            Button("Reset") {
-                                vm.updateConfig { $0.pushToTalk = .defaultPushToTalk }
-                            }
-                            .buttonStyle(.borderless)
-                            .foregroundStyle(.secondary)
+                    ShortcutRecorderPill(
+                        label: vm.config.pushToTalk?.displayString ?? "Record Shortcut",
+                        isUnset: vm.config.pushToTalk == nil,
+                        isRecording: vm.recordingTarget == .pushToTalk,
+                        onToggleRecord: { vm.toggleShortcutRecording(for: .pushToTalk) },
+                        onClear: vm.config.pushToTalk != nil ? {
+                            vm.stopShortcutRecording()
+                            vm.updateConfig { $0.pushToTalk = nil }
+                        } : nil
+                    )
+                    .contextMenu {
+                        Button("Reset to Default (\(ShortcutBinding.defaultPushToTalk.displayString))") {
+                            vm.updateConfig { $0.pushToTalk = .defaultPushToTalk }
                         }
                     }
                 }
 
                 LabeledContent("Hands-free (toggle)") {
-                    HStack(spacing: 6) {
-                        ShortcutRecorderPill(
-                            label: vm.config.handsFree?.displayString ?? "Not set",
-                            isUnset: vm.config.handsFree == nil,
-                            isRecording: vm.recordingTarget == .handsFree,
-                            action: { vm.toggleShortcutRecording(for: .handsFree) }
-                        )
-                        if vm.config.handsFree != nil {
-                            Button {
-                                vm.updateConfig { $0.handsFree = nil }
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .foregroundStyle(.secondary)
-                            }
-                            .buttonStyle(.borderless)
-                            .help("Disable Hands-free")
-                        }
-                        if vm.config.handsFree != .defaultHandsFree {
-                            Button("Reset") {
-                                vm.updateConfig { $0.handsFree = .defaultHandsFree }
-                            }
-                            .buttonStyle(.borderless)
-                            .foregroundStyle(.secondary)
+                    ShortcutRecorderPill(
+                        label: vm.config.handsFree?.displayString ?? "Record Shortcut",
+                        isUnset: vm.config.handsFree == nil,
+                        isRecording: vm.recordingTarget == .handsFree,
+                        onToggleRecord: { vm.toggleShortcutRecording(for: .handsFree) },
+                        onClear: vm.config.handsFree != nil ? {
+                            vm.stopShortcutRecording()
+                            vm.updateConfig { $0.handsFree = nil }
+                        } : nil
+                    )
+                    .contextMenu {
+                        Button("Reset to Default (\(ShortcutBinding.defaultHandsFree.displayString))") {
+                            vm.updateConfig { $0.handsFree = .defaultHandsFree }
                         }
                     }
                 }
 
                 LabeledContent("Paste last transcription") {
-                    HStack(spacing: 6) {
-                        ShortcutRecorderPill(
-                            label: vm.config.pasteLast.displayString,
-                            isUnset: false,
-                            isRecording: vm.recordingTarget == .pasteLast,
-                            action: { vm.toggleShortcutRecording(for: .pasteLast) }
-                        )
-                        if vm.config.pasteLast != .defaultPasteLast {
-                            Button("Reset") {
-                                vm.updateConfig { $0.pasteLast = .defaultPasteLast }
-                            }
-                            .buttonStyle(.borderless)
-                            .foregroundStyle(.secondary)
+                    ShortcutRecorderPill(
+                        label: vm.config.pasteLast.displayString,
+                        isUnset: false,
+                        isRecording: vm.recordingTarget == .pasteLast,
+                        onToggleRecord: { vm.toggleShortcutRecording(for: .pasteLast) },
+                        onClear: vm.config.pasteLast != .defaultPasteLast ? {
+                            vm.stopShortcutRecording()
+                            vm.updateConfig { $0.pasteLast = .defaultPasteLast }
+                        } : nil
+                    )
+                    .contextMenu {
+                        Button("Reset to Default (\(ShortcutBinding.defaultPasteLast.displayString))") {
+                            vm.updateConfig { $0.pasteLast = .defaultPasteLast }
                         }
                     }
                 }
@@ -1152,32 +1132,62 @@ private struct AboutView: View {
     }
 }
 
-/// Native SwiftUI shortcut recorder button (adopts macOS 26/27 Liquid Glass styling automatically).
+/// Recessed macOS capsule shortcut recorder modeled after Maccy's `KeyboardShortcuts.Recorder`:
+/// inset capsule field, centered shortcut label, inline trailing clear button, and focus ring when recording.
 private struct ShortcutRecorderPill: View {
     let label: String
     var isUnset: Bool = false
     let isRecording: Bool
-    let action: () -> Void
+    let onToggleRecord: () -> Void
+    let onClear: (() -> Void)?
 
     var body: some View {
-        Group {
-            if isRecording {
-                Button(action: action) {
-                    Text("Press shortcut…")
-                        .frame(minWidth: 112)
+        ZStack {
+            Text(isRecording ? "Press Shortcut" : label)
+                .font(.system(size: 12.5, weight: .regular))
+                .foregroundStyle((isRecording || isUnset) ? Color.secondary : Color.primary)
+                .lineLimit(1)
+                .padding(.horizontal, 24)
+
+            HStack {
+                Spacer()
+                if isRecording {
+                    Button(action: onToggleRecord) {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 13))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.trailing, 5)
+                    .help("Cancel")
+                } else if let onClear {
+                    Button(action: onClear) {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 13))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.trailing, 5)
+                    .help("Clear shortcut")
                 }
-                .buttonStyle(.borderedProminent)
-                .buttonBorderShape(.capsule)
-            } else {
-                Button(action: action) {
-                    Text(label)
-                        .font(.system(.body, design: .rounded).weight(isUnset ? .regular : .medium))
-                        .foregroundStyle(isUnset ? .secondary : .primary)
-                        .frame(minWidth: 112)
-                }
-                .buttonStyle(.bordered)
-                .buttonBorderShape(.capsule)
             }
+        }
+        .frame(width: 140, height: 24)
+        .background(
+            Capsule(style: .continuous)
+                .fill(Color(nsColor: .textBackgroundColor).opacity(0.65))
+        )
+        .overlay(
+            Capsule(style: .continuous)
+                .strokeBorder(
+                    isRecording ? Color.accentColor : Color.primary.opacity(0.14),
+                    lineWidth: isRecording ? 1.75 : 1
+                )
+        )
+        .shadow(color: isRecording ? Color.accentColor.opacity(0.35) : .clear, radius: 3)
+        .contentShape(Capsule(style: .continuous))
+        .onTapGesture {
+            onToggleRecord()
         }
     }
 }

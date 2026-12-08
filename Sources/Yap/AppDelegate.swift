@@ -378,18 +378,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             item.keyEquivalentModifierMask = []
             return
         }
-        if binding.isModifierOnly {
-            switch binding.keyCode {
-            case 63, 179: item.keyEquivalent = "🌐"
-            case 54, 55:  item.keyEquivalent = "⌘"
-            case 56, 60:  item.keyEquivalent = "⇧"
-            case 58, 61:  item.keyEquivalent = "⌥"
-            case 59, 62:  item.keyEquivalent = "⌃"
-            default:      item.keyEquivalent = ""
-            }
+
+        // AppKit only permits NSEvent.ModifierFlags.function on system-provided menu items
+        // (and silently strips it, turning Fn+Space into a misleading ⌘Space). For Fn or
+        // modifier-only shortcuts, render the shortcut label right-aligned in muted style
+        // via a tab stop in `attributedTitle` so it matches native key equivalents cleanly.
+        if binding.isModifierOnly || binding.modifiers.contains(.fn) {
+            item.keyEquivalent = ""
             item.keyEquivalentModifierMask = []
+            let font = NSFont.menuFont(ofSize: 0)
+            let para = NSMutableParagraphStyle()
+            para.tabStops = [NSTextTab(textAlignment: .right, location: 240)]
+            let attr = NSMutableAttributedString(
+                string: item.title,
+                attributes: [.font: font, .paragraphStyle: para]
+            )
+            attr.append(NSAttributedString(
+                string: "\t\(binding.displayString)",
+                attributes: [
+                    .font: font,
+                    .foregroundColor: NSColor.tertiaryLabelColor,
+                    .paragraphStyle: para,
+                ]
+            ))
+            item.attributedTitle = attr
             return
         }
+
         guard let keyEq = menuKeyEquivalent(for: binding.keyCode) else {
             item.keyEquivalent = ""
             item.keyEquivalentModifierMask = []
@@ -400,7 +415,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if binding.modifiers.contains(.option)  { mask.insert(.option) }
         if binding.modifiers.contains(.shift)   { mask.insert(.shift) }
         if binding.modifiers.contains(.command) { mask.insert(.command) }
-        if binding.modifiers.contains(.fn)      { mask.insert(.function) }
         item.keyEquivalent = keyEq
         item.keyEquivalentModifierMask = mask
     }

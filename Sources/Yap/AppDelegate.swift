@@ -415,7 +415,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let window = NSWindow(contentViewController: tabVC)
         window.title = viewModel.selectedTab.title
         window.setContentSize(viewModel.selectedTab.defaultContentSize)
-        window.minSize = NSSize(width: 420, height: 280)
+        window.minSize = NSSize(width: 440, height: 280)
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
         window.toolbarStyle = .preference
         window.isReleasedWhenClosed = false

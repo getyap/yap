@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import QuartzCore
 import YapCore
 import ServiceManagement
 import SwiftUI
@@ -25,6 +26,14 @@ enum MainTab: Int, CaseIterable, Identifiable {
         case .history: return "clock.arrow.circlepath"
         case .settings: return "gearshape"
         case .about: return "info.circle"
+        }
+    }
+
+    var defaultContentSize: NSSize {
+        switch self {
+        case .history: return NSSize(width: 620, height: 500)
+        case .settings: return NSSize(width: 580, height: 695)
+        case .about: return NSSize(width: 440, height: 352)
         }
     }
 }
@@ -358,16 +367,21 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
 }
 
 /// Native AppKit `NSTabViewController` with `.toolbar` style so macOS renders the
-/// classic Preferences top icon-tab bar (History · Settings · About) with zero sidebar bloat.
+/// classic Preferences top icon-tab bar (History · Settings · About) with smooth
+/// crossfade + top-anchored animated window resize between tabs (matching Safari / Maccy).
 @MainActor
 final class MainTabViewController: NSTabViewController {
     private let vm: AppViewModel
+    private var activeTab: MainTab
+    private var historyContentSize = MainTab.history.defaultContentSize
+    private var hasCompletedInitialLayout = false
 
     init(vm: AppViewModel) {
         self.vm = vm
+        self.activeTab = vm.selectedTab
         super.init(nibName: nil, bundle: nil)
         self.tabStyle = .toolbar
-        self.transitionOptions = []
+        self.transitionOptions = [.crossfade, .allowUserInteraction]
 
         let historyItem = NSTabViewItem(viewController: NSHostingController(rootView: HistoryView(vm: vm)))
         historyItem.label = MainTab.history.title
@@ -396,11 +410,74 @@ final class MainTabViewController: NSTabViewController {
         selectedTabViewItemIndex = vm.selectedTab.rawValue
     }
 
+    override func viewDidAppear() {
+        super.viewDidAppear()
+        if !hasCompletedInitialLayout {
+            resizeWindow(for: vm.selectedTab, animated: false)
+            hasCompletedInitialLayout = true
+        }
+    }
+
     func select(_ tab: MainTab) {
         if selectedTabViewItemIndex != tab.rawValue {
             selectedTabViewItemIndex = tab.rawValue
+        } else {
+            resizeWindow(for: tab, animated: hasCompletedInitialLayout)
         }
         view.window?.title = tab.title
+    }
+
+    private func targetContentSize(for tab: MainTab) -> NSSize {
+        switch tab {
+        case .history: return historyContentSize
+        case .settings, .about: return tab.defaultContentSize
+        }
+    }
+
+    private func resizeWindow(for tab: MainTab, animated: Bool) {
+        guard let window = view.window else { return }
+        let contentSize = targetContentSize(for: tab)
+        let newFrameSize = window.frameRect(forContentRect: NSRect(origin: .zero, size: contentSize)).size
+        let oldFrame = window.frame
+        var newOrigin = NSPoint(
+            x: round(oldFrame.midX - newFrameSize.width / 2),
+            y: round(oldFrame.maxY - newFrameSize.height)
+        )
+        // Keep window within visible screen bounds when expanding.
+        if let visible = window.screen?.visibleFrame {
+            newOrigin.x = max(visible.minX, min(newOrigin.x, visible.maxX - newFrameSize.width))
+            if newOrigin.y < visible.minY {
+                newOrigin.y = visible.minY
+            }
+        }
+        let targetFrame = NSRect(origin: newOrigin, size: newFrameSize)
+        if animated {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.22
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                ctx.allowsImplicitAnimation = true
+                window.animator().setFrame(targetFrame, display: true)
+            }
+        } else {
+            window.setFrame(targetFrame, display: true, animate: false)
+        }
+    }
+
+    override func tabView(_ tabView: NSTabView, willSelect tabViewItem: NSTabViewItem?) {
+        // Remember user-resized History dimensions only when leaving History for another tab.
+        let nextTab = tabViewItem
+            .flatMap { tabViewItems.firstIndex(of: $0) }
+            .flatMap { MainTab(rawValue: $0) }
+        if hasCompletedInitialLayout,
+           activeTab == .history,
+           let nextTab, nextTab != .history,
+           let window = view.window {
+            let current = window.contentRect(forFrameRect: window.frame).size
+            if current.width >= 420 && current.height >= 280 {
+                historyContentSize = current
+            }
+        }
+        super.tabView(tabView, willSelect: tabViewItem)
     }
 
     override func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) {
@@ -409,10 +486,12 @@ final class MainTabViewController: NSTabViewController {
               let idx = tabViewItems.firstIndex(of: tabViewItem),
               let tab = MainTab(rawValue: idx)
         else { return }
+        activeTab = tab
         if vm.selectedTab != tab {
             vm.selectedTab = tab
         }
         view.window?.title = tab.title
+        resizeWindow(for: tab, animated: hasCompletedInitialLayout)
     }
 }
 

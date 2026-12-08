@@ -132,11 +132,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             self.snapshotMainWindow(to: dir.appendingPathComponent("window_settings.png"))
 
             self.viewModel.selectedTab = .history
-            try? await Task.sleep(nanoseconds: 300_000_000)
+            try? await Task.sleep(nanoseconds: 450_000_000)
             self.snapshotMainWindow(to: dir.appendingPathComponent("window_history.png"))
 
             self.viewModel.selectedTab = .about
-            try? await Task.sleep(nanoseconds: 300_000_000)
+            try? await Task.sleep(nanoseconds: 450_000_000)
             self.snapshotMainWindow(to: dir.appendingPathComponent("window_about.png"))
 
             self.hud.show(isToggleMode: false)
@@ -414,8 +414,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         mainTabVC = tabVC
         let window = NSWindow(contentViewController: tabVC)
         window.title = viewModel.selectedTab.title
-        window.setContentSize(NSSize(width: 620, height: 540))
-        window.minSize = NSSize(width: 540, height: 440)
+        window.setContentSize(viewModel.selectedTab.defaultContentSize)
+        window.minSize = NSSize(width: 420, height: 280)
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
         window.toolbarStyle = .preference
         window.isReleasedWhenClosed = false

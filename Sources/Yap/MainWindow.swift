@@ -970,8 +970,11 @@ private struct SettingsView: View {
 
                 LabeledContent("Microphone access") {
                     if vm.hasMicrophone {
-                        Label("Granted", systemImage: "checkmark.circle.fill")
-                            .foregroundStyle(.green)
+                        HStack(spacing: 5) {
+                            Image(systemName: "checkmark.circle.fill")
+                            Text("Granted")
+                        }
+                        .foregroundStyle(.green)
                     } else {
                         Button("Grant Access…") {
                             Task {
@@ -979,6 +982,8 @@ private struct SettingsView: View {
                                 if status == .notDetermined {
                                     _ = await AudioRecorder.checkPermission()
                                     vm.refreshPermissions()
+                                    NSApp.activate(ignoringOtherApps: true)
+                                    NSApp.windows.first(where: { $0.isVisible && !($0 is NSPanel) })?.makeKeyAndOrderFront(nil)
                                 } else if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") {
                                     NSWorkspace.shared.open(url)
                                 }
@@ -990,8 +995,11 @@ private struct SettingsView: View {
 
                 LabeledContent("Accessibility (Shortcuts & Paste)") {
                     if vm.hasAccessibility {
-                        Label("Granted", systemImage: "checkmark.circle.fill")
-                            .foregroundStyle(.green)
+                        HStack(spacing: 5) {
+                            Image(systemName: "checkmark.circle.fill")
+                            Text("Granted")
+                        }
+                        .foregroundStyle(.green)
                     } else {
                         Button("Grant Access…") {
                             ShortcutManager.requestAccessibilityAccess()
@@ -1110,8 +1118,11 @@ private struct AboutView: View {
             }
         case .upToDate:
             HStack(spacing: 10) {
-                Label("You're up to date", systemImage: "checkmark.circle.fill")
-                    .foregroundStyle(.green)
+                HStack(spacing: 5) {
+                    Image(systemName: "checkmark.circle.fill")
+                    Text("You're up to date")
+                }
+                .foregroundStyle(.green)
                 Button("Recheck") { vm.checkForUpdates() }
                     .buttonStyle(.borderless)
                     .foregroundStyle(.secondary)

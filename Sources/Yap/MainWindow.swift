@@ -840,8 +840,71 @@ private struct SettingsView: View {
         )
     }
 
+    private var needsPermissions: Bool {
+        !vm.hasMicrophone || !vm.hasAccessibility
+    }
+
+    @ViewBuilder
+    private var microphonePermissionRow: some View {
+        LabeledContent("Microphone access") {
+            if vm.hasMicrophone {
+                HStack(spacing: 5) {
+                    Image(systemName: "checkmark.circle.fill")
+                    Text("Granted")
+                }
+                .foregroundStyle(.green)
+            } else {
+                Button("Grant Access…") {
+                    Task {
+                        let status = AVCaptureDevice.authorizationStatus(for: .audio)
+                        if status == .notDetermined {
+                            _ = await AudioRecorder.checkPermission()
+                            vm.refreshPermissions()
+                            NSApp.activate(ignoringOtherApps: true)
+                            NSApp.windows.first(where: { $0.isVisible && !($0 is NSPanel) })?.makeKeyAndOrderFront(nil)
+                        } else if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
+                }
+                .buttonBorderShape(.capsule)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var accessibilityPermissionRow: some View {
+        LabeledContent("Accessibility (Shortcuts & Paste)") {
+            if vm.hasAccessibility {
+                HStack(spacing: 5) {
+                    Image(systemName: "checkmark.circle.fill")
+                    Text("Granted")
+                }
+                .foregroundStyle(.green)
+            } else {
+                Button("Grant Access…") {
+                    ShortcutManager.requestAccessibilityAccess()
+                }
+                .buttonBorderShape(.capsule)
+            }
+        }
+    }
+
     var body: some View {
         Form {
+            if needsPermissions {
+                Section {
+                    microphonePermissionRow
+                    accessibilityPermissionRow
+                } header: {
+                    Text("Permissions Required")
+                } footer: {
+                    Text("Yap needs Microphone access to hear you and Accessibility access to listen for global shortcuts and paste text. Status updates automatically once granted.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
             Section {
                 LabeledContent("Push to talk (hold)") {
                     ShortcutRecorderPill(
@@ -965,53 +1028,12 @@ private struct SettingsView: View {
                     set: { vm.toggleLaunchAtLogin($0) }
                 ))
 
-                LabeledContent("Microphone access") {
-                    if vm.hasMicrophone {
-                        HStack(spacing: 5) {
-                            Image(systemName: "checkmark.circle.fill")
-                            Text("Granted")
-                        }
-                        .foregroundStyle(.green)
-                    } else {
-                        Button("Grant Access…") {
-                            Task {
-                                let status = AVCaptureDevice.authorizationStatus(for: .audio)
-                                if status == .notDetermined {
-                                    _ = await AudioRecorder.checkPermission()
-                                    vm.refreshPermissions()
-                                    NSApp.activate(ignoringOtherApps: true)
-                                    NSApp.windows.first(where: { $0.isVisible && !($0 is NSPanel) })?.makeKeyAndOrderFront(nil)
-                                } else if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") {
-                                    NSWorkspace.shared.open(url)
-                                }
-                            }
-                        }
-                        .buttonBorderShape(.capsule)
-                    }
-                }
-
-                LabeledContent("Accessibility (Shortcuts & Paste)") {
-                    if vm.hasAccessibility {
-                        HStack(spacing: 5) {
-                            Image(systemName: "checkmark.circle.fill")
-                            Text("Granted")
-                        }
-                        .foregroundStyle(.green)
-                    } else {
-                        Button("Grant Access…") {
-                            ShortcutManager.requestAccessibilityAccess()
-                        }
-                        .buttonBorderShape(.capsule)
-                    }
+                if !needsPermissions {
+                    microphonePermissionRow
+                    accessibilityPermissionRow
                 }
             } header: {
                 Text("System")
-            } footer: {
-                if !vm.hasAccessibility {
-                    Text("In System Settings → Privacy & Security → Accessibility (or System & App Protection Override), click + → Yap.app → choose \"Override System Protections\" (not \"Choose Apps\"). Status updates automatically.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
             }
         }
         .formStyle(.grouped)

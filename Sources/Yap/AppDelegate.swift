@@ -119,6 +119,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         // Optional visual verification hook: renders live UI views to PNGs and exits.
         if let snapDir = ProcessInfo.processInfo.environment["YAP_SNAPSHOT_DIR"] {
             runVisualSnapshots(to: URL(fileURLWithPath: snapDir))
+            return
+        }
+
+        // Onboarding: on first launch or whenever required permissions are missing,
+        // bring up Settings immediately so the user can grant Microphone & Accessibility.
+        let defaults = UserDefaults.standard
+        let isFirstLaunch = !defaults.bool(forKey: "yap.hasCompletedFirstLaunch")
+        let needsPermissions = !viewModel.hasMicrophone || !viewModel.hasAccessibility
+        if isFirstLaunch || needsPermissions {
+            defaults.set(true, forKey: "yap.hasCompletedFirstLaunch")
+            openMainWindow(tab: .settings)
         }
     }
 
@@ -217,7 +228,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
         // Poll quietly until the user grants Accessibility in System Settings.
         guard accessibilityPollTimer == nil else { return }
-        accessibilityPollTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+        accessibilityPollTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 if ShortcutManager.hasAccessibilityPermission(prompt: false) && self.shortcutManager.start() {
@@ -236,6 +247,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
         let appMenuItem = NSMenuItem()
         let appMenu = NSMenu(title: "Yap")
+        let settingsMenuItem = appMenu.addItem(withTitle: "Settings…", action: #selector(menuOpenSettings), keyEquivalent: ",")
+        settingsMenuItem.target = self
+        appMenu.addItem(.separator())
         let hideItem = appMenu.addItem(withTitle: "Hide Yap", action: #selector(menuHideWindow), keyEquivalent: "h")
         hideItem.target = self
         let hideOthers = appMenu.addItem(
@@ -360,9 +374,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
         menu.addItem(.separator())
 
-        let openItem = NSMenuItem(title: "Open Yap", action: #selector(menuOpenWindow), keyEquivalent: "")
-        openItem.target = self
-        menu.addItem(openItem)
+        let settingsItem = NSMenuItem(title: "Settings…", action: #selector(menuOpenSettings), keyEquivalent: ",")
+        settingsItem.target = self
+        menu.addItem(settingsItem)
 
         let updateItem = NSMenuItem(title: "Check for Updates…", action: #selector(menuCheckForUpdates), keyEquivalent: "")
         updateItem.target = self
@@ -460,6 +474,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
     @objc private func menuPasteLast() { handle(.pasteLast) }
     @objc private func menuOpenWindow() { openMainWindow() }
+    @objc private func menuOpenSettings() {
+        openMainWindow(tab: .settings)
+    }
     @objc private func menuHideWindow() {
         mainWindow?.orderOut(nil)
         NSApp.hide(nil)
@@ -472,8 +489,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     @objc private func menuCheckForUpdates() {
-        viewModel.selectedTab = .about
-        openMainWindow()
+        openMainWindow(tab: .about)
         viewModel.checkForUpdates()
     }
 
@@ -489,10 +505,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     // MARK: - Main Window
 
-    func openMainWindow() {
+    func openMainWindow(tab: MainTab? = nil) {
+        viewModel.refreshPermissions()
+        if let tab {
+            viewModel.selectedTab = tab
+        } else if !viewModel.hasMicrophone || !viewModel.hasAccessibility {
+            viewModel.selectedTab = .settings
+        }
         if let existing = mainWindow {
             viewModel.reloadHistory()
-            viewModel.refreshPermissions()
             viewModel.startPermissionPolling()
             NSApp.activate(ignoringOtherApps: true)
             existing.makeKeyAndOrderFront(nil)
@@ -519,6 +540,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     func windowDidBecomeKey(_ notification: Notification) {
         viewModel.isWindowKey = true
+        viewModel.refreshPermissions()
     }
 
     func windowDidResignKey(_ notification: Notification) {

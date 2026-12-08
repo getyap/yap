@@ -70,6 +70,7 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     @Published var launchAtLogin: Bool = (SMAppService.mainApp.status == .enabled)
     @Published var recordingTarget: ShortcutTarget?
     @Published var updateState: UpdateChecker.State = .idle
+    @Published var onboardingTestText: String = ""
 
     private var player: AVAudioPlayer?
     private var permissionTimer: Timer?

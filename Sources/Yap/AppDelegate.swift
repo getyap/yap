@@ -39,6 +39,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var viewModel: AppViewModel!
     private var mainWindow: NSWindow?
     private var mainTabVC: MainTabViewController?
+    private var onboardingWindow: NSWindow?
     private var accessibilityPollTimer: Timer?
     private var appLogo: NSImage?
 
@@ -122,13 +123,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             return
         }
 
-        // Onboarding: on first launch or whenever required permissions are missing,
-        // bring up Settings immediately so the user can grant Microphone & Accessibility.
+        // Onboarding: show the dedicated welcome window on first launch; if a returning
+        // user later revokes Microphone or Accessibility, fall back to Settings.
         let defaults = UserDefaults.standard
-        let isFirstLaunch = !defaults.bool(forKey: "yap.hasCompletedFirstLaunch")
+        let hasCompletedOnboarding = defaults.bool(forKey: "yap.hasCompletedOnboarding")
         let needsPermissions = !viewModel.hasMicrophone || !viewModel.hasAccessibility
-        if isFirstLaunch || needsPermissions {
-            defaults.set(true, forKey: "yap.hasCompletedFirstLaunch")
+        if !hasCompletedOnboarding {
+            openOnboardingWindow()
+        } else if needsPermissions {
             openMainWindow(tab: .settings)
         }
     }
@@ -137,20 +139,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         Task { @MainActor [weak self] in
             guard let self else { return }
+            self.openOnboardingWindow()
+            self.viewModel.stopPermissionPolling()
+            self.viewModel.hasMicrophone = false
+            self.viewModel.hasAccessibility = false
+            self.viewModel.onboardingTestText = ""
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            self.snapshotWindow(self.onboardingWindow, to: dir.appendingPathComponent("onboarding_pending.png"))
+
+            self.viewModel.hasMicrophone = true
+            self.viewModel.hasAccessibility = true
+            self.viewModel.onboardingTestText = "Hey, this feels super fast."
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            self.snapshotWindow(self.onboardingWindow, to: dir.appendingPathComponent("onboarding_ready.png"))
+            self.onboardingWindow?.orderOut(nil)
+
             self.openMainWindow()
             self.viewModel.selectedTab = .settings
             try? await Task.sleep(nanoseconds: 500_000_000)
-            self.snapshotMainWindow(to: dir.appendingPathComponent("window_settings.png"))
+            self.snapshotWindow(self.mainWindow, to: dir.appendingPathComponent("window_settings.png"))
 
             self.viewModel.selectedTab = .history
             self.viewModel.selectedID = self.viewModel.entries.first?.id
             self.viewModel.isWindowKey = true
             try? await Task.sleep(nanoseconds: 450_000_000)
-            self.snapshotMainWindow(to: dir.appendingPathComponent("window_history.png"))
+            self.snapshotWindow(self.mainWindow, to: dir.appendingPathComponent("window_history.png"))
 
             self.viewModel.selectedTab = .about
             try? await Task.sleep(nanoseconds: 450_000_000)
-            self.snapshotMainWindow(to: dir.appendingPathComponent("window_about.png"))
+            self.snapshotWindow(self.mainWindow, to: dir.appendingPathComponent("window_about.png"))
 
             self.hud.show(isToggleMode: false)
             self.hud.setLevel(0.65)
@@ -186,8 +203,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
     }
 
-    private func snapshotMainWindow(to url: URL) {
-        guard let targetView = mainWindow?.contentView?.superview ?? mainWindow?.contentView else { return }
+    private func snapshotWindow(_ window: NSWindow?, to url: URL) {
+        guard let targetView = window?.contentView?.superview ?? window?.contentView else { return }
         targetView.layoutSubtreeIfNeeded()
         let bounds = targetView.bounds
         guard bounds.width > 0, bounds.height > 0,
@@ -503,6 +520,56 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         rebuildMenu()
     }
 
+    // MARK: - Onboarding Window
+
+    func openOnboardingWindow() {
+        viewModel.refreshPermissions()
+        if let existing = onboardingWindow {
+            viewModel.startPermissionPolling()
+            NSApp.activate(ignoringOtherApps: true)
+            existing.makeKeyAndOrderFront(nil)
+            return
+        }
+
+        let content = OnboardingView(
+            vm: viewModel,
+            onOpenSettings: { [weak self] in
+                guard let self else { return }
+                if self.viewModel.hasMicrophone && self.viewModel.hasAccessibility {
+                    UserDefaults.standard.set(true, forKey: "yap.hasCompletedOnboarding")
+                }
+                self.onboardingWindow?.close()
+                self.openMainWindow(tab: .settings)
+            },
+            onFinish: { [weak self] in
+                guard let self else { return }
+                UserDefaults.standard.set(true, forKey: "yap.hasCompletedOnboarding")
+                let ready = self.viewModel.hasMicrophone && self.viewModel.hasAccessibility
+                let shortcut = (self.config.pushToTalk ?? self.config.handsFree)?.displayString ?? "Fn"
+                self.onboardingWindow?.close()
+                if ready {
+                    self.hud.showNotice("Ready — hold \(shortcut) anywhere", icon: "checkmark.circle.fill")
+                }
+            }
+        )
+        let hc = NSHostingController(rootView: content)
+        let window = NSWindow(contentViewController: hc)
+        window.title = "Welcome to Yap"
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.styleMask = [.titled, .closable, .fullSizeContentView]
+        window.isMovableByWindowBackground = true
+        window.isReleasedWhenClosed = false
+        window.delegate = self
+        window.setContentSize(NSSize(width: 420, height: 486))
+        window.center()
+        onboardingWindow = window
+
+        viewModel.startPermissionPolling()
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+    }
+
     // MARK: - Main Window
 
     func openMainWindow(tab: MainTab? = nil) {
@@ -539,16 +606,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
-        viewModel.isWindowKey = true
+        if let win = notification.object as? NSWindow, win === mainWindow {
+            viewModel.isWindowKey = true
+        }
         viewModel.refreshPermissions()
     }
 
     func windowDidResignKey(_ notification: Notification) {
-        viewModel.isWindowKey = false
+        if let win = notification.object as? NSWindow, win === mainWindow {
+            viewModel.isWindowKey = false
+        }
     }
 
     func windowWillClose(_ notification: Notification) {
-        viewModel.stopPermissionPolling()
+        let closed = notification.object as? NSWindow
+        if closed === onboardingWindow {
+            if viewModel.hasMicrophone && viewModel.hasAccessibility {
+                UserDefaults.standard.set(true, forKey: "yap.hasCompletedOnboarding")
+            }
+            if mainWindow?.isVisible != true {
+                viewModel.stopPermissionPolling()
+            }
+            return
+        }
+        if onboardingWindow?.isVisible != true {
+            viewModel.stopPermissionPolling()
+        }
         shortcutManager.setPaused(false)
     }
 

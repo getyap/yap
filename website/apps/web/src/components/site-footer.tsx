@@ -1,7 +1,6 @@
 const REPO_URL = "https://github.com/mohiwalla/yap"
 const RELEASE_URL =
   "https://github.com/mohiwalla/yap/releases/tag/v0.3.0"
-const UPSTREAM_URL = "https://github.com/srafis/fishpr"
 
 export function SiteFooter() {
   return (
@@ -20,20 +19,6 @@ export function SiteFooter() {
             ·
           </span>
           <span>MIT License</span>
-          <span aria-hidden className="text-white/20">
-            ·
-          </span>
-          <span>
-            Inspired by{" "}
-            <a
-              href={UPSTREAM_URL}
-              target="_blank"
-              rel="noreferrer"
-              className="text-foreground/75 transition-colors hover:text-foreground"
-            >
-              srafis/fishpr
-            </a>
-          </span>
         </div>
 
         <div className="flex items-center gap-6">

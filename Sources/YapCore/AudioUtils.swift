@@ -5,7 +5,7 @@ public enum AudioUtils {
     public static let floorDB: Float = -60.0
     public static let ceilDB: Float = -20.0
 
-    /// RMS loudness of signed 16-bit mono PCM samples mapped onto 0.0...1.0 (matching fishpr's recorder.rs).
+    /// RMS loudness of signed 16-bit mono PCM samples mapped onto 0.0...1.0.
     public static func level(samples: [Int16]) -> Float {
         guard !samples.isEmpty else { return 0.0 }
         var power: Double = 0.0

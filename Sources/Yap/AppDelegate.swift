@@ -433,7 +433,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         shortcutManager.setPaused(false)
     }
 
-    // MARK: - Core State Machine (exact parity with srafis/fishpr/src/main.rs)
+    // MARK: - Core State Machine
 
     private func setState(_ newState: AppState) {
         state = newState

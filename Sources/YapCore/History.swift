@@ -25,7 +25,7 @@ public struct HistoryEntry: Identifiable, Equatable, Hashable, Sendable {
         return id[start..<end].replacingOccurrences(of: "-", with: ":")
     }
 
-    /// Human section header matching fishpr: "Today", "Yesterday", or "Monday, 5 October" (with year if different).
+    /// Human section header: "Today", "Yesterday", or "Monday, 5 October" (with year if different).
     public func dayName(relativeTo now: Date = Date(), calendar: Calendar = .current) -> String {
         Self.dayName(forDateKey: dateKey, relativeTo: now, calendar: calendar)
     }

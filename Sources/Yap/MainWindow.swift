@@ -57,6 +57,7 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     @Published var searchQuery: String = ""
     @Published var playingID: String?
     @Published var selectedID: String?
+    @Published var hoveredID: String?
     @Published var copiedID: String?
     @Published var pendingDelete: HistoryEntry?
     @Published var dontAskAgain = false
@@ -383,21 +384,31 @@ final class MainTabViewController: NSTabViewController {
         self.tabStyle = .toolbar
         self.transitionOptions = [.crossfade, .allowUserInteraction]
 
-        let historyItem = NSTabViewItem(viewController: NSHostingController(rootView: HistoryView(vm: vm)))
+        let historyHC = NSHostingController(rootView: HistoryView(vm: vm))
+        historyHC.sizingOptions = []
+        historyHC.title = MainTab.history.title
+        let historyItem = NSTabViewItem(viewController: historyHC)
         historyItem.label = MainTab.history.title
         historyItem.image = NSImage(systemSymbolName: MainTab.history.icon, accessibilityDescription: MainTab.history.title)
 
-        let settingsItem = NSTabViewItem(viewController: NSHostingController(rootView: SettingsView(vm: vm)))
+        let settingsHC = NSHostingController(rootView: SettingsView(vm: vm))
+        settingsHC.sizingOptions = []
+        settingsHC.title = MainTab.settings.title
+        let settingsItem = NSTabViewItem(viewController: settingsHC)
         settingsItem.label = MainTab.settings.title
         settingsItem.image = NSImage(systemSymbolName: MainTab.settings.icon, accessibilityDescription: MainTab.settings.title)
 
-        let aboutItem = NSTabViewItem(viewController: NSHostingController(rootView: AboutView(vm: vm)))
+        let aboutHC = NSHostingController(rootView: AboutView(vm: vm))
+        aboutHC.sizingOptions = []
+        aboutHC.title = MainTab.about.title
+        let aboutItem = NSTabViewItem(viewController: aboutHC)
         aboutItem.label = MainTab.about.title
         aboutItem.image = NSImage(systemSymbolName: MainTab.about.icon, accessibilityDescription: MainTab.about.title)
 
         addTabViewItem(historyItem)
         addTabViewItem(settingsItem)
         addTabViewItem(aboutItem)
+        self.title = vm.selectedTab.title
     }
 
     @available(*, unavailable)
@@ -412,6 +423,8 @@ final class MainTabViewController: NSTabViewController {
 
     override func viewDidAppear() {
         super.viewDidAppear()
+        title = vm.selectedTab.title
+        view.window?.title = vm.selectedTab.title
         if !hasCompletedInitialLayout {
             resizeWindow(for: vm.selectedTab, animated: false)
             hasCompletedInitialLayout = true
@@ -419,6 +432,7 @@ final class MainTabViewController: NSTabViewController {
     }
 
     func select(_ tab: MainTab) {
+        title = tab.title
         if selectedTabViewItemIndex != tab.rawValue {
             selectedTabViewItemIndex = tab.rawValue
         } else {
@@ -487,10 +501,14 @@ final class MainTabViewController: NSTabViewController {
               let tab = MainTab(rawValue: idx)
         else { return }
         activeTab = tab
+        title = tab.title
         if vm.selectedTab != tab {
             vm.selectedTab = tab
         }
         view.window?.title = tab.title
+        DispatchQueue.main.async { [weak self] in
+            self?.view.window?.title = tab.title
+        }
         resizeWindow(for: tab, animated: hasCompletedInitialLayout)
     }
 }
@@ -503,6 +521,17 @@ private struct HistoryView: View {
     private var selectedEntry: HistoryEntry? {
         guard let id = vm.selectedID else { return nil }
         return vm.filteredEntries.first { $0.id == id }
+    }
+
+    private func moveSelection(by delta: Int) {
+        let items = vm.filteredEntries
+        guard !items.isEmpty else { return }
+        if let id = vm.selectedID, let idx = items.firstIndex(where: { $0.id == id }) {
+            let next = max(0, min(items.count - 1, idx + delta))
+            vm.selectedID = items[next].id
+        } else {
+            vm.selectedID = delta >= 0 ? items.first?.id : items.last?.id
+        }
     }
 
     var body: some View {
@@ -545,59 +574,105 @@ private struct HistoryView: View {
                 } else if vm.groupedEntries.isEmpty {
                     ContentUnavailableView.search(text: vm.searchQuery)
                 } else {
-                    List(selection: $vm.selectedID) {
-                        ForEach(vm.groupedEntries, id: \.day) { group in
-                            Section(group.day) {
-                                ForEach(group.items) { entry in
-                                    HistoryRowView(
-                                        entry: entry,
-                                        isPlaying: vm.playingID == entry.id,
-                                        isCopied: vm.copiedID == entry.id,
-                                        onCopy: { vm.copyWithFeedback(entry) },
-                                        onPlay: { vm.togglePlay(entry) },
-                                        onSave: { vm.saveAudio(entry) },
-                                        onShowInFinder: { vm.showInFinder(entry) },
-                                        onDelete: { vm.requestDelete(entry) }
-                                    )
-                                    .tag(entry.id)
+                    ScrollViewReader { proxy in
+                        ScrollView(.vertical) {
+                            LazyVStack(alignment: .leading, spacing: 0) {
+                                ForEach(vm.groupedEntries, id: \.day) { group in
+                                    Text(group.day)
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(.secondary)
+                                        .padding(.horizontal, 18)
+                                        .padding(.top, 14)
+                                        .padding(.bottom, 6)
+
+                                    ForEach(Array(group.items.enumerated()), id: \.element.id) { index, entry in
+                                        HistoryRowView(
+                                            entry: entry,
+                                            isSelected: vm.selectedID == entry.id,
+                                            isHovered: vm.hoveredID == entry.id,
+                                            isPlaying: vm.playingID == entry.id,
+                                            isCopied: vm.copiedID == entry.id,
+                                            onSelect: {
+                                                vm.selectedID = entry.id
+                                            },
+                                            onHover: { hovering in
+                                                if hovering {
+                                                    vm.hoveredID = entry.id
+                                                } else if vm.hoveredID == entry.id {
+                                                    vm.hoveredID = nil
+                                                }
+                                            },
+                                            onCopy: { vm.copyWithFeedback(entry) },
+                                            onPlay: { vm.togglePlay(entry) },
+                                            onSave: { vm.saveAudio(entry) },
+                                            onShowInFinder: { vm.showInFinder(entry) },
+                                            onDelete: { vm.requestDelete(entry) }
+                                        )
+                                        .id(entry.id)
+
+                                        if index < group.items.count - 1 {
+                                            Divider()
+                                                .padding(.horizontal, 18)
+                                                .opacity(0.5)
+                                        }
+                                    }
+                                }
+                            }
+                            .padding(.bottom, 14)
+                        }
+                        .scrollIndicators(.automatic)
+                        .focusable()
+                        .focusEffectDisabled()
+                        .onChange(of: vm.selectedID) { _, newID in
+                            if let newID {
+                                withAnimation(.easeOut(duration: 0.15)) {
+                                    proxy.scrollTo(newID)
                                 }
                             }
                         }
-                    }
-                    .listStyle(.inset)
-                    .onKeyPress(.space) {
-                        guard let entry = selectedEntry else { return .ignored }
-                        vm.togglePlay(entry)
-                        return .handled
-                    }
-                    .onKeyPress(.return) {
-                        guard let entry = selectedEntry else { return .ignored }
-                        vm.showInFinder(entry)
-                        return .handled
-                    }
-                    .onKeyPress(.delete) {
-                        guard let entry = selectedEntry else { return .ignored }
-                        vm.requestDelete(entry)
-                        return .handled
-                    }
-                    .background {
-                        Group {
-                            Button("") {
-                                if let entry = selectedEntry { vm.copyWithFeedback(entry) }
-                            }
-                            .keyboardShortcut("c", modifiers: .command)
-                            Button("") {
-                                if let entry = selectedEntry { vm.saveAudio(entry) }
-                            }
-                            .keyboardShortcut("s", modifiers: .command)
+                        .onKeyPress(.upArrow) {
+                            moveSelection(by: -1)
+                            return .handled
                         }
-                        .frame(width: 0, height: 0)
-                        .opacity(0)
+                        .onKeyPress(.downArrow) {
+                            moveSelection(by: 1)
+                            return .handled
+                        }
+                        .onKeyPress(.space) {
+                            guard let entry = selectedEntry else { return .ignored }
+                            vm.togglePlay(entry)
+                            return .handled
+                        }
+                        .onKeyPress(.return) {
+                            guard let entry = selectedEntry else { return .ignored }
+                            vm.showInFinder(entry)
+                            return .handled
+                        }
+                        .onKeyPress(.delete) {
+                            guard let entry = selectedEntry else { return .ignored }
+                            vm.requestDelete(entry)
+                            return .handled
+                        }
+                        .background {
+                            Group {
+                                Button("") {
+                                    if let entry = selectedEntry { vm.copyWithFeedback(entry) }
+                                }
+                                .keyboardShortcut("c", modifiers: .command)
+                                Button("") {
+                                    if let entry = selectedEntry { vm.saveAudio(entry) }
+                                }
+                                .keyboardShortcut("s", modifiers: .command)
+                            }
+                            .frame(width: 0, height: 0)
+                            .opacity(0)
+                        }
                     }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .navigationTitle(MainTab.history.title)
         .onAppear { vm.reloadHistory() }
         .sheet(item: $vm.pendingDelete) { _ in
             VStack(alignment: .leading, spacing: 14) {
@@ -626,8 +701,12 @@ private struct HistoryView: View {
 
 private struct HistoryRowView: View {
     let entry: HistoryEntry
+    let isSelected: Bool
+    let isHovered: Bool
     let isPlaying: Bool
     let isCopied: Bool
+    let onSelect: () -> Void
+    let onHover: (Bool) -> Void
     let onCopy: () -> Void
     let onPlay: () -> Void
     let onSave: () -> Void
@@ -643,8 +722,8 @@ private struct HistoryRowView: View {
 
             Text(entry.text)
                 .lineLimit(4)
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .textSelection(.enabled)
 
             HStack(spacing: 4) {
                 Button(action: onCopy) {
@@ -675,7 +754,46 @@ private struct HistoryRowView: View {
                 .frame(width: 24)
             }
         }
-        .padding(.vertical, 4)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(
+                    isSelected
+                        ? Color.accentColor.opacity(0.22)
+                        : (isHovered ? Color.primary.opacity(0.05) : Color.clear)
+                )
+        )
+        .padding(.horizontal, 8)
+        .contentShape(Rectangle())
+        .onTapGesture(count: 2) {
+            onSelect()
+            onCopy()
+        }
+        .onTapGesture(count: 1) {
+            onSelect()
+        }
+        .onHover { hovering in
+            onHover(hovering)
+        }
+        .draggable(entry.text) {
+            Text(entry.text)
+                .font(.callout)
+                .lineLimit(2)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .frame(maxWidth: 280, alignment: .leading)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .contextMenu {
+            Button("Copy", action: onCopy)
+            Button(isPlaying ? "Stop Recording" : "Play Recording", action: onPlay)
+            Divider()
+            Button("Save Recording As…", action: onSave)
+            Button("Show in Finder", action: onShowInFinder)
+            Divider()
+            Button("Delete", role: .destructive, action: onDelete)
+        }
     }
 }
 
@@ -863,6 +981,7 @@ private struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
+        .navigationTitle(MainTab.settings.title)
         .onAppear { vm.refreshPermissions() }
         .onDisappear { vm.stopShortcutRecording() }
     }
@@ -935,7 +1054,7 @@ private struct AboutView: View {
             Spacer(minLength: 12)
 
             VStack(spacing: 4) {
-                Text("MIT License · Inspired by srafis/fishpr")
+                Text("MIT License")
                     .font(.footnote)
                     .foregroundStyle(.tertiary)
             }
@@ -943,6 +1062,7 @@ private struct AboutView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(.horizontal, 28)
+        .navigationTitle(MainTab.about.title)
     }
 
     @ViewBuilder

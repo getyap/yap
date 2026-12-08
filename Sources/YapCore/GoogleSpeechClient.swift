@@ -1,7 +1,7 @@
 import Foundation
 
 /// Pure Swift streaming client for Google's WebChannel speech service — the exact same backend
-/// used by srafis/fishpr (`src/transcribe.rs`). Audio streams up while you speak so the transcript
+/// Streams 16 kHz mono PCM up while you speak so the transcript
 /// arrives ~0.5–1.0s after release regardless of clip length.
 public enum GoogleSpeechProtocol {
     public static let endpoint = URL(string: "https://speechs3proto2-pa.googleapis.com/s3web/prod/streaming/channel")!
@@ -32,7 +32,7 @@ public enum GoogleSpeechProtocol {
         out.append(UInt8(n))
     }
 
-    /// Session configuration protobuf (identical to fishpr's `config()`).
+    /// Session configuration protobuf.
     public static func configMessage(language: Data = GoogleSpeechProtocol.language) -> Data {
         var sampleRateLE = Float32(16_000.0).bitPattern.littleEndian
         var audio = Data([0x15])

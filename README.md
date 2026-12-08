@@ -1,6 +1,6 @@
 # Yap
 
-Lightweight native macOS dictation app written in pure Swift/AppKit — inspired by [srafis/fishpr](https://github.com/srafis/fishpr), built as a fast, zero-Electron replacement for Wispr Flow.
+Lightweight native macOS dictation app written in pure Swift/AppKit — built as a fast, zero-Electron replacement for Wispr Flow.
 
 Hold <kbd>Fn</kbd> (or any combo you bind) to dictate, release to paste at your cursor—or tap your hands-free shortcut mid-hold to lock in without dropping a word.
 

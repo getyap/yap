@@ -373,6 +373,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @objc private func menuToggleRecording() { handle(.toggle) }
 
     private static func applyShortcut(_ binding: ShortcutBinding?, to item: NSMenuItem) {
+        item.badge = nil
         guard let binding else {
             item.keyEquivalent = ""
             item.keyEquivalentModifierMask = []
@@ -380,28 +381,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
 
         // AppKit only permits NSEvent.ModifierFlags.function on system-provided menu items
-        // (and silently strips it, turning Fn+Space into a misleading ⌘Space). For Fn or
-        // modifier-only shortcuts, render the shortcut label right-aligned in muted style
-        // via a tab stop in `attributedTitle` so it matches native key equivalents cleanly.
+        // (and silently strips it, turning Fn+Space into a misleading bare Space). Use a native
+        // right-aligned NSMenuItemBadge so Fn / modifier-only shortcuts align flush-right with
+        // standard key equivalents (⌃⌥V, ⌘Q) and invert cleanly on hover.
         if binding.isModifierOnly || binding.modifiers.contains(.fn) {
             item.keyEquivalent = ""
             item.keyEquivalentModifierMask = []
-            let font = NSFont.menuFont(ofSize: 0)
-            let para = NSMutableParagraphStyle()
-            para.tabStops = [NSTextTab(textAlignment: .right, location: 240)]
-            let attr = NSMutableAttributedString(
-                string: item.title,
-                attributes: [.font: font, .paragraphStyle: para]
-            )
-            attr.append(NSAttributedString(
-                string: "\t\(binding.displayString)",
-                attributes: [
-                    .font: font,
-                    .foregroundColor: NSColor.tertiaryLabelColor,
-                    .paragraphStyle: para,
-                ]
-            ))
-            item.attributedTitle = attr
+            item.badge = NSMenuItemBadge(string: binding.displayString)
             return
         }
 

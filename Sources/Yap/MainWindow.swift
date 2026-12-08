@@ -382,7 +382,7 @@ final class MainTabViewController: NSTabViewController {
         self.activeTab = vm.selectedTab
         super.init(nibName: nil, bundle: nil)
         self.tabStyle = .toolbar
-        self.transitionOptions = [.crossfade, .allowUserInteraction]
+        self.transitionOptions = []
 
         let historyHC = NSHostingController(rootView: HistoryView(vm: vm))
         historyHC.sizingOptions = []
@@ -467,7 +467,7 @@ final class MainTabViewController: NSTabViewController {
         let targetFrame = NSRect(origin: newOrigin, size: newFrameSize)
         if animated {
             NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.22
+                ctx.duration = 0.18
                 ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
                 ctx.allowsImplicitAnimation = true
                 window.animator().setFrame(targetFrame, display: true)

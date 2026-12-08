@@ -59,6 +59,7 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     @Published var selectedID: String?
     @Published var hoveredID: String?
     @Published var copiedID: String?
+    @Published var isWindowKey: Bool = true
     @Published var pendingDelete: HistoryEntry?
     @Published var dontAskAgain = false
 
@@ -586,9 +587,12 @@ private struct HistoryView: View {
                                         .padding(.bottom, 6)
 
                                     ForEach(Array(group.items.enumerated()), id: \.element.id) { index, entry in
+                                        let isRowSelected = (vm.selectedID == entry.id)
+                                        let nextIsSelected = (index + 1 < group.items.count) && (vm.selectedID == group.items[index + 1].id)
                                         HistoryRowView(
                                             entry: entry,
-                                            isSelected: vm.selectedID == entry.id,
+                                            isSelected: isRowSelected,
+                                            isWindowKey: vm.isWindowKey,
                                             isHovered: vm.hoveredID == entry.id,
                                             isPlaying: vm.playingID == entry.id,
                                             isCopied: vm.copiedID == entry.id,
@@ -613,7 +617,7 @@ private struct HistoryView: View {
                                         if index < group.items.count - 1 {
                                             Divider()
                                                 .padding(.horizontal, 18)
-                                                .opacity(0.5)
+                                                .opacity((isRowSelected || nextIsSelected) ? 0 : 0.45)
                                         }
                                     }
                                 }
@@ -702,6 +706,7 @@ private struct HistoryView: View {
 private struct HistoryRowView: View {
     let entry: HistoryEntry
     let isSelected: Bool
+    let isWindowKey: Bool
     let isHovered: Bool
     let isPlaying: Bool
     let isCopied: Bool
@@ -713,16 +718,28 @@ private struct HistoryRowView: View {
     let onShowInFinder: () -> Void
     let onDelete: () -> Void
 
+    private var isEmphasizedSelection: Bool {
+        isSelected && isWindowKey
+    }
+
+    private var rowBackground: Color {
+        if isSelected {
+            return Color(nsColor: isWindowKey ? .selectedContentBackgroundColor : .unemphasizedSelectedContentBackgroundColor)
+        }
+        return isHovered ? Color.primary.opacity(0.05) : Color.clear
+    }
+
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
             Text(entry.timeString)
                 .font(.system(.body, design: .monospaced))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(isEmphasizedSelection ? Color.white.opacity(0.82) : Color.secondary)
                 .frame(width: 48, alignment: .leading)
 
             Text(entry.text)
                 .lineLimit(4)
                 .fixedSize(horizontal: false, vertical: true)
+                .foregroundStyle(isEmphasizedSelection ? Color.white : Color.primary)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
             HStack(spacing: 4) {
@@ -731,6 +748,7 @@ private struct HistoryRowView: View {
                         .frame(width: 18, height: 18)
                 }
                 .buttonStyle(.borderless)
+                .foregroundStyle(isEmphasizedSelection ? Color.white : Color.secondary)
                 .help(isCopied ? "Copied" : "Copy (⌘C)")
 
                 Button(action: onPlay) {
@@ -738,6 +756,7 @@ private struct HistoryRowView: View {
                         .frame(width: 18, height: 18)
                 }
                 .buttonStyle(.borderless)
+                .foregroundStyle(isEmphasizedSelection ? Color.white : Color.secondary)
                 .help(isPlaying ? "Stop (Space)" : "Play Recording (Space)")
 
                 Menu {
@@ -751,39 +770,49 @@ private struct HistoryRowView: View {
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
+                .foregroundStyle(isEmphasizedSelection ? Color.white : Color.secondary)
                 .frame(width: 24)
             }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
         .background(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(
-                    isSelected
-                        ? Color.accentColor.opacity(0.22)
-                        : (isHovered ? Color.primary.opacity(0.05) : Color.clear)
-                )
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(rowBackground)
         )
         .padding(.horizontal, 8)
         .contentShape(Rectangle())
-        .onTapGesture(count: 2) {
-            onSelect()
-            onCopy()
-        }
-        .onTapGesture(count: 1) {
+        .onTapGesture {
             onSelect()
         }
+        .simultaneousGesture(
+            TapGesture(count: 2).onEnded {
+                onSelect()
+                onCopy()
+            }
+        )
         .onHover { hovering in
             onHover(hovering)
         }
         .draggable(entry.text) {
-            Text(entry.text)
-                .font(.callout)
-                .lineLimit(2)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .frame(maxWidth: 280, alignment: .leading)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            HStack(spacing: 6) {
+                Image(systemName: "text.quote")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Text(entry.text)
+                    .font(.callout)
+                    .lineLimit(2)
+                    .foregroundStyle(.primary)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .frame(maxWidth: 260, alignment: .leading)
+            .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.16), lineWidth: 1)
+            )
+            .fixedSize(horizontal: false, vertical: true)
         }
         .contextMenu {
             Button("Copy", action: onCopy)

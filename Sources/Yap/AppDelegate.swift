@@ -132,6 +132,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             self.snapshotMainWindow(to: dir.appendingPathComponent("window_settings.png"))
 
             self.viewModel.selectedTab = .history
+            self.viewModel.selectedID = self.viewModel.entries.first?.id
+            self.viewModel.isWindowKey = true
             try? await Task.sleep(nanoseconds: 450_000_000)
             self.snapshotMainWindow(to: dir.appendingPathComponent("window_history.png"))
 
@@ -426,6 +428,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         viewModel.startPermissionPolling()
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        viewModel.isWindowKey = true
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        viewModel.isWindowKey = false
     }
 
     func windowWillClose(_ notification: Notification) {

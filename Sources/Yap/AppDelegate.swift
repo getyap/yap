@@ -316,15 +316,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
         let recTitle = isRecording ? "Stop Recording" : "Start Recording"
         let recItem = NSMenuItem(title: recTitle, action: #selector(menuToggleRecording), keyEquivalent: "")
-        Self.applyShortcut(config.pushToTalk ?? config.handsFree, to: recItem)
         recItem.target = self
         recItem.isEnabled = !isBusy
+        Self.applyShortcut(config.pushToTalk ?? config.handsFree, to: recItem, isEnabled: !isBusy) { [weak self] in
+            self?.menuToggleRecording()
+        }
         menu.addItem(recItem)
 
+        let pasteEnabled = (lastTranscript != nil && !isRecording && !isBusy)
         let pasteItem = NSMenuItem(title: "Paste Last Transcription", action: #selector(menuPasteLast), keyEquivalent: "")
-        Self.applyShortcut(config.pasteLast, to: pasteItem)
         pasteItem.target = self
-        pasteItem.isEnabled = (lastTranscript != nil && !isRecording && !isBusy)
+        pasteItem.isEnabled = pasteEnabled
+        Self.applyShortcut(config.pasteLast, to: pasteItem, isEnabled: pasteEnabled) { [weak self] in
+            self?.menuPasteLast()
+        }
         menu.addItem(pasteItem)
 
         menu.addItem(.separator())
@@ -372,22 +377,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     @objc private func menuToggleRecording() { handle(.toggle) }
 
-    private static func applyShortcut(_ binding: ShortcutBinding?, to item: NSMenuItem) {
+    private static func applyShortcut(
+        _ binding: ShortcutBinding?,
+        to item: NSMenuItem,
+        isEnabled: Bool,
+        onAction: @escaping @MainActor () -> Void
+    ) {
         item.badge = nil
+        item.view = nil
         guard let binding else {
             item.keyEquivalent = ""
             item.keyEquivalentModifierMask = []
             return
         }
 
-        // AppKit only permits NSEvent.ModifierFlags.function on system-provided menu items
-        // (and silently strips it, turning Fn+Space into a misleading bare Space). Use a native
-        // right-aligned NSMenuItemBadge so Fn / modifier-only shortcuts align flush-right with
-        // standard key equivalents (⌃⌥V, ⌘Q) and invert cleanly on hover.
+        // AppKit rejects NSEvent.ModifierFlags.function on third-party NSMenuItems (silently
+        // stripping Fn and leaving bare Space). Render Fn / modifier-only shortcuts with a
+        // lightweight borderless view so the shortcut sits flush-right in plain muted text
+        // matching native key equivalents (⌃⌥V, ⌘Q) without a pill badge.
         if binding.isModifierOnly || binding.modifiers.contains(.fn) {
             item.keyEquivalent = ""
             item.keyEquivalentModifierMask = []
-            item.badge = NSMenuItemBadge(string: binding.displayString)
+            item.view = ShortcutMenuItemView(
+                title: item.title,
+                shortcut: binding.displayString,
+                isEnabled: isEnabled,
+                onAction: onAction
+            )
             return
         }
 
@@ -886,5 +902,118 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         NSImage(cgImage: cropped, size: NSSize(width: cw, height: ch)).draw(in: drawRect)
         out.unlockFocus()
         return out
+    }
+}
+
+/// Lightweight borderless menu item view for `Fn` / modifier-only shortcuts where AppKit
+/// rejects `.function` on `NSMenuItem.keyEquivalentModifierMask`. Renders plain flush-right
+/// muted shortcut text aligned with native key equivalents (`⌃⌥V`, `⌘Q`) and native blue hover.
+@MainActor
+private final class ShortcutMenuItemView: NSView {
+    private let titleLabel: NSTextField
+    private let shortcutLabel: NSTextField
+    private let isEnabled: Bool
+    private let onAction: @MainActor () -> Void
+    private var isHovered = false {
+        didSet {
+            guard oldValue != isHovered else { return }
+            updateColors()
+            needsDisplay = true
+        }
+    }
+
+    init(
+        title: String,
+        shortcut: String,
+        isEnabled: Bool,
+        onAction: @escaping @MainActor () -> Void
+    ) {
+        self.isEnabled = isEnabled
+        self.onAction = onAction
+
+        let font = NSFont.menuFont(ofSize: 0)
+        self.titleLabel = NSTextField(labelWithString: title)
+        self.titleLabel.font = font
+        self.titleLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        self.shortcutLabel = NSTextField(labelWithString: shortcut)
+        self.shortcutLabel.font = font
+        self.shortcutLabel.alignment = .right
+        self.shortcutLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        super.init(frame: NSRect(x: 0, y: 0, width: 260, height: 22))
+        self.autoresizingMask = [.width]
+
+        addSubview(titleLabel)
+        addSubview(shortcutLabel)
+        NSLayoutConstraint.activate([
+            titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            titleLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
+            shortcutLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+            shortcutLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
+            shortcutLabel.leadingAnchor.constraint(greaterThanOrEqualTo: titleLabel.trailingAnchor, constant: 20),
+        ])
+        updateColors()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        for area in trackingAreas {
+            removeTrackingArea(area)
+        }
+        addTrackingArea(NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        ))
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil {
+            isHovered = false
+        }
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        if isEnabled { isHovered = true }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard isEnabled else { return }
+        isHovered = false
+        enclosingMenuItem?.menu?.cancelTracking()
+        onAction()
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        if isHovered && isEnabled {
+            NSColor.selectedContentBackgroundColor.setFill()
+            NSBezierPath(roundedRect: bounds.insetBy(dx: 5, dy: 0), xRadius: 5, yRadius: 5).fill()
+        }
+    }
+
+    private func updateColors() {
+        if !isEnabled {
+            titleLabel.textColor = .disabledControlTextColor
+            shortcutLabel.textColor = .disabledControlTextColor
+        } else if isHovered {
+            titleLabel.textColor = .white
+            shortcutLabel.textColor = .white
+        } else {
+            titleLabel.textColor = .labelColor
+            shortcutLabel.textColor = .tertiaryLabelColor
+        }
     }
 }

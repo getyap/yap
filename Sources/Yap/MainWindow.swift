@@ -32,7 +32,7 @@ enum MainTab: Int, CaseIterable, Identifiable {
     var defaultContentSize: NSSize {
         switch self {
         case .history: return NSSize(width: 440, height: 500)
-        case .settings: return NSSize(width: 440, height: 705)
+        case .settings: return NSSize(width: 440, height: 500)
         case .about: return NSSize(width: 440, height: 352)
         }
     }

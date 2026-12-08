@@ -152,7 +152,10 @@ struct OnboardingView: View {
                     )
                     .overlay(
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(Color(nsColor: .separatorColor).opacity(0.7), lineWidth: 0.75)
+                            .strokeBorder(
+                                Color.primary.opacity(allPermissionsGranted ? 0.20 : 0.12),
+                                lineWidth: 1
+                            )
                     )
                 }
                 .padding(14)

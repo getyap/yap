@@ -5,7 +5,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APP_NAME="Yap"
 BIN_NAME="yap"
 BUNDLE_ID="io.github.mohiwalla.yap"
-VERSION="${YAP_VERSION:-0.4.3}"
+VERSION="${YAP_VERSION:-0.4.4}"
 APP_DIR="$ROOT/dist/$APP_NAME.app"
 
 echo "Building release binary..."
@@ -14,7 +14,12 @@ swift build -c release --product "$BIN_NAME"
 
 BIN_PATH="$(swift build -c release --show-bin-path)/$BIN_NAME"
 BUNDLE_RES="$(swift build -c release --show-bin-path)/yap_Yap.bundle"
-SDK_VER="$(xcrun --show-sdk-version 2>/dev/null || echo 26.0)"
+RAW_SDK_VER="$(xcrun --show-sdk-version 2>/dev/null || echo 26.0)"
+if [[ "${RAW_SDK_VER%%.*}" -lt 26 ]]; then
+  SDK_VER="26.0"
+else
+  SDK_VER="$RAW_SDK_VER"
+fi
 
 echo "Assembling $APP_DIR (SDK $SDK_VER)..."
 rm -rf "$APP_DIR"

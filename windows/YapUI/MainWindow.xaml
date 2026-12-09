@@ -462,7 +462,7 @@
                         Style="{StaticResource TitleTextBlockStyle}" />
                     <TextBlock
                         x:Name="AboutVersionText"
-                        Text="Version 0.4.3"
+                        Text="Version 0.4.4"
                         HorizontalAlignment="Center"
                         Style="{StaticResource BodyTextBlockStyle}"
                         Foreground="{ThemeResource TextFillColorSecondaryBrush}" />

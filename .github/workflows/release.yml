@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   build-and-release:
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
 
@@ -70,6 +70,12 @@ jobs:
             ./scripts/release.sh "$YAP_VERSION" --notarize
           else
             ./scripts/release.sh "$YAP_VERSION"
+          fi
+          SDK_STAMP="$(vtool -show dist/Yap.app/Contents/MacOS/yap | awk '/sdk /{print $2; exit}')"
+          echo "Verified Yap.app LC_BUILD_VERSION sdk=$SDK_STAMP"
+          if [[ "${SDK_STAMP%%.*}" -lt 26 ]]; then
+            echo "::error::Yap.app built with legacy SDK $SDK_STAMP (< 26.0); Liquid Glass would be disabled."
+            exit 1
           fi
 
       - name: Publish GitHub Release

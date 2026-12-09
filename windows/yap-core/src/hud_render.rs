@@ -7,8 +7,10 @@
 //! descriptors for native Segoe UI text rendering.
 
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
+use std::sync::OnceLock;
 use tiny_skia::{
-    Color, FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, Stroke, Transform,
+    BlendMode, Color, FillRule, FilterQuality, LineCap, LineJoin, Paint, Path, PathBuilder,
+    Pixmap, PixmapPaint, Stroke, Transform,
 };
 
 // ---------------------------------------------------------------------------
@@ -881,7 +883,7 @@ impl HudModel {
             );
         }
 
-        // Hands-free left Cancel (×) and right red Stop (■) circular buttons
+        // Hands-free left Cancel (×) and right Stop (■) circular buttons (matching macOS HudPanel.swift)
         let btn_alpha = self.popo_mix * (1.0 - self.busy_mix) * (1.0 - self.failed_mix) * fade * opacity;
         if btn_alpha > 0.01 {
             let r = (BTN_SIZE * 0.5) * (self.popo_mix * (1.0 - self.busy_mix) * (1.0 - self.failed_mix) * fade);
@@ -897,14 +899,14 @@ impl HudModel {
             let arm = 3.2 * (r / (BTN_SIZE * 0.5)).clamp(0.0, 1.0);
             stroke_x_icon(pixmap, ts, inset, cy, arm, 1.6, rgba(COL_SAND_50, btn_alpha));
 
-            // Right red Stop button (#EE6A6A circle + #FCFCFB rounded square)
+            // Right Stop button (#FCFCFB circle + #1A1A1A rounded square)
             let sx = pw - inset;
             let stop_alpha = if self.hovered_button == Some(HudButton::Stop) {
-                0.86
+                0.88
             } else {
                 1.0
             } * btn_alpha;
-            fill_circle(pixmap, ts, sx, cy, r, rgba(COL_DESTRUCTIVE_500, stop_alpha));
+            fill_circle(pixmap, ts, sx, cy, r, rgba(COL_SAND_50, stop_alpha));
 
             let sq = 6.0 * (r / (BTN_SIZE * 0.5)).clamp(0.0, 1.0);
             if sq > 0.2 {
@@ -916,7 +918,7 @@ impl HudModel {
                     sq,
                     sq,
                     1.5,
-                    rgba(COL_SAND_50, btn_alpha),
+                    rgba(COL_VAST_950, btn_alpha),
                 );
             }
         }
@@ -1688,7 +1690,118 @@ fn draw_retry_arrow(pixmap: &mut Pixmap, ts: Transform, rx: f32, cy: f32, alpha:
     }
 }
 
-/// 16x16 Yap waveform badge shown in the top-left of the Copy Card.
+/// Cached 64x64 premultiplied RGBA8 cropped Yap icon decoded from `Sources/Yap/Resources/icon.png`.
+fn yap_logo_pixmap() -> Option<&'static Pixmap> {
+    static LOGO: OnceLock<Option<Pixmap>> = OnceLock::new();
+    LOGO.get_or_init(|| {
+        const ICON_PNG: &[u8] = include_bytes!("../../../Sources/Yap/Resources/icon.png");
+        let mut decoder = png::Decoder::new(ICON_PNG);
+        decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+        let mut reader = decoder.read_info().ok()?;
+        let mut buf = vec![0u8; reader.output_buffer_size()];
+        let info = reader.next_frame(&mut buf).ok()?;
+        let src_w = info.width as usize;
+        let src_h = info.height as usize;
+        let raw = &buf[..info.buffer_size()];
+
+        // Normalize to straight RGBA8 regardless of PNG color type.
+        let mut rgba_src = vec![0u8; src_w * src_h * 4];
+        match info.color_type {
+            png::ColorType::Rgba => {
+                rgba_src.copy_from_slice(&raw[..src_w * src_h * 4]);
+            }
+            png::ColorType::Rgb => {
+                for (i, px) in raw.chunks_exact(3).enumerate() {
+                    let o = i * 4;
+                    rgba_src[o] = px[0];
+                    rgba_src[o + 1] = px[1];
+                    rgba_src[o + 2] = px[2];
+                    rgba_src[o + 3] = 255;
+                }
+            }
+            png::ColorType::GrayscaleAlpha => {
+                for (i, px) in raw.chunks_exact(2).enumerate() {
+                    let o = i * 4;
+                    rgba_src[o] = px[0];
+                    rgba_src[o + 1] = px[0];
+                    rgba_src[o + 2] = px[0];
+                    rgba_src[o + 3] = px[1];
+                }
+            }
+            png::ColorType::Grayscale => {
+                for (i, &g) in raw.iter().enumerate() {
+                    let o = i * 4;
+                    rgba_src[o] = g;
+                    rgba_src[o + 1] = g;
+                    rgba_src[o + 2] = g;
+                    rgba_src[o + 3] = 255;
+                }
+            }
+            _ => return None,
+        }
+
+        // Crop transparent outer padding so the squircle fills the 16x16 slot (matching macOS loadCroppedIcon).
+        let (mut min_x, mut min_y) = (src_w, src_h);
+        let (mut max_x, mut max_y) = (0usize, 0usize);
+        for y in 0..src_h {
+            for x in 0..src_w {
+                if rgba_src[(y * src_w + x) * 4 + 3] > 10 {
+                    min_x = min_x.min(x);
+                    min_y = min_y.min(y);
+                    max_x = max_x.max(x);
+                    max_y = max_y.max(y);
+                }
+            }
+        }
+        if max_x < min_x || max_y < min_y {
+            return None;
+        }
+        let crop_w = max_x - min_x + 1;
+        let crop_h = max_y - min_y + 1;
+
+        // Area-box downscale into a crisp 64x64 premultiplied RGBA8 Pixmap.
+        const DST: usize = 64;
+        let mut pixmap = Pixmap::new(DST as u32, DST as u32)?;
+        let dst = pixmap.data_mut();
+        for dy in 0..DST {
+            let sy0 = min_y + (dy * crop_h) / DST;
+            let sy1 = (min_y + ((dy + 1) * crop_h) / DST).max(sy0 + 1).min(src_h);
+            for dx in 0..DST {
+                let sx0 = min_x + (dx * crop_w) / DST;
+                let sx1 = (min_x + ((dx + 1) * crop_w) / DST).max(sx0 + 1).min(src_w);
+
+                let (mut r_sum, mut g_sum, mut b_sum, mut a_sum, mut count) =
+                    (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
+                for sy in sy0..sy1 {
+                    for sx in sx0..sx1 {
+                        let o = (sy * src_w + sx) * 4;
+                        let a = rgba_src[o + 3] as f32 / 255.0;
+                        r_sum += rgba_src[o] as f32 * a;
+                        g_sum += rgba_src[o + 1] as f32 * a;
+                        b_sum += rgba_src[o + 2] as f32 * a;
+                        a_sum += a * 255.0;
+                        count += 1.0;
+                    }
+                }
+                if count > 0.0 {
+                    let a_u8 = (a_sum / count).round().clamp(0.0, 255.0) as u8;
+                    let r_u8 = (r_sum / count).round().clamp(0.0, a_u8 as f32) as u8;
+                    let g_u8 = (g_sum / count).round().clamp(0.0, a_u8 as f32) as u8;
+                    let b_u8 = (b_sum / count).round().clamp(0.0, a_u8 as f32) as u8;
+                    let out = (dy * DST + dx) * 4;
+                    dst[out] = r_u8;
+                    dst[out + 1] = g_u8;
+                    dst[out + 2] = b_u8;
+                    dst[out + 3] = a_u8;
+                }
+            }
+        }
+        Some(pixmap)
+    })
+    .as_ref()
+}
+
+/// 16x16 Yap logo shown in the top-left of the Copy Card (matches macOS HudPanel.swift).
 fn draw_yap_wave_badge(
     pixmap: &mut Pixmap,
     ts: Transform,
@@ -1697,6 +1810,21 @@ fn draw_yap_wave_badge(
     size: f32,
     alpha: f32,
 ) {
+    if let Some(logo) = yap_logo_pixmap() {
+        let scale_x = size / logo.width() as f32;
+        let scale_y = size / logo.height() as f32;
+        let local_ts = Transform::from_row(scale_x, 0.0, 0.0, scale_y, x, y);
+        let draw_ts = ts.pre_concat(local_ts);
+        let paint = PixmapPaint {
+            opacity: alpha.clamp(0.0, 1.0),
+            blend_mode: BlendMode::SourceOver,
+            quality: FilterQuality::Bilinear,
+        };
+        pixmap.draw_pixmap(0, 0, logo.as_ref(), &paint, draw_ts, None);
+        return;
+    }
+
+    // Fallback if logo decode ever fails.
     fill_rounded_rect(
         pixmap,
         ts,
@@ -1707,17 +1835,6 @@ fn draw_yap_wave_badge(
         4.5,
         rgba(COL_VAST_900, alpha),
     );
-    let bar_heights = [4.0_f32, 9.5, 7.0, 4.5];
-    let bw = 1.8;
-    let gap = 1.4;
-    let total_w = 4.0 * bw + 3.0 * gap;
-    let start_x = x + (size - total_w) * 0.5;
-    let mid_y = y + size * 0.5;
-    let color = rgba(COL_SAND_50, alpha);
-    for (i, &bh) in bar_heights.iter().enumerate() {
-        let bx = start_x + (i as f32) * (bw + gap);
-        fill_rounded_rect(pixmap, ts, bx, mid_y - bh * 0.5, bw, bh, 0.9, color);
-    }
 }
 
 /// Subtle double-page copy icon for the Copy button.

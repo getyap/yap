@@ -8,15 +8,16 @@ use std::time::{Duration, Instant};
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{
-    GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, RPC_E_CHANGED_MODE, S_FALSE, S_OK, WPARAM,
+    GetLastError, GlobalFree, SetLastError, ERROR_SUCCESS, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT,
+    RPC_E_CHANGED_MODE, S_FALSE, S_OK, WPARAM,
 };
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
 };
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
-    GetClipboardFormatNameW, GetClipboardSequenceNumber, OpenClipboard, RegisterClipboardFormatW,
-    SetClipboardData,
+    GetClipboardFormatNameW, GetClipboardOwner, IsClipboardFormatAvailable, OpenClipboard,
+    RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{
@@ -32,10 +33,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetWindowLongPtrW,
-    MsgWaitForMultipleObjects, PeekMessageW, RegisterClassW, SetWindowLongPtrW, TranslateMessage,
-    GWLP_USERDATA, HWND_MESSAGE, MSG, PM_REMOVE, QS_ALLINPUT, WM_DESTROYCLIPBOARD, WM_NCDESTROY,
-    WM_RENDERALLFORMATS, WM_RENDERFORMAT, WNDCLASSW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClassNameW,
+    GetForegroundWindow, GetWindowLongPtrW, MsgWaitForMultipleObjects, PeekMessageW,
+    RegisterClassW, SetWindowLongPtrW, TranslateMessage, GWLP_USERDATA, HWND_MESSAGE, MSG,
+    PM_REMOVE, QS_ALLINPUT, WM_DESTROYCLIPBOARD, WM_NCDESTROY, WM_RENDERALLFORMATS,
+    WM_RENDERFORMAT, WNDCLASSW,
 };
 
 // Standard Win32 clipboard format identifiers (defined here so we don't require Win32_System_Ole).
@@ -140,7 +142,6 @@ struct SavedFormat {
 struct LeaseState {
     utf16_bytes: Vec<u8>,
     fetched_at: Option<Instant>,
-    expected_seq: u32,
     lost_ownership: bool,
 }
 
@@ -155,9 +156,17 @@ impl ClipboardPaster {
     pub fn paste(text: &str, smart_context: bool) -> bool {
         // 1. Wait up to 10s for physical modifier keys to be released so Ctrl+V isn't corrupted.
         if !wait_for_modifiers_released(Duration::from_secs(10)) {
-            eprintln!("yap: modifier keys still held, not pasting");
+            crate::yap_log!("paste: modifier keys still held after 10s, aborting");
             return false;
         }
+
+        let fg_class = foreground_window_class();
+        crate::yap_log!(
+            "paste: begin (chars={}, smart_context={}, fg_class={})",
+            text.chars().count(),
+            smart_context,
+            fg_class
+        );
 
         // 2. Optionally inspect surrounding text around the focused caret via UI Automation.
         let text_to_paste = if smart_context {
@@ -172,14 +181,13 @@ impl ClipboardPaster {
 
         // 4. Create a temporary hidden message-only HWND to own the clipboard with delayed rendering.
         let Some(hwnd) = create_lease_window() else {
-            eprintln!("yap: failed to create hidden clipboard lease window");
+            crate::yap_log!("paste: failed to create hidden clipboard lease window");
             return false;
         };
 
         let mut state = LeaseState {
             utf16_bytes: encode_utf16_nul_bytes(&text_to_paste),
             fetched_at: None,
-            expected_seq: 0,
             lost_ownership: false,
         };
 
@@ -193,6 +201,7 @@ impl ClipboardPaster {
 
         let placed = {
             let Some(_guard) = ClipboardGuard::open_with_retry(hwnd) else {
+                crate::yap_log!("paste: OpenClipboard failed after retries");
                 unsafe {
                     SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
                     let _ = DestroyWindow(hwnd);
@@ -201,14 +210,26 @@ impl ClipboardPaster {
             };
 
             unsafe {
-                if EmptyClipboard().is_err() {
+                if let Err(err) = EmptyClipboard() {
+                    crate::yap_log!("paste: EmptyClipboard failed: {err}");
                     false
                 } else {
                     // Passing NULL handle registers delayed rendering: Windows sends WM_RENDERFORMAT
                     // to `hwnd` at the exact moment the focused app fetches CF_UNICODETEXT.
-                    let delayed_ok = SetClipboardData(CF_UNICODETEXT, HANDLE::default()).is_ok();
+                    // Note: Per Win32 docs, SetClipboardData(fmt, NULL) returns NULL on success,
+                    // which windows-rs surfaces as Err with GetLastError() == ERROR_SUCCESS.
+                    SetLastError(ERROR_SUCCESS);
+                    let res = SetClipboardData(CF_UNICODETEXT, HANDLE::default());
+                    let last_err = GetLastError();
+                    let delayed_ok = res.is_ok()
+                        || (last_err == ERROR_SUCCESS
+                            && IsClipboardFormatAvailable(CF_UNICODETEXT).is_ok());
                     if delayed_ok {
                         set_clipboard_exclusion_markers();
+                    } else {
+                        crate::yap_log!(
+                            "paste: delayed SetClipboardData failed (res={res:?}, last_err={last_err:?})"
+                        );
                     }
                     delayed_ok
                 }
@@ -223,11 +244,14 @@ impl ClipboardPaster {
             return false;
         }
 
-        state.expected_seq = unsafe { GetClipboardSequenceNumber() };
-
         // 5. Brief 35ms settle + synthesize Ctrl+V using SendInput.
         thread::sleep(Duration::from_millis(35));
-        send_ctrl_v();
+        let sent_events = send_ctrl_v();
+        if sent_events != 4 {
+            crate::yap_log!(
+                "paste: SendInput inserted {sent_events}/4 events (target window may be elevated/UIPI-blocked)"
+            );
+        }
 
         // 6. Pump messages on the hidden HWND for up to 650ms (or 180ms quiet after WM_RENDERFORMAT).
         let start = Instant::now();
@@ -246,9 +270,10 @@ impl ClipboardPaster {
             if state.lost_ownership {
                 break;
             }
-            let curr_seq = unsafe { GetClipboardSequenceNumber() };
-            if curr_seq != state.expected_seq {
+            let owner = unsafe { GetClipboardOwner() };
+            if owner != Ok(hwnd) {
                 // Another application replaced the clipboard; stop waiting and leave it untouched.
+                state.lost_ownership = true;
                 break;
             }
 
@@ -273,10 +298,11 @@ impl ClipboardPaster {
         }
 
         let fetched = state.fetched_at.is_some();
+        let lost_before_restore = state.lost_ownership;
 
         // 7. Restore the saved clipboard snapshot if nobody else replaced the clipboard.
-        let curr_seq = unsafe { GetClipboardSequenceNumber() };
-        if !state.lost_ownership && curr_seq == state.expected_seq {
+        let still_owner = !lost_before_restore && unsafe { GetClipboardOwner() == Ok(hwnd) };
+        if still_owner {
             restore_clipboard(&saved);
         }
 
@@ -284,6 +310,15 @@ impl ClipboardPaster {
         unsafe {
             let _ = DestroyWindow(hwnd);
         }
+
+        crate::yap_log!(
+            "paste: done (fetched={}, elapsed_ms={}, restored_formats={}, lost_ownership={}, fg_class={})",
+            fetched,
+            start.elapsed().as_millis(),
+            if still_owner { saved.len() } else { 0 },
+            lost_before_restore,
+            fg_class
+        );
 
         fetched
     }
@@ -342,15 +377,29 @@ fn make_key_input(vk: VIRTUAL_KEY, key_up: bool) -> INPUT {
     }
 }
 
-fn send_ctrl_v() {
+fn send_ctrl_v() -> u32 {
     let inputs = [
         make_key_input(VK_CONTROL, false),
         make_key_input(VK_V, false),
         make_key_input(VK_V, true),
         make_key_input(VK_CONTROL, true),
     ];
+    unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) }
+}
+
+fn foreground_window_class() -> String {
     unsafe {
-        let _ = SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() {
+            return "<none>".to_string();
+        }
+        let mut buf = [0u16; 128];
+        let len = GetClassNameW(fg, &mut buf) as usize;
+        if len == 0 {
+            "<unknown>".to_string()
+        } else {
+            String::from_utf16_lossy(&buf[..len])
+        }
     }
 }
 
@@ -629,9 +678,6 @@ unsafe extern "system" fn clipboard_wnd_proc(
                 let state = &mut *ptr;
                 if set_clipboard_bytes(CF_UNICODETEXT, &state.utf16_bytes) {
                     state.fetched_at = Some(Instant::now());
-                    // Rendering delayed data increments the clipboard sequence number;
-                    // record the new sequence number so Step 7 knows nobody else replaced it.
-                    state.expected_seq = GetClipboardSequenceNumber();
                 }
             }
             LRESULT(0)
@@ -642,7 +688,6 @@ unsafe extern "system" fn clipboard_wnd_proc(
                 if OpenClipboard(hwnd).is_ok() {
                     let _ = set_clipboard_bytes(CF_UNICODETEXT, &state.utf16_bytes);
                     let _ = CloseClipboard();
-                    state.expected_seq = GetClipboardSequenceNumber();
                 }
             }
             LRESULT(0)
@@ -659,5 +704,98 @@ unsafe extern "system" fn clipboard_wnd_proc(
             DefWindowProcW(hwnd, msg, w_param, l_param)
         }
         _ => DefWindowProcW(hwnd, msg, w_param, l_param),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read_clipboard_text() -> Option<String> {
+        let _guard = ClipboardGuard::open_with_retry(HWND::default())?;
+        unsafe {
+            let handle = GetClipboardData(CF_UNICODETEXT).ok()?;
+            let hglobal = HGLOBAL(handle.0);
+            let ptr = GlobalLock(hglobal) as *const u16;
+            if ptr.is_null() {
+                return None;
+            }
+            let mut len = 0usize;
+            while *ptr.add(len) != 0 {
+                len += 1;
+            }
+            let slice = std::slice::from_raw_parts(ptr, len);
+            let s = String::from_utf16_lossy(slice);
+            let _ = GlobalUnlock(hglobal);
+            Some(s)
+        }
+    }
+
+    #[test]
+    fn delayed_rendering_registers_renders_and_restores_clipboard() {
+        // Seed clipboard with prior content that should be restored afterward.
+        assert!(ClipboardPaster::copy_to_clipboard("prior-clipboard-content"));
+        let saved = snapshot_clipboard();
+        assert!(!saved.is_empty(), "snapshot should capture CF_UNICODETEXT");
+
+        let hwnd = create_lease_window().expect("create hidden lease HWND");
+        let mut state = LeaseState {
+            utf16_bytes: encode_utf16_nul_bytes("dictated hello world"),
+            fetched_at: None,
+            lost_ownership: false,
+        };
+        unsafe {
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, &mut state as *mut LeaseState as isize);
+        }
+
+        // Register delayed rendering via NULL handle and verify ERROR_SUCCESS + format available.
+        let placed = {
+            let _guard = ClipboardGuard::open_with_retry(hwnd).expect("open clipboard");
+            unsafe {
+                EmptyClipboard().expect("empty clipboard");
+                SetLastError(ERROR_SUCCESS);
+                let res = SetClipboardData(CF_UNICODETEXT, HANDLE::default());
+                let last_err = GetLastError();
+                let ok = res.is_ok()
+                    || (last_err == ERROR_SUCCESS
+                        && IsClipboardFormatAvailable(CF_UNICODETEXT).is_ok());
+                if ok {
+                    set_clipboard_exclusion_markers();
+                }
+                ok
+            }
+        };
+        assert!(placed, "delayed SetClipboardData(CF_UNICODETEXT, NULL) must succeed");
+
+        // Spawn a simulated target app thread that fetches CF_UNICODETEXT (triggering WM_RENDERFORMAT).
+        let reader = thread::spawn(|| {
+            thread::sleep(Duration::from_millis(30));
+            read_clipboard_text()
+        });
+
+        let start = Instant::now();
+        while state.fetched_at.is_none() && start.elapsed() < Duration::from_secs(2) {
+            unsafe {
+                let mut msg = MSG::default();
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+                let _ = MsgWaitForMultipleObjects(None, false, 15, QS_ALLINPUT);
+            }
+        }
+
+        let fetched_text = reader.join().expect("reader thread");
+        assert_eq!(fetched_text.as_deref(), Some("dictated hello world"));
+        assert!(state.fetched_at.is_some(), "WM_RENDERFORMAT must fire");
+        assert!(!state.lost_ownership);
+        assert_eq!(unsafe { GetClipboardOwner() }, Ok(hwnd));
+
+        // Restore previous clipboard and verify it matches prior content.
+        restore_clipboard(&saved);
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+        }
+        assert_eq!(read_clipboard_text().as_deref(), Some("prior-clipboard-content"));
     }
 }

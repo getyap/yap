@@ -280,14 +280,14 @@ async fn run_pipe_loop(
         let server = match opts.create(PIPE_NAME) {
             Ok(s) => s,
             Err(err) => {
-                eprintln!("yap: named pipe create failed: {err}");
+                crate::yap_log!("ui_ipc: named pipe create failed: {err}");
                 tokio::time::sleep(std::time::Duration::from_millis(500)).await;
                 continue;
             }
         };
 
         if let Err(err) = server.connect().await {
-            eprintln!("yap: named pipe connect failed: {err}");
+            crate::yap_log!("ui_ipc: named pipe connect failed: {err}");
             continue;
         }
 

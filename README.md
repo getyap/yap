@@ -38,7 +38,7 @@ Measured live on the same Apple M4 MacBook (16 GB unified memory, macOS 27.3) us
 ### From GitHub Releases
 
 - **macOS:** Download `yap-vX.Y.Z.dmg` from [Releases](https://github.com/mohiwalla/yap/releases), drag `Yap.app` to **Applications**, and launch it.
-- **Windows (10/11 x64):** Download `yap-vX.Y.Z-windows-x64-setup.exe` (per-user installer, no admin required) or standalone `yap-windows-x64.exe` from [Releases](https://github.com/mohiwalla/yap/releases). Default shortcuts are **Right Ctrl** (push-to-talk), **Ctrl+Space** (hands-free / mid-hold lock-in), and **Ctrl+Alt+V** (paste last).
+- **Windows (10/11 x64):** Download `yap-vX.Y.Z-windows-x64-setup.exe` (per-user installer, no admin required) from [Releases](https://github.com/mohiwalla/yap/releases). Default shortcuts are **Right Ctrl** (push-to-talk), **Ctrl+Space** (hands-free / mid-hold lock-in), and **Ctrl+Alt+V** (paste last).
 
 ### Build from source
 

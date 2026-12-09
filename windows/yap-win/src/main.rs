@@ -9,6 +9,8 @@ mod clipboard;
 #[cfg(windows)]
 mod hud;
 #[cfg(windows)]
+mod log;
+#[cfg(windows)]
 mod shortcuts;
 #[cfg(windows)]
 mod tray;
@@ -26,8 +28,15 @@ fn main() {
 
 #[cfg(windows)]
 fn main() {
+    log::init();
+    yap_log!(
+        "yap v{} starting (pid={}, log={})",
+        updater::CURRENT_VERSION,
+        std::process::id(),
+        log::log_path().display()
+    );
     if let Err(err) = run_windows() {
-        eprintln!("yap: fatal error: {err}");
+        yap_log!("fatal error: {err}");
     }
 }
 

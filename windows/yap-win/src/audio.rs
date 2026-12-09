@@ -710,8 +710,8 @@ fn open_capture_device(
         match unsafe { enumerator.GetDevice(PCWSTR(wide.as_ptr())) } {
             Ok(device) => return Ok(device),
             Err(err) => {
-                eprintln!(
-                    "yap: couldn't open capture device '{id}' ({err}), falling back to default"
+                crate::yap_log!(
+                    "audio: couldn't open capture device '{id}' ({err}), falling back to default"
                 );
             }
         }

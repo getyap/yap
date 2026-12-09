@@ -136,7 +136,7 @@ jobs:
       - name: Publish WinUI 3 companion UI
         run: dotnet publish windows/YapUI/YapUI.csproj -c Release -r win-x64 -o windows/YapUI/publish
 
-      - name: Package Windows installer and portable exe
+      - name: Package Windows installer
         shell: pwsh
         run: |
           $ver = "${{ steps.ver.outputs.version }}"
@@ -153,14 +153,11 @@ jobs:
             $isccPath = $iscc.Source
           }
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item "windows/target/release/yap.exe" "dist/yap-windows-x64.exe" -Force
           & $isccPath "/DAppVersion=$ver" "scripts\yap-installer.iss"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          $exe = Get-Item "dist/yap-windows-x64.exe"
           $setup = Get-Item "dist/yap-v$ver-windows-x64-setup.exe"
-          Write-Host ("yap-windows-x64.exe: {0:N2} MB ({1:N0} bytes)" -f ($exe.Length / 1MB), $exe.Length)
-          Write-Host ("installer:           {0:N2} MB ({1:N0} bytes)" -f ($setup.Length / 1MB), $setup.Length)
+          Write-Host ("installer: {0:N2} MB ({1:N0} bytes)" -f ($setup.Length / 1MB), $setup.Length)
 
       - name: Upload Windows release assets
         env:
@@ -170,16 +167,15 @@ jobs:
           $tag = "${{ steps.ver.outputs.tag }}"
           $ver = "${{ steps.ver.outputs.version }}"
           $setup = "dist/yap-v$ver-windows-x64-setup.exe"
-          $portable = "dist/yap-windows-x64.exe"
 
           # Never upload a .zip from Windows so macOS UpdateChecker.swift's .zip matcher stays macOS-only.
           gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag $setup $portable --clobber
+            gh release upload $tag $setup --clobber
           } else {
-            gh release create $tag $setup $portable --title "Yap $tag" --generate-notes
+            gh release create $tag $setup --title "Yap $tag" --generate-notes
             if ($LASTEXITCODE -ne 0) {
               # Handle parallel race if macOS job created the release concurrently.
-              gh release upload $tag $setup $portable --clobber
+              gh release upload $tag $setup --clobber
             }
           }

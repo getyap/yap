@@ -174,7 +174,7 @@ impl AppController {
         ) {
             Ok(mgr) => Some(mgr),
             Err(err) => {
-                eprintln!("yap: failed to install keyboard hook: {err}");
+                crate::yap_log!("shortcuts: failed to install keyboard hook: {err}");
                 None
             }
         };
@@ -254,7 +254,7 @@ impl AppController {
                         let d_hist = self.dispatcher.clone();
                         self.rt.spawn_blocking(move || {
                             if let Err(err) = HistoryStore::save(&text_for_hist, &samples) {
-                                eprintln!("yap: couldn't save history: {err}");
+                                crate::yap_log!("history: save failed: {err}");
                             } else {
                                 d_hist.send(AppMsg::HistorySaved);
                             }
@@ -263,11 +263,12 @@ impl AppController {
                         self.deliver(trimmed);
                     }
                     Err(TranscriptionFailure::NoSpeech) => {
+                        crate::yap_log!("transcription: no speech detected");
                         self.failed_samples = Some(samples);
                         self.set_state(DictationState::Failed(HudFailure::NoSpeech));
                     }
                     Err(TranscriptionFailure::Error(err)) => {
-                        eprintln!("yap: transcription failed: {err}");
+                        crate::yap_log!("transcription: failed: {err}");
                         self.failed_samples = Some(samples);
                         self.set_state(DictationState::Failed(HudFailure::Error));
                     }
@@ -523,7 +524,7 @@ impl AppController {
             Err(err) => {
                 session.cancel();
                 self.media_muter.restore();
-                eprintln!("yap: couldn't start recording: {err}");
+                crate::yap_log!("audio: couldn't start recording: {err}");
                 self.set_state(DictationState::Failed(HudFailure::Error));
             }
         }
@@ -708,7 +709,7 @@ impl AppController {
             }
             UiAction::DeleteHistory(id) => {
                 if let Err(err) = HistoryStore::delete(&id) {
-                    eprintln!("yap: failed to delete history {id}: {err}");
+                    crate::yap_log!("history: failed to delete {id}: {err}");
                 }
                 let entries = HistoryStore::list();
                 self.last_transcript = entries.first().map(|e| e.text.clone());
@@ -741,7 +742,7 @@ impl AppController {
             }
             UiAction::LaunchAtLoginChanged(enabled) => {
                 if let Err(err) = autostart::set_enabled(enabled) {
-                    eprintln!("yap: failed to update startup registry: {err}");
+                    crate::yap_log!("startup: failed to update registry: {err}");
                 }
                 self.sync_ui_ipc();
             }

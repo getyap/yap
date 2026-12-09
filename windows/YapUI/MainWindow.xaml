@@ -440,84 +440,112 @@
         </ScrollViewer>
 
         <!-- Tab 3: About -->
-        <Grid x:Name="AboutPanel" Grid.Row="2" Padding="24" Visibility="Collapsed">
-            <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="14" MaxWidth="360">
-                <Border
-                    Width="68"
-                    Height="68"
-                    CornerRadius="16"
-                    HorizontalAlignment="Center"
-                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                    BorderThickness="1">
-                    <Image x:Name="AboutLogoImage" Width="56" Height="56" Stretch="Uniform" />
-                </Border>
+        <Grid x:Name="AboutPanel" Grid.Row="2" Padding="24,18,24,18" Visibility="Collapsed">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
 
-                <StackPanel Spacing="4" HorizontalAlignment="Center">
+            <StackPanel Grid.Row="0" VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="18" MaxWidth="360">
+                <StackPanel Spacing="6" HorizontalAlignment="Center">
+                    <Image
+                        x:Name="AboutLogoImage"
+                        Width="88"
+                        Height="88"
+                        Stretch="Uniform"
+                        HorizontalAlignment="Center" />
+
                     <TextBlock
                         Text="Yap"
                         HorizontalAlignment="Center"
+                        Margin="0,4,0,0"
                         Style="{StaticResource TitleTextBlockStyle}" />
                     <TextBlock
                         x:Name="AboutVersionText"
-                        Text="Version 0.4.0"
+                        Text="Version 0.4.2"
                         HorizontalAlignment="Center"
                         Style="{StaticResource BodyTextBlockStyle}"
                         Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                     <TextBlock
-                        Text="Lightweight native voice dictation for Windows &amp; macOS."
+                        Text="Lightweight native voice dictation for Windows."
                         HorizontalAlignment="Center"
                         TextAlignment="Center"
                         TextWrapping="Wrap"
-                        Margin="0,4,0,0"
-                        Style="{StaticResource CaptionTextBlockStyle}"
-                        Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+                        Margin="0,2,0,0"
+                        Style="{StaticResource BodyTextBlockStyle}"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                 </StackPanel>
 
-                <!-- Updates card -->
-                <Border
-                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                    BorderThickness="1"
-                    CornerRadius="10"
-                    Padding="18,14"
-                    MinWidth="310">
-                    <StackPanel Spacing="10" HorizontalAlignment="Center">
-                        <StackPanel Orientation="Horizontal" Spacing="10" HorizontalAlignment="Center">
-                            <ProgressRing
-                                x:Name="UpdateSpinner"
-                                Width="18"
-                                Height="18"
-                                IsActive="False"
-                                Visibility="Collapsed" />
-                            <Button
-                                x:Name="CheckUpdatesBtn"
-                                Content="Check for Updates"
-                                Click="CheckUpdatesBtn_Click" />
-                            <Button
-                                x:Name="InstallUpdateBtn"
-                                Content="Download &amp; Install"
-                                Style="{StaticResource AccentButtonStyle}"
-                                Visibility="Collapsed"
-                                Click="InstallUpdateBtn_Click" />
-                        </StackPanel>
+                <!-- Inline update status & actions (no redundant outer card) -->
+                <StackPanel Spacing="8" HorizontalAlignment="Center" MinHeight="34" VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <ProgressRing
+                            x:Name="UpdateSpinner"
+                            Width="16"
+                            Height="16"
+                            IsActive="False"
+                            Visibility="Collapsed" />
+                        <FontIcon
+                            x:Name="UpdateOkIcon"
+                            Glyph="&#xE73E;"
+                            FontSize="14"
+                            Foreground="{ThemeResource SystemFillColorSuccessBrush}"
+                            Visibility="Collapsed" />
                         <TextBlock
                             x:Name="UpdateStatusText"
                             Text=""
-                            HorizontalAlignment="Center"
+                            VerticalAlignment="Center"
                             TextAlignment="Center"
                             TextWrapping="Wrap"
-                            Style="{StaticResource CaptionTextBlockStyle}"
+                            Style="{StaticResource BodyTextBlockStyle}"
                             Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                             Visibility="Collapsed" />
+                        <Button
+                            x:Name="CheckUpdatesBtn"
+                            Content="Check for Updates"
+                            Style="{StaticResource AccentButtonStyle}"
+                            Padding="16,6"
+                            Click="CheckUpdatesBtn_Click" />
+                        <HyperlinkButton
+                            x:Name="RecheckUpdatesBtn"
+                            Content="Recheck"
+                            Padding="6,2"
+                            Visibility="Collapsed"
+                            Click="CheckUpdatesBtn_Click" />
+                        <Button
+                            x:Name="InstallUpdateBtn"
+                            Content="Update"
+                            Padding="16,6"
+                            Style="{StaticResource AccentButtonStyle}"
+                            Visibility="Collapsed"
+                            Click="InstallUpdateBtn_Click" />
                     </StackPanel>
-                </Border>
+                </StackPanel>
 
-                <HyperlinkButton
-                    Content="View on GitHub (mohiwalla/yap)"
-                    NavigateUri="https://github.com/mohiwalla/yap"
-                    HorizontalAlignment="Center" />
+                <!-- External links using native Fluent secondary buttons -->
+                <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center">
+                    <Button
+                        Content="Website"
+                        MinWidth="84"
+                        Click="WebsiteBtn_Click" />
+                    <Button
+                        Content="GitHub"
+                        MinWidth="84"
+                        Click="GitHubBtn_Click" />
+                    <Button
+                        Content="Releases"
+                        MinWidth="84"
+                        Click="ReleasesBtn_Click" />
+                </StackPanel>
             </StackPanel>
+
+            <TextBlock
+                Grid.Row="1"
+                Text="MIT License"
+                HorizontalAlignment="Center"
+                Margin="0,8,0,2"
+                Style="{StaticResource CaptionTextBlockStyle}"
+                Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
         </Grid>
     </Grid>
 </Window>

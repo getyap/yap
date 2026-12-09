@@ -327,9 +327,16 @@ impl AppController {
                 self.open_main_window(tab);
             }
             AppMsg::PollDevices => {
+                let prev_devices = self.audio_devices.devices();
                 let (devices, switched) = self.audio_devices.refresh();
-                self.ui.set_devices(devices);
-                self.sync_ui_ipc();
+                let devices_changed = prev_devices.len() != devices.len()
+                    || prev_devices.iter().zip(devices.iter()).any(|(a, b)| {
+                        a.id != b.id || a.name != b.name || a.is_default != b.is_default
+                    });
+                if devices_changed || switched.is_some() {
+                    self.ui.set_devices(devices);
+                    self.sync_ui_ipc();
+                }
                 if let Some(active) = switched {
                     self.sync_tray();
                     if matches!(self.state, DictationState::Idle) {

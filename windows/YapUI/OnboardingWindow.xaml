@@ -24,16 +24,12 @@
         <StackPanel Grid.Row="1" Padding="28,8,28,16" Spacing="18">
             <!-- Header -->
             <StackPanel HorizontalAlignment="Center" Spacing="10">
-                <Border
-                    Width="56"
-                    Height="56"
-                    CornerRadius="14"
-                    HorizontalAlignment="Center"
-                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                    BorderThickness="1">
-                    <Image x:Name="LogoImage" Width="46" Height="46" Stretch="Uniform" />
-                </Border>
+                <Image
+                    x:Name="LogoImage"
+                    Width="72"
+                    Height="72"
+                    Stretch="Uniform"
+                    HorizontalAlignment="Center" />
                 <TextBlock
                     Text="Welcome to Yap"
                     HorizontalAlignment="Center"

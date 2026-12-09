@@ -19,6 +19,8 @@ public sealed partial class MainWindow : Window
     private ushort? _pendingModifierVk;
     private string? _copiedId;
     private string _searchQuery = "";
+    private string? _lastHistorySignature;
+    private string? _lastDevicesSignature;
 
     public MainWindow(IpcClient ipc, string initialTab)
     {
@@ -37,7 +39,70 @@ public sealed partial class MainWindow : Window
             AboutLogoImage.Source = logo;
         }
 
+        // Work around WinUI 3 SelectorBarItem getting stuck in its pressed/muted visual state
+        // when the user presses down on a tab and drags the pointer outside before releasing.
+        AttachSelectorBarPointerWorkaround(TabHistory);
+        AttachSelectorBarPointerWorkaround(TabSettings);
+        AttachSelectorBarPointerWorkaround(TabAbout);
+
         SelectTab(initialTab);
+    }
+
+    private static void AttachSelectorBarPointerWorkaround(SelectorBarItem item)
+    {
+        item.AddHandler(
+            UIElement.PointerExitedEvent,
+            new PointerEventHandler((s, _) =>
+            {
+                if (s is SelectorBarItem sbi) ResetSelectorBarItemVisualState(sbi);
+            }),
+            handledEventsToo: true);
+        item.AddHandler(
+            UIElement.PointerCaptureLostEvent,
+            new PointerEventHandler((s, _) =>
+            {
+                if (s is SelectorBarItem sbi) ResetSelectorBarItemVisualState(sbi);
+            }),
+            handledEventsToo: true);
+        item.AddHandler(
+            UIElement.PointerCanceledEvent,
+            new PointerEventHandler((s, _) =>
+            {
+                if (s is SelectorBarItem sbi) ResetSelectorBarItemVisualState(sbi);
+            }),
+            handledEventsToo: true);
+    }
+
+    private static void ResetSelectorBarItemVisualState(SelectorBarItem item)
+    {
+        var desiredCandidates = item.IsSelected
+            ? new[] { "SelectedNormal", "Selected", "Normal" }
+            : new[] { "UnselectedNormal", "Normal" };
+
+        if (VisualTreeHelper.GetChildrenCount(item) > 0 &&
+            VisualTreeHelper.GetChild(item, 0) is FrameworkElement root)
+        {
+            foreach (var group in VisualStateManager.GetVisualStateGroups(root))
+            {
+                foreach (var candidate in desiredCandidates)
+                {
+                    if (group.States.Any(st => st.Name == candidate))
+                    {
+                        VisualStateManager.GoToState(item, candidate, true);
+                        return;
+                    }
+                }
+            }
+        }
+
+        // Fallback if template root doesn't expose groups directly.
+        foreach (var candidate in desiredCandidates)
+        {
+            if (VisualStateManager.GoToState(item, candidate, true))
+            {
+                return;
+            }
+        }
     }
 
     public void SelectTab(string tab)
@@ -68,21 +133,27 @@ public sealed partial class MainWindow : Window
             // Shortcuts
             UpdateShortcutButtons();
 
-            // Microphones
-            MicComboBox.Items.Clear();
-            MicComboBox.Items.Add(new ComboBoxItem { Content = "System Default (Auto)", Tag = "" });
-            int selectedIndex = 0;
-            for (int i = 0; i < state.Devices.Count; i++)
+            // Microphones — only repopulate when device list or selection actually changed
+            // so an open ComboBox dropdown isn't collapsed by unrelated IPC snapshots.
+            var devSig = $"{state.Config.SelectedMicId ?? ""}|{string.Join("|", state.Devices.Select(d => $"{d.Id}:{d.Name}:{d.IsDefault}"))}";
+            if (devSig != _lastDevicesSignature)
             {
-                var dev = state.Devices[i];
-                var label = dev.IsDefault ? $"{dev.Name} (Default)" : dev.Name;
-                MicComboBox.Items.Add(new ComboBoxItem { Content = label, Tag = dev.Id });
-                if (!string.IsNullOrEmpty(state.Config.SelectedMicId) && dev.Id == state.Config.SelectedMicId)
+                _lastDevicesSignature = devSig;
+                MicComboBox.Items.Clear();
+                MicComboBox.Items.Add(new ComboBoxItem { Content = "System Default (Auto)", Tag = "" });
+                int selectedIndex = 0;
+                for (int i = 0; i < state.Devices.Count; i++)
                 {
-                    selectedIndex = i + 1;
+                    var dev = state.Devices[i];
+                    var label = dev.IsDefault ? $"{dev.Name} (Default)" : dev.Name;
+                    MicComboBox.Items.Add(new ComboBoxItem { Content = label, Tag = dev.Id });
+                    if (!string.IsNullOrEmpty(state.Config.SelectedMicId) && dev.Id == state.Config.SelectedMicId)
+                    {
+                        selectedIndex = i + 1;
+                    }
                 }
+                MicComboBox.SelectedIndex = selectedIndex;
             }
-            MicComboBox.SelectedIndex = selectedIndex;
 
             // Toggles
             MuteToggle.IsOn = state.Config.MuteMediaWhileDictating;
@@ -100,7 +171,12 @@ public sealed partial class MainWindow : Window
             _suppressEvents = false;
         }
 
-        RebuildHistoryList();
+        // Only rebuild History rows when entries, playback state, or search actually changed;
+        // unconditionally clearing HistoryListPanel would tear down an open "..." MenuFlyout.
+        if (ComputeHistorySignature() != _lastHistorySignature)
+        {
+            RebuildHistoryList();
+        }
     }
 
     private void NavSelectorBar_SelectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
@@ -129,8 +205,12 @@ public sealed partial class MainWindow : Window
         RebuildHistoryList();
     }
 
+    private string ComputeHistorySignature() =>
+        $"{_state.PlayingId ?? ""}|{_copiedId ?? ""}|{_searchQuery}|{string.Join("|", _state.History.Select(e => $"{e.Id}:{e.Text.Length}:{e.AudioPath}"))}";
+
     private void RebuildHistoryList()
     {
+        _lastHistorySignature = ComputeHistorySignature();
         HistoryListPanel.Children.Clear();
 
         var filtered = string.IsNullOrEmpty(_searchQuery)
@@ -315,8 +395,28 @@ public sealed partial class MainWindow : Window
             Content = "This permanently removes the saved transcript and audio clip.",
             PrimaryButtonText = "Delete",
             CloseButtonText = "Cancel",
-            DefaultButton = ContentDialogButton.Close
+            DefaultButton = ContentDialogButton.None,
+            PrimaryButtonStyle = (Style)Application.Current.Resources["AccentButtonStyle"],
+            CloseButtonStyle = (Style)Application.Current.Resources["DefaultButtonStyle"]
         };
+
+        // Style the Primary "Delete" button with Fluent 2 destructive red while keeping Cancel neutral.
+        var destructiveNormal = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 196, 43, 28));
+        var destructiveHover = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 178, 36, 23));
+        var destructivePressed = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 154, 29, 18));
+        var whiteBrush = new SolidColorBrush(Microsoft.UI.Colors.White);
+        var whitePressed = new SolidColorBrush(Windows.UI.Color.FromArgb(230, 255, 255, 255));
+        var subtleRim = new SolidColorBrush(Windows.UI.Color.FromArgb(24, 255, 255, 255));
+
+        dlg.Resources["AccentButtonBackground"] = destructiveNormal;
+        dlg.Resources["AccentButtonBackgroundPointerOver"] = destructiveHover;
+        dlg.Resources["AccentButtonBackgroundPressed"] = destructivePressed;
+        dlg.Resources["AccentButtonForeground"] = whiteBrush;
+        dlg.Resources["AccentButtonForegroundPointerOver"] = whiteBrush;
+        dlg.Resources["AccentButtonForegroundPressed"] = whitePressed;
+        dlg.Resources["AccentButtonBorderBrush"] = subtleRim;
+        dlg.Resources["AccentButtonBorderBrushPointerOver"] = subtleRim;
+        dlg.Resources["AccentButtonBorderBrushPressed"] = subtleRim;
 
         var result = await dlg.ShowAsync();
         if (result == ContentDialogResult.Primary)
@@ -532,28 +632,59 @@ public sealed partial class MainWindow : Window
         _ = _ipc.SendConfigAsync(cfg);
     }
 
-    // ── About Tab: Updates ───────────────────────────────────────────────────
+    // ── About Tab: Updates & Links ───────────────────────────────────────────
 
     private void ApplyUpdateState(IpcUpdateState st)
     {
-        UpdateSpinner.IsActive = st.Kind == "checking" || st.Kind == "installing";
-        UpdateSpinner.Visibility = UpdateSpinner.IsActive ? Visibility.Visible : Visibility.Collapsed;
-        CheckUpdatesBtn.IsEnabled = st.Kind != "checking" && st.Kind != "installing";
-        InstallUpdateBtn.Visibility = st.Kind == "available" ? Visibility.Visible : Visibility.Collapsed;
+        bool busy = st.Kind == "checking" || st.Kind == "installing";
+        bool upToDate = st.Kind == "up_to_date";
+        bool available = st.Kind == "available";
+        bool failed = st.Kind == "failed";
+
+        UpdateSpinner.IsActive = busy;
+        UpdateSpinner.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
+        UpdateOkIcon.Visibility = upToDate ? Visibility.Visible : Visibility.Collapsed;
+
+        CheckUpdatesBtn.Visibility = (st.Kind == "idle" || failed) ? Visibility.Visible : Visibility.Collapsed;
+        CheckUpdatesBtn.Content = failed ? "Retry" : "Check for Updates";
+        CheckUpdatesBtn.IsEnabled = !busy;
+
+        RecheckUpdatesBtn.Visibility = upToDate ? Visibility.Visible : Visibility.Collapsed;
+
+        InstallUpdateBtn.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
+        if (available && !string.IsNullOrEmpty(st.Version))
+        {
+            InstallUpdateBtn.Content = $"Update to v{st.Version}";
+        }
 
         string status = st.Kind switch
         {
-            "checking" => "Checking GitHub Releases…",
-            "up_to_date" => $"You're up to date (v{st.Version ?? _state.Version}).",
-            "available" => $"Yap v{st.Version} is available.",
-            "installing" => st.Message ?? "Installing update…",
+            "checking" => "Checking for updates…",
+            "up_to_date" => "You're up to date",
+            "installing" => st.Message ?? "Downloading update…",
             "failed" => st.Message ?? "Update check failed.",
             _ => ""
         };
         UpdateStatusText.Text = status;
         UpdateStatusText.Visibility = string.IsNullOrEmpty(status) ? Visibility.Collapsed : Visibility.Visible;
+        UpdateStatusText.Foreground = upToDate
+            ? (Brush)Application.Current.Resources["SystemFillColorSuccessBrush"]
+            : (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"];
     }
 
     private void CheckUpdatesBtn_Click(object sender, RoutedEventArgs e) => _ = _ipc.SendCheckUpdatesAsync();
     private void InstallUpdateBtn_Click(object sender, RoutedEventArgs e) => _ = _ipc.SendInstallUpdateAsync();
+
+    private static void OpenUrl(string url)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true });
+        }
+        catch { }
+    }
+
+    private void WebsiteBtn_Click(object sender, RoutedEventArgs e) => OpenUrl("https://yap.mohiwalla.com");
+    private void GitHubBtn_Click(object sender, RoutedEventArgs e) => OpenUrl("https://github.com/mohiwalla/yap");
+    private void ReleasesBtn_Click(object sender, RoutedEventArgs e) => OpenUrl("https://github.com/mohiwalla/yap/releases");
 }

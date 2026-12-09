@@ -1,0 +1,90 @@
+name: Windows CI
+
+on:
+  push:
+    paths:
+      - 'windows/**'
+      - 'scripts/yap-installer.iss'
+      - '.github/workflows/windows-ci.yml'
+  pull_request:
+    paths:
+      - 'windows/**'
+      - 'scripts/yap-installer.iss'
+      - '.github/workflows/windows-ci.yml'
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: windows -> target
+
+      - name: Run unit tests
+        run: cargo test --manifest-path windows/Cargo.toml
+
+      - name: Build release binary
+        run: cargo build --manifest-path windows/Cargo.toml --release
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Publish WinUI 3 companion UI
+        run: dotnet publish windows/YapUI/YapUI.csproj -c Release -r win-x64 -o windows/YapUI/publish
+
+      - name: Determine workspace version
+        id: ver
+        shell: pwsh
+        run: |
+          $content = Get-Content -Raw windows/Cargo.toml
+          if ($content -match '(?m)^version\s*=\s*"([^"]+)"') {
+            $version = $Matches[1]
+          } else {
+            throw "Could not parse workspace version from windows/Cargo.toml"
+          }
+          echo "version=$version" >> $env:GITHUB_OUTPUT
+
+      - name: Build Inno Setup installer
+        shell: pwsh
+        run: |
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue
+          if (-not $iscc) {
+            $defaultPath = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            if (Test-Path $defaultPath) {
+              $isccPath = $defaultPath
+            } else {
+              choco install innosetup -y --no-progress
+              $isccPath = $defaultPath
+            }
+          } else {
+            $isccPath = $iscc.Source
+          }
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          & $isccPath "/DAppVersion=${{ steps.ver.outputs.version }}" "scripts\yap-installer.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Print artifact sizes
+        shell: pwsh
+        run: |
+          $exe = Get-Item "windows/target/release/yap.exe"
+          $setup = Get-Item "dist/yap-v${{ steps.ver.outputs.version }}-windows-x64-setup.exe"
+          Write-Host ("yap.exe:   {0:N2} MB ({1:N0} bytes)" -f ($exe.Length / 1MB), $exe.Length)
+          Write-Host ("installer: {0:N2} MB ({1:N0} bytes)" -f ($setup.Length / 1MB), $setup.Length)
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: yap-windows-x64
+          path: |
+            windows/target/release/yap.exe
+            dist/yap-v${{ steps.ver.outputs.version }}-windows-x64-setup.exe
+          if-no-files-found: error

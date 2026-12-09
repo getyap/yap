@@ -495,7 +495,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         openMainWindow(tab: .settings)
     }
     @objc private func menuHideWindow() {
-        mainWindow?.orderOut(nil)
         NSApp.hide(nil)
     }
     @objc private func menuQuit() { handle(.quit) }
@@ -520,13 +519,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         rebuildMenu()
     }
 
+    // MARK: - Dock & Activation Policy
+
+    /// Show Yap in the Dock, Cmd+Tab switcher, and menu bar app label while any window is open.
+    /// Leave `NSApp.applicationIconImage` untouched so macOS uses the properly padded `AppIcon.icns`.
+    private func showInDockAndActivate() {
+        if NSApp.activationPolicy() != .regular {
+            NSApp.setActivationPolicy(.regular)
+        }
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    /// Return to accessory (menu-bar-only) mode once no normal Yap windows remain visible.
+    private func hideFromDockIfNoWindows() {
+        let mainVisible = (mainWindow?.isVisible == true) || (mainWindow?.isMiniaturized == true)
+        let onboardingVisible = (onboardingWindow?.isVisible == true) || (onboardingWindow?.isMiniaturized == true)
+        if !mainVisible && !onboardingVisible && NSApp.activationPolicy() != .accessory {
+            NSApp.setActivationPolicy(.accessory)
+        }
+    }
+
     // MARK: - Onboarding Window
 
     func openOnboardingWindow() {
         viewModel.refreshPermissions()
         if let existing = onboardingWindow {
             viewModel.startPermissionPolling()
-            NSApp.activate(ignoringOtherApps: true)
+            showInDockAndActivate()
             existing.makeKeyAndOrderFront(nil)
             return
         }
@@ -538,8 +557,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 if self.viewModel.hasMicrophone && self.viewModel.hasAccessibility {
                     UserDefaults.standard.set(true, forKey: "yap.hasCompletedOnboarding")
                 }
-                self.onboardingWindow?.close()
                 self.openMainWindow(tab: .settings)
+                self.onboardingWindow?.close()
             },
             onFinish: { [weak self] in
                 guard let self else { return }
@@ -566,7 +585,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         onboardingWindow = window
 
         viewModel.startPermissionPolling()
-        NSApp.activate(ignoringOtherApps: true)
+        showInDockAndActivate()
         window.makeKeyAndOrderFront(nil)
     }
 
@@ -582,7 +601,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if let existing = mainWindow {
             viewModel.reloadHistory()
             viewModel.startPermissionPolling()
-            NSApp.activate(ignoringOtherApps: true)
+            showInDockAndActivate()
             existing.makeKeyAndOrderFront(nil)
             return
         }
@@ -601,7 +620,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         mainWindow = window
 
         viewModel.startPermissionPolling()
-        NSApp.activate(ignoringOtherApps: true)
+        showInDockAndActivate()
         window.makeKeyAndOrderFront(nil)
     }
 
@@ -627,12 +646,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             if mainWindow?.isVisible != true {
                 viewModel.stopPermissionPolling()
             }
-            return
+        } else {
+            if onboardingWindow?.isVisible != true {
+                viewModel.stopPermissionPolling()
+            }
+            shortcutManager.setPaused(false)
         }
-        if onboardingWindow?.isVisible != true {
-            viewModel.stopPermissionPolling()
+        // Defer one turn so `isVisible` reflects the closed window (and doesn't flicker on Onboarding -> Settings).
+        DispatchQueue.main.async { [weak self] in
+            self?.hideFromDockIfNoWindows()
         }
-        shortcutManager.setPaused(false)
     }
 
     // MARK: - Core State Machine

@@ -72,7 +72,14 @@ final class AudioRecorder: @unchecked Sendable {
             }
         }
 
-        let inputFormat = inputNode.outputFormat(forBus: 0)
+        // Use the hardware input format (not outputFormat(forBus: 0)): when the system's
+        // default output device runs at a different sample rate than the pinned mic (e.g.
+        // 44.1 kHz Bluetooth speaker + 48 kHz built-in mic), outputFormat stays at 44.1 kHz
+        // after rebinding CurrentDevice and installTap receives zero callbacks.
+        let hwFormat = inputNode.inputFormat(forBus: 0)
+        let inputFormat = (hwFormat.sampleRate > 0 && hwFormat.channelCount > 0)
+            ? hwFormat
+            : inputNode.outputFormat(forBus: 0)
         guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
             throw RecorderError.invalidInputFormat
         }

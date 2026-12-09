@@ -1,8 +1,8 @@
 # Yap
 
-Lightweight native macOS dictation app written in pure Swift/AppKit — built as a fast, zero-Electron replacement for Wispr Flow.
+Lightweight native macOS & Windows dictation app written in pure Swift/AppKit (macOS) and Rust/Win32 + WinUI 3 (Windows) — built as a fast, zero-Electron replacement for Wispr Flow.
 
-Hold <kbd>Fn</kbd> (or any combo you bind) to dictate, release to paste at your cursor—or tap your hands-free shortcut mid-hold to lock in without dropping a word.
+Hold <kbd>Fn</kbd> on macOS or <kbd>Right Ctrl</kbd> on Windows (or any combo you bind) to dictate, release to paste at your cursor—or tap your hands-free shortcut mid-hold to lock in without dropping a word.
 
 ## Features
 
@@ -37,9 +37,12 @@ Measured live on the same Apple M4 MacBook (16 GB unified memory, macOS 27.3) us
 
 ### From GitHub Releases
 
-Download `yap-vX.Y.Z.dmg` from [Releases](https://github.com/mohiwalla/yap/releases), drag `Yap.app` to **Applications**, and launch it.
+- **macOS:** Download `yap-vX.Y.Z.dmg` from [Releases](https://github.com/mohiwalla/yap/releases), drag `Yap.app` to **Applications**, and launch it.
+- **Windows (10/11 x64):** Download `yap-vX.Y.Z-windows-x64-setup.exe` (per-user installer, no admin required) or standalone `yap-windows-x64.exe` from [Releases](https://github.com/mohiwalla/yap/releases). Default shortcuts are **Right Ctrl** (push-to-talk), **Ctrl+Space** (hands-free / mid-hold lock-in), and **Ctrl+Alt+V** (paste last).
 
 ### Build from source
+
+#### macOS
 
 Requires macOS 14+ and Xcode Command Line Tools (`swift`).
 
@@ -50,16 +53,33 @@ open /Applications/Yap.app
 
 On first launch, grant **Microphone** and **Accessibility** (required for global shortcuts, smart cursor context, and pasting) in **Open Yap → Settings**.
 
+#### Windows
+
+Requires Windows 10/11 (x64), Rust (`rustup` / `cargo`, MSVC toolchain), and .NET 8 SDK (for the WinUI 3 Settings/History/Onboarding UI).
+
+```powershell
+cargo build --manifest-path windows/Cargo.toml --release
+dotnet publish windows/YapUI/YapUI.csproj -c Release -r win-x64 -o windows/target/release/ui
+.\windows\target\release\yap.exe
+```
+
+Optional installer (requires Inno Setup 6):
+
+```powershell
+dotnet publish windows/YapUI/YapUI.csproj -c Release -r win-x64 -o windows/YapUI/publish
+iscc /DAppVersion=0.4.0 scripts\yap-installer.iss
+```
+
 ## Releases & Notarization
 
 ```sh
-# Build dist/yap-macos.zip (auto-updater) and dist/yap-v0.3.1.dmg
-./scripts/release.sh 0.3.1
+# Build dist/yap-macos.zip (auto-updater) and dist/yap-v0.4.0.dmg
+./scripts/release.sh 0.4.0
 
 # Optional: notarize with Developer ID + publish to GitHub Releases
 YAP_SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" \
 YAP_NOTARY_PROFILE="yap-notary" \
-  ./scripts/release.sh 0.3.1 --notarize --publish
+  ./scripts/release.sh 0.4.0 --notarize --publish
 ```
 
 Pushing a `v*` tag also triggers [.github/workflows/release.yml](.github/workflows/release.yml) to test, package, optionally notarize (if Apple signing secrets are configured), and publish a GitHub Release automatically.
@@ -67,7 +87,11 @@ Pushing a `v*` tag also triggers [.github/workflows/release.yml](.github/workflo
 ## Tests
 
 ```sh
+# macOS
 swift run YapTests
+
+# Windows / cross-platform Rust core
+cargo test --manifest-path windows/Cargo.toml
 ```
 
 ## License

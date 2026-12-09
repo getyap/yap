@@ -1,0 +1,216 @@
+using System.Text.Json.Serialization;
+
+namespace YapUI;
+
+public sealed class ShortcutBinding
+{
+    [JsonPropertyName("vk_code")]
+    public ushort VkCode { get; set; }
+
+    [JsonPropertyName("modifiers")]
+    public uint Modifiers { get; set; }
+
+    [JsonPropertyName("is_modifier_only")]
+    public bool IsModifierOnly { get; set; }
+
+    public const uint ModCtrl = 1 << 0;
+    public const uint ModAlt = 1 << 1;
+    public const uint ModShift = 1 << 2;
+    public const uint ModWin = 1 << 3;
+
+    public static ShortcutBinding DefaultPushToTalk() => new() { VkCode = 0xA3, Modifiers = 0, IsModifierOnly = true };
+    public static ShortcutBinding DefaultHandsFree() => new() { VkCode = 0x20, Modifiers = ModCtrl, IsModifierOnly = false };
+    public static ShortcutBinding DefaultPasteLast() => new() { VkCode = 0x56, Modifiers = ModCtrl | ModAlt, IsModifierOnly = false };
+
+    public ShortcutBinding Clone() => new()
+    {
+        VkCode = VkCode,
+        Modifiers = Modifiers,
+        IsModifierOnly = IsModifierOnly
+    };
+
+    public string DisplayString()
+    {
+        if (IsModifierOnly)
+            return ModifierOnlyName(VkCode) ?? $"Key 0x{VkCode:X2}";
+
+        var parts = new List<string>(5);
+        if ((Modifiers & ModCtrl) != 0) parts.Add("Ctrl");
+        if ((Modifiers & ModAlt) != 0) parts.Add("Alt");
+        if ((Modifiers & ModShift) != 0) parts.Add("Shift");
+        if ((Modifiers & ModWin) != 0) parts.Add("Win");
+        parts.Add(KeyName(VkCode));
+        return string.Join("+", parts);
+    }
+
+    public static bool IsModifierVk(ushort vk) => ModifierOnlyName(vk) is not null || vk is 0x10 or 0x11 or 0x12;
+
+    public static string? ModifierOnlyName(ushort vk) => vk switch
+    {
+        0xA2 => "Left Ctrl",
+        0xA3 => "Right Ctrl",
+        0xA4 => "Left Alt",
+        0xA5 => "Right Alt",
+        0xA0 => "Left Shift",
+        0xA1 => "Right Shift",
+        0x5B => "Left Win",
+        0x5C => "Right Win",
+        _ => null
+    };
+
+    public static string KeyName(ushort vk)
+    {
+        if (vk is >= 0x41 and <= 0x5A) return ((char)vk).ToString();
+        if (vk is >= 0x30 and <= 0x39) return ((char)vk).ToString();
+        if (vk is >= 0x70 and <= 0x87) return $"F{vk - 0x70 + 1}";
+        return vk switch
+        {
+            0x20 => "Space",
+            0x0D => "Enter",
+            0x1B => "Esc",
+            0x09 => "Tab",
+            0x08 => "Backspace",
+            0x2E => "Delete",
+            0x2D => "Insert",
+            0x24 => "Home",
+            0x23 => "End",
+            0x21 => "PgUp",
+            0x22 => "PgDn",
+            0x25 => "Left",
+            0x26 => "Up",
+            0x27 => "Right",
+            0x28 => "Down",
+            0xC0 => "`",
+            0xBD => "-",
+            0xBB => "=",
+            0xDB => "[",
+            0xDD => "]",
+            0xDC => "\\",
+            0xBA => ";",
+            0xDE => "'",
+            0xBC => ",",
+            0xBE => ".",
+            0xBF => "/",
+            0x14 => "CapsLock",
+            _ => ModifierOnlyName(vk) ?? $"Key 0x{vk:X2}"
+        };
+    }
+}
+
+public sealed class AppConfig
+{
+    [JsonPropertyName("push_to_talk")]
+    public ShortcutBinding? PushToTalk { get; set; } = ShortcutBinding.DefaultPushToTalk();
+
+    [JsonPropertyName("hands_free")]
+    public ShortcutBinding? HandsFree { get; set; } = ShortcutBinding.DefaultHandsFree();
+
+    [JsonPropertyName("paste_last")]
+    public ShortcutBinding PasteLast { get; set; } = ShortcutBinding.DefaultPasteLast();
+
+    [JsonPropertyName("confirm_delete")]
+    public bool ConfirmDelete { get; set; } = true;
+
+    [JsonPropertyName("selected_mic_id")]
+    public string? SelectedMicId { get; set; }
+
+    [JsonPropertyName("sound_effects_enabled")]
+    public bool SoundEffectsEnabled { get; set; } = false;
+
+    [JsonPropertyName("mute_media_while_dictating")]
+    public bool MuteMediaWhileDictating { get; set; } = true;
+
+    [JsonPropertyName("smart_context_formatting")]
+    public bool SmartContextFormatting { get; set; } = true;
+
+    [JsonPropertyName("has_completed_onboarding")]
+    public bool HasCompletedOnboarding { get; set; } = false;
+
+    public AppConfig Clone() => new()
+    {
+        PushToTalk = PushToTalk?.Clone(),
+        HandsFree = HandsFree?.Clone(),
+        PasteLast = PasteLast.Clone(),
+        ConfirmDelete = ConfirmDelete,
+        SelectedMicId = SelectedMicId,
+        SoundEffectsEnabled = SoundEffectsEnabled,
+        MuteMediaWhileDictating = MuteMediaWhileDictating,
+        SmartContextFormatting = SmartContextFormatting,
+        HasCompletedOnboarding = HasCompletedOnboarding
+    };
+}
+
+public sealed class IpcDevice
+{
+    [JsonPropertyName("id")]
+    public string Id { get; set; } = "";
+
+    [JsonPropertyName("name")]
+    public string Name { get; set; } = "";
+
+    [JsonPropertyName("is_default")]
+    public bool IsDefault { get; set; }
+}
+
+public sealed class IpcHistoryEntry
+{
+    [JsonPropertyName("id")]
+    public string Id { get; set; } = "";
+
+    [JsonPropertyName("text")]
+    public string Text { get; set; } = "";
+
+    [JsonPropertyName("audio_path")]
+    public string AudioPath { get; set; } = "";
+
+    [JsonPropertyName("date_key")]
+    public string DateKey { get; set; } = "";
+
+    [JsonPropertyName("time_string")]
+    public string TimeString { get; set; } = "";
+
+    [JsonPropertyName("day_name")]
+    public string DayName { get; set; } = "";
+}
+
+public sealed class IpcUpdateState
+{
+    [JsonPropertyName("kind")]
+    public string Kind { get; set; } = "idle";
+
+    [JsonPropertyName("version")]
+    public string? Version { get; set; }
+
+    [JsonPropertyName("html_url")]
+    public string? HtmlUrl { get; set; }
+
+    [JsonPropertyName("notes")]
+    public string? Notes { get; set; }
+
+    [JsonPropertyName("message")]
+    public string? Message { get; set; }
+}
+
+public sealed class StateSnapshot
+{
+    [JsonPropertyName("config")]
+    public AppConfig Config { get; set; } = new();
+
+    [JsonPropertyName("launch_at_login")]
+    public bool LaunchAtLogin { get; set; }
+
+    [JsonPropertyName("version")]
+    public string Version { get; set; } = "0.4.0";
+
+    [JsonPropertyName("devices")]
+    public List<IpcDevice> Devices { get; set; } = new();
+
+    [JsonPropertyName("history")]
+    public List<IpcHistoryEntry> History { get; set; } = new();
+
+    [JsonPropertyName("playing_id")]
+    public string? PlayingId { get; set; }
+
+    [JsonPropertyName("update_state")]
+    public IpcUpdateState UpdateState { get; set; } = new();
+}

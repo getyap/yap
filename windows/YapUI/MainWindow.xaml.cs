@@ -1,0 +1,559 @@
+using System.Diagnostics;
+using Microsoft.UI.Composition.SystemBackdrops;
+using Microsoft.UI.Text;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+
+namespace YapUI;
+
+public sealed partial class MainWindow : Window
+{
+    private enum ShortcutTarget { PushToTalk, HandsFree, PasteLast }
+
+    private readonly IpcClient _ipc;
+    private StateSnapshot _state = new();
+    private bool _suppressEvents;
+    private ShortcutTarget? _capturingTarget;
+    private ushort? _pendingModifierVk;
+    private string? _copiedId;
+    private string _searchQuery = "";
+
+    public MainWindow(IpcClient ipc, string initialTab)
+    {
+        _ipc = ipc;
+        InitializeComponent();
+
+        SystemBackdrop = new MicaBackdrop { Kind = MicaKind.Base };
+        ExtendsContentIntoTitleBar = true;
+        SetTitleBar(AppTitleBar);
+        WindowHelpers.ConfigureWindow(this, logicalWidth: 500, logicalHeight: 590, resizable: true, maximizable: false);
+
+        var logo = WindowHelpers.LoadAppLogo();
+        if (logo is not null)
+        {
+            TitleBarIcon.Source = logo;
+            AboutLogoImage.Source = logo;
+        }
+
+        SelectTab(initialTab);
+    }
+
+    public void SelectTab(string tab)
+    {
+        var item = tab switch
+        {
+            "settings" => TabSettings,
+            "about" => TabAbout,
+            _ => TabHistory
+        };
+        NavSelectorBar.SelectedItem = item;
+        // Avoid leaving a stray initial keyboard-focus rectangle on the first tab when opening Settings/About.
+        RootGrid.Focus(FocusState.Programmatic);
+    }
+
+    public void ApplyState(StateSnapshot state)
+    {
+        _state = state;
+        _suppressEvents = true;
+        try
+        {
+            // History empty hint
+            var primary = state.Config.PushToTalk?.DisplayString()
+                ?? state.Config.HandsFree?.DisplayString()
+                ?? "Right Ctrl";
+            HistoryEmptyHint.Text = $"Hold {primary} and speak — your dictations will appear here.";
+
+            // Shortcuts
+            UpdateShortcutButtons();
+
+            // Microphones
+            MicComboBox.Items.Clear();
+            MicComboBox.Items.Add(new ComboBoxItem { Content = "System Default (Auto)", Tag = "" });
+            int selectedIndex = 0;
+            for (int i = 0; i < state.Devices.Count; i++)
+            {
+                var dev = state.Devices[i];
+                var label = dev.IsDefault ? $"{dev.Name} (Default)" : dev.Name;
+                MicComboBox.Items.Add(new ComboBoxItem { Content = label, Tag = dev.Id });
+                if (!string.IsNullOrEmpty(state.Config.SelectedMicId) && dev.Id == state.Config.SelectedMicId)
+                {
+                    selectedIndex = i + 1;
+                }
+            }
+            MicComboBox.SelectedIndex = selectedIndex;
+
+            // Toggles
+            MuteToggle.IsOn = state.Config.MuteMediaWhileDictating;
+            SoundsToggle.IsOn = state.Config.SoundEffectsEnabled;
+            SmartContextToggle.IsOn = state.Config.SmartContextFormatting;
+            AutostartToggle.IsOn = state.LaunchAtLogin;
+            ConfirmDeleteToggle.IsOn = state.Config.ConfirmDelete;
+
+            // About & updates
+            AboutVersionText.Text = $"Version {state.Version}";
+            ApplyUpdateState(state.UpdateState);
+        }
+        finally
+        {
+            _suppressEvents = false;
+        }
+
+        RebuildHistoryList();
+    }
+
+    private void NavSelectorBar_SelectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
+    {
+        StopShortcutCapture();
+        var tag = (sender.SelectedItem?.Tag as string) ?? "history";
+
+        HistoryPanel.Visibility = tag == "history" ? Visibility.Visible : Visibility.Collapsed;
+        SettingsPanel.Visibility = tag == "settings" ? Visibility.Visible : Visibility.Collapsed;
+        AboutPanel.Visibility = tag == "about" ? Visibility.Visible : Visibility.Collapsed;
+
+        TitleBarText.Text = tag switch
+        {
+            "settings" => "Yap — Settings",
+            "about" => "Yap — About",
+            _ => "Yap — History"
+        };
+        Title = TitleBarText.Text;
+    }
+
+    // ── History Tab ──────────────────────────────────────────────────────────
+
+    private void SearchBox_TextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
+    {
+        _searchQuery = sender.Text.Trim();
+        RebuildHistoryList();
+    }
+
+    private void RebuildHistoryList()
+    {
+        HistoryListPanel.Children.Clear();
+
+        var filtered = string.IsNullOrEmpty(_searchQuery)
+            ? _state.History
+            : _state.History.Where(e =>
+                e.Text.Contains(_searchQuery, StringComparison.OrdinalIgnoreCase) ||
+                e.DayName.Contains(_searchQuery, StringComparison.OrdinalIgnoreCase) ||
+                e.TimeString.Contains(_searchQuery, StringComparison.OrdinalIgnoreCase)).ToList();
+
+        if (filtered.Count == 0)
+        {
+            HistoryEmptyState.Visibility = Visibility.Visible;
+            return;
+        }
+        HistoryEmptyState.Visibility = Visibility.Collapsed;
+
+        string? lastDay = null;
+        foreach (var entry in filtered)
+        {
+            if (entry.DayName != lastDay)
+            {
+                lastDay = entry.DayName;
+                var header = new TextBlock
+                {
+                    Text = string.IsNullOrEmpty(entry.DayName) ? entry.DateKey : entry.DayName,
+                    Margin = new Thickness(4, HistoryListPanel.Children.Count == 0 ? 2 : 12, 0, 4),
+                    FontSize = 12,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+                };
+                HistoryListPanel.Children.Add(header);
+            }
+
+            HistoryListPanel.Children.Add(BuildHistoryRow(entry));
+        }
+    }
+
+    private UIElement BuildHistoryRow(IpcHistoryEntry entry)
+    {
+        var card = new Border
+        {
+            Background = (Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"],
+            BorderBrush = (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"],
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(12, 10, 8, 10)
+        };
+
+        var grid = new Grid { ColumnSpacing = 10 };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(42) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var timeText = new TextBlock
+        {
+            Text = entry.TimeString,
+            FontSize = 12,
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(0, 2, 0, 0),
+            Foreground = (Brush)Application.Current.Resources["TextFillColorTertiaryBrush"]
+        };
+        Grid.SetColumn(timeText, 0);
+
+        var bodyText = new TextBlock
+        {
+            Text = entry.Text,
+            TextWrapping = TextWrapping.Wrap,
+            MaxLines = 3,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center,
+            FontSize = 13.5
+        };
+        Grid.SetColumn(bodyText, 1);
+
+        var actions = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 2,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+
+        // Copy button
+        bool isCopied = _copiedId == entry.Id;
+        var copyBtn = MakeRowIconButton(
+            isCopied ? "\uE73E" : "\uE8C8",
+            isCopied ? "Copied" : "Copy");
+        copyBtn.Click += async (_, _) =>
+        {
+            await _ipc.SendCopyTextAsync(entry.Text);
+            _copiedId = entry.Id;
+            RebuildHistoryList();
+            await Task.Delay(1200);
+            if (_copiedId == entry.Id)
+            {
+                _copiedId = null;
+                RebuildHistoryList();
+            }
+        };
+        actions.Children.Add(copyBtn);
+
+        // Play / Stop audio button (only enabled if WAV exists)
+        bool hasAudio = !string.IsNullOrEmpty(entry.AudioPath) && File.Exists(entry.AudioPath);
+        bool isPlaying = _state.PlayingId == entry.Id;
+        var playBtn = MakeRowIconButton(
+            isPlaying ? "\uE71A" : "\uE768",
+            isPlaying ? "Stop" : "Play clip");
+        playBtn.IsEnabled = hasAudio;
+        playBtn.Click += async (_, _) =>
+        {
+            if (isPlaying)
+                await _ipc.SendStopAudioAsync();
+            else if (hasAudio)
+                await _ipc.SendPlayAudioAsync(entry.AudioPath);
+        };
+        actions.Children.Add(playBtn);
+
+        // Overflow menu (Copy, Reveal in Explorer, Delete)
+        var moreBtn = MakeRowIconButton("\uE712", "More");
+        var flyout = new MenuFlyout();
+
+        var copyItem = new MenuFlyoutItem { Text = "Copy text", Icon = new FontIcon { Glyph = "\uE8C8" } };
+        copyItem.Click += async (_, _) => await _ipc.SendCopyTextAsync(entry.Text);
+        flyout.Items.Add(copyItem);
+
+        var revealItem = new MenuFlyoutItem
+        {
+            Text = "Reveal in Explorer",
+            Icon = new FontIcon { Glyph = "\uE838" },
+            IsEnabled = hasAudio
+        };
+        revealItem.Click += (_, _) =>
+        {
+            if (hasAudio)
+            {
+                try { Process.Start("explorer.exe", $"/select,\"{entry.AudioPath}\""); } catch { }
+            }
+        };
+        flyout.Items.Add(revealItem);
+        flyout.Items.Add(new MenuFlyoutSeparator());
+
+        var deleteItem = new MenuFlyoutItem { Text = "Delete", Icon = new FontIcon { Glyph = "\uE74D" } };
+        deleteItem.Click += async (_, _) => await ConfirmAndDeleteAsync(entry);
+        flyout.Items.Add(deleteItem);
+
+        moreBtn.Flyout = flyout;
+        actions.Children.Add(moreBtn);
+
+        Grid.SetColumn(actions, 2);
+
+        grid.Children.Add(timeText);
+        grid.Children.Add(bodyText);
+        grid.Children.Add(actions);
+        card.Child = grid;
+        return card;
+    }
+
+    private static Button MakeRowIconButton(string glyph, string tooltip)
+    {
+        var btn = new Button
+        {
+            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+            BorderThickness = new Thickness(0),
+            Padding = new Thickness(7, 6, 7, 6),
+            Content = new FontIcon { Glyph = glyph, FontSize = 13 }
+        };
+        ToolTipService.SetToolTip(btn, tooltip);
+        return btn;
+    }
+
+    private async Task ConfirmAndDeleteAsync(IpcHistoryEntry entry)
+    {
+        if (!_state.Config.ConfirmDelete)
+        {
+            await _ipc.SendDeleteHistoryAsync(entry.Id);
+            return;
+        }
+
+        var dlg = new ContentDialog
+        {
+            XamlRoot = RootGrid.XamlRoot,
+            Title = "Delete transcription?",
+            Content = "This permanently removes the saved transcript and audio clip.",
+            PrimaryButtonText = "Delete",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Close
+        };
+
+        var result = await dlg.ShowAsync();
+        if (result == ContentDialogResult.Primary)
+        {
+            await _ipc.SendDeleteHistoryAsync(entry.Id);
+        }
+    }
+
+    // ── Settings Tab: Shortcuts ──────────────────────────────────────────────
+
+    private void UpdateShortcutButtons()
+    {
+        PttShortcutBtn.Content = _capturingTarget == ShortcutTarget.PushToTalk
+            ? "Press shortcut…"
+            : (_state.Config.PushToTalk?.DisplayString() ?? "Disabled");
+        HfShortcutBtn.Content = _capturingTarget == ShortcutTarget.HandsFree
+            ? "Press shortcut…"
+            : (_state.Config.HandsFree?.DisplayString() ?? "Disabled");
+        PasteShortcutBtn.Content = _capturingTarget == ShortcutTarget.PasteLast
+            ? "Press shortcut…"
+            : _state.Config.PasteLast.DisplayString();
+
+        var accent = (Style)Application.Current.Resources["AccentButtonStyle"];
+        var normal = (Style)Application.Current.Resources["DefaultButtonStyle"];
+        PttShortcutBtn.Style = _capturingTarget == ShortcutTarget.PushToTalk ? accent : normal;
+        HfShortcutBtn.Style = _capturingTarget == ShortcutTarget.HandsFree ? accent : normal;
+        PasteShortcutBtn.Style = _capturingTarget == ShortcutTarget.PasteLast ? accent : normal;
+
+        ShortcutCaptureHint.Visibility = _capturingTarget is not null ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void BeginShortcutCapture(ShortcutTarget target)
+    {
+        if (_capturingTarget == target)
+        {
+            StopShortcutCapture();
+            return;
+        }
+        _capturingTarget = target;
+        _pendingModifierVk = null;
+        UpdateShortcutButtons();
+        _ = _ipc.SendShortcutCaptureAsync(true);
+    }
+
+    private void StopShortcutCapture()
+    {
+        if (_capturingTarget is null) return;
+        _capturingTarget = null;
+        _pendingModifierVk = null;
+        UpdateShortcutButtons();
+        _ = _ipc.SendShortcutCaptureAsync(false);
+    }
+
+    private void RootGrid_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (_capturingTarget is null) return;
+        e.Handled = true;
+
+        ushort vk = (ushort)e.Key;
+        if (vk == 0x1B) // Esc cancels capture
+        {
+            StopShortcutCapture();
+            return;
+        }
+
+        if (ShortcutBinding.IsModifierVk(vk))
+        {
+            // Remember the specific Left/Right modifier so releasing it alone binds a solo modifier.
+            _pendingModifierVk = WindowHelpers.ResolveSpecificModifierVk(vk);
+            return;
+        }
+
+        uint mods = WindowHelpers.CurrentModifierMask();
+        var binding = new ShortcutBinding
+        {
+            VkCode = vk,
+            Modifiers = mods,
+            IsModifierOnly = false
+        };
+        CommitCapturedShortcut(binding);
+    }
+
+    private void RootGrid_PreviewKeyUp(object sender, KeyRoutedEventArgs e)
+    {
+        if (_capturingTarget is null || _pendingModifierVk is null) return;
+        ushort vk = (ushort)e.Key;
+        if (!ShortcutBinding.IsModifierVk(vk)) return;
+
+        e.Handled = true;
+        ushort modVk = _pendingModifierVk.Value;
+        // PasteLast requires a non-modifier combo; PushToTalk and HandsFree support solo modifiers.
+        if (_capturingTarget == ShortcutTarget.PasteLast)
+        {
+            _pendingModifierVk = null;
+            return;
+        }
+
+        CommitCapturedShortcut(new ShortcutBinding
+        {
+            VkCode = modVk,
+            Modifiers = 0,
+            IsModifierOnly = true
+        });
+    }
+
+    private void CommitCapturedShortcut(ShortcutBinding binding)
+    {
+        var target = _capturingTarget;
+        StopShortcutCapture();
+        if (target is null) return;
+
+        var cfg = _state.Config.Clone();
+        switch (target.Value)
+        {
+            case ShortcutTarget.PushToTalk: cfg.PushToTalk = binding; break;
+            case ShortcutTarget.HandsFree: cfg.HandsFree = binding; break;
+            case ShortcutTarget.PasteLast: cfg.PasteLast = binding; break;
+        }
+        _state.Config = cfg;
+        UpdateShortcutButtons();
+        _ = _ipc.SendConfigAsync(cfg);
+    }
+
+    private void PttShortcutBtn_Click(object sender, RoutedEventArgs e) => BeginShortcutCapture(ShortcutTarget.PushToTalk);
+    private void HfShortcutBtn_Click(object sender, RoutedEventArgs e) => BeginShortcutCapture(ShortcutTarget.HandsFree);
+    private void PasteShortcutBtn_Click(object sender, RoutedEventArgs e) => BeginShortcutCapture(ShortcutTarget.PasteLast);
+
+    private void PttClearBtn_Click(object sender, RoutedEventArgs e)
+    {
+        StopShortcutCapture();
+        var cfg = _state.Config.Clone();
+        cfg.PushToTalk = null;
+        _state.Config = cfg;
+        UpdateShortcutButtons();
+        _ = _ipc.SendConfigAsync(cfg);
+    }
+
+    private void HfClearBtn_Click(object sender, RoutedEventArgs e)
+    {
+        StopShortcutCapture();
+        var cfg = _state.Config.Clone();
+        cfg.HandsFree = null;
+        _state.Config = cfg;
+        UpdateShortcutButtons();
+        _ = _ipc.SendConfigAsync(cfg);
+    }
+
+    private void PasteResetBtn_Click(object sender, RoutedEventArgs e)
+    {
+        StopShortcutCapture();
+        var cfg = _state.Config.Clone();
+        cfg.PasteLast = ShortcutBinding.DefaultPasteLast();
+        _state.Config = cfg;
+        UpdateShortcutButtons();
+        _ = _ipc.SendConfigAsync(cfg);
+    }
+
+    // ── Settings Tab: Audio & Toggles ────────────────────────────────────────
+
+    private void MicComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressEvents) return;
+        if (MicComboBox.SelectedItem is not ComboBoxItem item) return;
+        var id = item.Tag as string;
+        var cfg = _state.Config.Clone();
+        cfg.SelectedMicId = string.IsNullOrEmpty(id) ? null : id;
+        _state.Config = cfg;
+        _ = _ipc.SendConfigAsync(cfg);
+    }
+
+    private void RefreshMics_Click(object sender, RoutedEventArgs e) => _ = _ipc.SendRefreshDevicesAsync();
+
+    private void MuteToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_suppressEvents) return;
+        var cfg = _state.Config.Clone();
+        cfg.MuteMediaWhileDictating = MuteToggle.IsOn;
+        _state.Config = cfg;
+        _ = _ipc.SendConfigAsync(cfg);
+    }
+
+    private void SoundsToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_suppressEvents) return;
+        var cfg = _state.Config.Clone();
+        cfg.SoundEffectsEnabled = SoundsToggle.IsOn;
+        _state.Config = cfg;
+        _ = _ipc.SendConfigAsync(cfg);
+    }
+
+    private void SmartContextToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_suppressEvents) return;
+        var cfg = _state.Config.Clone();
+        cfg.SmartContextFormatting = SmartContextToggle.IsOn;
+        _state.Config = cfg;
+        _ = _ipc.SendConfigAsync(cfg);
+    }
+
+    private void AutostartToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_suppressEvents) return;
+        _state.LaunchAtLogin = AutostartToggle.IsOn;
+        _ = _ipc.SendLaunchAtLoginAsync(AutostartToggle.IsOn);
+    }
+
+    private void ConfirmDeleteToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_suppressEvents) return;
+        var cfg = _state.Config.Clone();
+        cfg.ConfirmDelete = ConfirmDeleteToggle.IsOn;
+        _state.Config = cfg;
+        _ = _ipc.SendConfigAsync(cfg);
+    }
+
+    // ── About Tab: Updates ───────────────────────────────────────────────────
+
+    private void ApplyUpdateState(IpcUpdateState st)
+    {
+        UpdateSpinner.IsActive = st.Kind == "checking" || st.Kind == "installing";
+        UpdateSpinner.Visibility = UpdateSpinner.IsActive ? Visibility.Visible : Visibility.Collapsed;
+        CheckUpdatesBtn.IsEnabled = st.Kind != "checking" && st.Kind != "installing";
+        InstallUpdateBtn.Visibility = st.Kind == "available" ? Visibility.Visible : Visibility.Collapsed;
+
+        string status = st.Kind switch
+        {
+            "checking" => "Checking GitHub Releases…",
+            "up_to_date" => $"You're up to date (v{st.Version ?? _state.Version}).",
+            "available" => $"Yap v{st.Version} is available.",
+            "installing" => st.Message ?? "Installing update…",
+            "failed" => st.Message ?? "Update check failed.",
+            _ => ""
+        };
+        UpdateStatusText.Text = status;
+        UpdateStatusText.Visibility = string.IsNullOrEmpty(status) ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void CheckUpdatesBtn_Click(object sender, RoutedEventArgs e) => _ = _ipc.SendCheckUpdatesAsync();
+    private void InstallUpdateBtn_Click(object sender, RoutedEventArgs e) => _ = _ipc.SendInstallUpdateAsync();
+}

@@ -2,6 +2,9 @@
 .swiftpm/
 build/
 dist/
+windows/target/
+windows/YapUI/bin/
+windows/YapUI/obj/
 *.app
 .DS_Store
 website/node_modules/

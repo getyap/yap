@@ -37,13 +37,13 @@ Measured live on the same Apple M4 MacBook (16 GB unified memory, macOS 27.3) us
 
 ### From GitHub Releases
 
-- **macOS:** Download `yap-vX.Y.Z.dmg` from [Releases](https://github.com/mohiwalla/yap/releases), drag `Yap.app` to **Applications**, and launch it.
-- **Windows (10/11 x64):** Download `yap-vX.Y.Z-windows-x64-setup.exe` (per-user installer, no admin required) from [Releases](https://github.com/mohiwalla/yap/releases). Default shortcuts are **Right Ctrl** (push-to-talk), **Ctrl+Space** (hands-free / mid-hold lock-in), and **Ctrl+Alt+V** (paste last).
+- **macOS:** Download `yap-vX.Y.Z.dmg` from [Releases](https://github.com/getyap/yap/releases), drag `Yap.app` to **Applications**, and launch it.
+- **Windows (10/11 x64):** Download `yap-vX.Y.Z-windows-x64-setup.exe` (per-user installer, no admin required) from [Releases](https://github.com/getyap/yap/releases). Default shortcuts are **Right Ctrl** (push-to-talk), **Ctrl+Space** (hands-free / mid-hold lock-in), and **Ctrl+Alt+V** (paste last).
 - **Linux (KDE Plasma 6 Wayland & compatible desktops, x86_64):**
   ```sh
-  curl -fsSL https://raw.githubusercontent.com/mohiwalla/yap/main/linux/install.sh | bash
+  curl -fsSL https://raw.githubusercontent.com/getyap/yap/main/linux/install.sh | bash
   ```
-  Or download `yap-vX.Y.Z-linux-x86_64.tar.gz` from [Releases](https://github.com/mohiwalla/yap/releases) (Arch users can also build with `linux/packaging/arch/PKGBUILD`). Default KDE shortcuts are **Ctrl+Space** (push-to-talk), **Ctrl+Shift+Space** (hands-free / mid-hold lock-in), **Ctrl+Alt+V** (paste last), and **Esc** (cancel/dismiss while HUD is visible), all customizable in **System Settings → Shortcuts → Yap**. On non-KDE desktops, bind `yap --toggle` in your desktop's shortcut settings.
+  Or download `yap-vX.Y.Z-linux-x86_64.tar.gz` from [Releases](https://github.com/getyap/yap/releases) (Arch users can also build with `linux/packaging/arch/PKGBUILD`). Default KDE shortcuts are **Ctrl+Space** (push-to-talk), **Ctrl+Shift+Space** (hands-free / mid-hold lock-in), **Ctrl+Alt+V** (paste last), and **Esc** (cancel/dismiss while HUD is visible), all customizable in **System Settings → Shortcuts → Yap**. On non-KDE desktops, bind `yap --toggle` in your desktop's shortcut settings.
 
 ### Build from source
 

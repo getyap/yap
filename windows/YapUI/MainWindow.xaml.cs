@@ -721,6 +721,6 @@ public sealed partial class MainWindow : Window
     }
 
     private void WebsiteBtn_Click(object sender, RoutedEventArgs e) => OpenUrl("https://yap.mohiwalla.com");
-    private void GitHubBtn_Click(object sender, RoutedEventArgs e) => OpenUrl("https://github.com/mohiwalla/yap");
-    private void ReleasesBtn_Click(object sender, RoutedEventArgs e) => OpenUrl("https://github.com/mohiwalla/yap/releases");
+    private void GitHubBtn_Click(object sender, RoutedEventArgs e) => OpenUrl("https://github.com/getyap/yap");
+    private void ReleasesBtn_Click(object sender, RoutedEventArgs e) => OpenUrl("https://github.com/getyap/yap/releases");
 }

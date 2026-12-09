@@ -4,7 +4,7 @@ pkgver=0.5.1
 pkgrel=1
 pkgdesc="Lightweight native voice dictation for Linux (KDE Plasma 6 Wayland)"
 arch=('x86_64')
-url="https://github.com/mohiwalla/yap"
+url="https://github.com/getyap/yap"
 license=('MIT')
 depends=(
     'qt6-base'
@@ -17,7 +17,7 @@ depends=(
     'libnotify'
 )
 makedepends=('cargo' 'clang')
-source=("$pkgname-$pkgver.tar.gz::https://github.com/mohiwalla/yap/archive/refs/tags/v$pkgver.tar.gz")
+source=("$pkgname-$pkgver.tar.gz::https://github.com/getyap/yap/archive/refs/tags/v$pkgver.tar.gz")
 sha256sums=('SKIP')
 
 build() {

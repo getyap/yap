@@ -61,7 +61,7 @@ use crate::updater::{self, UpdateState, CURRENT_VERSION};
 
 const MAIN_CLASS_NAME: PCWSTR = w!("YapMainWindow");
 const ONBOARDING_CLASS_NAME: PCWSTR = w!("YapOnboardingWindow");
-const GITHUB_URL: &str = "https://github.com/mohiwalla/yap";
+const GITHUB_URL: &str = "https://github.com/getyap/yap";
 
 const SS_LEFT_STYLE: u32 = 0x0000_0000;
 const SS_CENTER_STYLE: u32 = 0x0000_0001;
@@ -749,7 +749,7 @@ unsafe fn create_main_controls(hwnd: HWND, hinstance: HMODULE) -> MainControls {
     c.about_license = create_child(
         WINDOW_EX_STYLE(0),
         w!("STATIC"),
-        "MIT License \u{2022} github.com/mohiwalla/yap",
+        "MIT License \u{2022} github.com/getyap/yap",
         WS_CHILD | WINDOW_STYLE(SS_CENTER_STYLE | SS_NOPREFIX_STYLE),
         hwnd,
         IDC_ABOUT_LICENSE,

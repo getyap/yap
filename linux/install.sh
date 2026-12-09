@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Installs or updates Yap for Linux (KDE Plasma 6 Wayland & compatible desktops)
-# directly from https://github.com/mohiwalla/yap/releases.
+# directly from https://github.com/getyap/yap/releases.
 #
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/mohiwalla/yap/main/linux/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/getyap/yap/main/linux/install.sh | bash
 #   ./linux/install.sh --local ./linux/target/release/yap
 #
 # Installs into /usr/local (with udev rule for silent /dev/uinput paste) when run
@@ -11,7 +11,7 @@
 
 set -euo pipefail
 
-REPO="mohiwalla/yap"
+REPO="getyap/yap"
 APP_ID="io.github.mohiwalla.yap"
 MODE="system"
 LOCAL_BIN=""

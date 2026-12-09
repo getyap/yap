@@ -14,7 +14,7 @@ use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
-const REPO: &str = "mohiwalla/yap";
+const REPO: &str = "getyap/yap";
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 

@@ -8,7 +8,7 @@
 
 #define AppName "Yap"
 #define AppPublisher "Yap"
-#define AppURL "https://github.com/mohiwalla/yap"
+#define AppURL "https://github.com/getyap/yap"
 #define AppExeName "yap.exe"
 #define AppMutexName "Local\io.github.mohiwalla.yap.single_instance"
 

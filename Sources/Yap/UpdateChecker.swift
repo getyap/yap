@@ -2,11 +2,11 @@ import AppKit
 import Foundation
 
 /// Lightweight native GitHub Releases updater (zero external frameworks).
-/// Checks `mohiwalla/yap` releases and can download, replace, and relaunch `Yap.app`
+/// Checks `getyap/yap` releases and can download, replace, and relaunch `Yap.app`
 /// directly from the release `.dmg` (or `.zip` fallback).
 @MainActor
 final class UpdateChecker {
-    static let repo = "mohiwalla/yap"
+    static let repo = "getyap/yap"
 
     struct ReleaseInfo: Equatable, Sendable {
         let version: String

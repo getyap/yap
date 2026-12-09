@@ -1103,14 +1103,14 @@ private struct AboutView: View {
                 .buttonBorderShape(.capsule)
 
                 Button("GitHub") {
-                    if let url = URL(string: "https://github.com/mohiwalla/yap") {
+                    if let url = URL(string: "https://github.com/getyap/yap") {
                         NSWorkspace.shared.open(url)
                     }
                 }
                 .buttonBorderShape(.capsule)
 
                 Button("Releases") {
-                    if let url = URL(string: "https://github.com/mohiwalla/yap/releases") {
+                    if let url = URL(string: "https://github.com/getyap/yap/releases") {
                         NSWorkspace.shared.open(url)
                     }
                 }

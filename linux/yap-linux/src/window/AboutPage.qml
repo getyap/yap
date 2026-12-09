@@ -139,12 +139,12 @@ Kirigami.Page {
 
             QQC2.Button {
                 text: "GitHub"
-                onClicked: about.openUrl("https://github.com/mohiwalla/yap")
+                onClicked: about.openUrl("https://github.com/getyap/yap")
             }
 
             QQC2.Button {
                 text: "Releases"
-                onClicked: about.openUrl("https://github.com/mohiwalla/yap/releases")
+                onClicked: about.openUrl("https://github.com/getyap/yap/releases")
             }
         }
 

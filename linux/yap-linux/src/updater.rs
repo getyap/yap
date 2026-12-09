@@ -1,6 +1,6 @@
-//! Live GitHub Releases update checker for `mohiwalla/yap` (Linux).
+//! Live GitHub Releases update checker for `getyap/yap` (Linux).
 //!
-//! Queries `https://api.github.com/repos/mohiwalla/yap/releases/latest` with
+//! Queries `https://api.github.com/repos/getyap/yap/releases/latest` with
 //! `Cache-Control: no-cache` so `Check for Updates` / `Recheck` always hits GitHub live.
 //! Only advertises an update when a Linux release asset (`.tar.gz`) is present on the release.
 
@@ -10,8 +10,8 @@ use serde::Deserialize;
 
 use crate::config::VERSION;
 
-pub const RELEASES_API_URL: &str = "https://api.github.com/repos/mohiwalla/yap/releases/latest";
-pub const RELEASES_PAGE_URL: &str = "https://github.com/mohiwalla/yap/releases";
+pub const RELEASES_API_URL: &str = "https://api.github.com/repos/getyap/yap/releases/latest";
+pub const RELEASES_PAGE_URL: &str = "https://github.com/getyap/yap/releases";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UpdateCheckResult {

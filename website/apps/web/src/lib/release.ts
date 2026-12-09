@@ -1,5 +1,5 @@
 export const VERSION = "v0.5.1"
-export const REPO_URL = "https://github.com/mohiwalla/yap"
+export const REPO_URL = "https://github.com/getyap/yap"
 export const RELEASE_URL = `${REPO_URL}/releases/tag/${VERSION}`
 const DOWNLOAD_BASE = `${REPO_URL}/releases/download/${VERSION}`
 
@@ -40,7 +40,7 @@ export const PLATFORMS: Record<Platform, PlatformInfo> = {
       {
         label: "Build from source",
         command:
-          "git clone https://github.com/mohiwalla/yap.git && cd yap && ./scripts/build-app.sh --install",
+          "git clone https://github.com/getyap/yap.git && cd yap && ./scripts/build-app.sh --install",
       },
     ],
   },
@@ -82,7 +82,7 @@ export const PLATFORMS: Record<Platform, PlatformInfo> = {
       {
         label: "One-line install",
         command:
-          "curl -fsSL https://raw.githubusercontent.com/mohiwalla/yap/main/linux/install.sh | bash",
+          "curl -fsSL https://raw.githubusercontent.com/getyap/yap/main/linux/install.sh | bash",
       },
     ],
   },

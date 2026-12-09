@@ -97,6 +97,10 @@ pub async fn check_for_updates() -> UpdateState {
     }
 
     let (asset_url, asset_is_installer) = select_windows_asset(&release.assets);
+    if asset_url.is_none() {
+        // Don't advertise a release on Windows until its Windows installer asset is published.
+        return UpdateState::UpToDate(CURRENT_VERSION.to_string());
+    }
     UpdateState::Available(ReleaseInfo {
         version: remote_ver,
         html_url: release.html_url,
@@ -106,10 +110,10 @@ pub async fn check_for_updates() -> UpdateState {
     })
 }
 
-pub async fn download_and_install(release: &ReleaseInfo) -> Result<(), String> {
+pub async fn download_and_install(release: &ReleaseInfo) -> Result<bool, String> {
     let Some(asset_url) = release.asset_url.as_deref() else {
         open_url(&release.html_url);
-        return Ok(());
+        return Ok(false);
     };
 
     let pid = std::process::id();
@@ -165,7 +169,7 @@ pub async fn download_and_install(release: &ReleaseInfo) -> Result<(), String> {
             ])
             .spawn()
             .map_err(|e| format!("Couldn't launch installer: {e}"))?;
-        Ok(())
+        Ok(true)
     } else {
         let current_exe = std::env::current_exe()
             .map_err(|e| format!("Couldn't resolve current executable path: {e}"))?;
@@ -180,7 +184,7 @@ pub async fn download_and_install(release: &ReleaseInfo) -> Result<(), String> {
             .spawn()
             .map_err(|e| format!("Couldn't spawn update helper: {e}"))?;
 
-        Ok(())
+        Ok(true)
     }
 }
 

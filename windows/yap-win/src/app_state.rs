@@ -728,10 +728,13 @@ impl AppController {
                     let d = self.dispatcher.clone();
                     self.rt.spawn(async move {
                         match updater::download_and_install(&release).await {
-                            Ok(()) => {
+                            Ok(true) => {
                                 // Cleanly close YapUI, remove tray icon, and exit so the installer
                                 // can upgrade both yap.exe and ui\YapUI.exe without locked files.
                                 d.send(AppMsg::Event(YapEvent::Quit));
+                            }
+                            Ok(false) => {
+                                d.send(AppMsg::UpdateStateChanged(UpdateState::Available(release)));
                             }
                             Err(err) => {
                                 d.send(AppMsg::UpdateStateChanged(UpdateState::Failed(err)));

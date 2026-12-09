@@ -155,7 +155,12 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
         updateState = .installing("Downloading v\(release.version)…")
         Task { @MainActor [weak self] in
             do {
-                try await UpdateChecker.downloadAndInstall(release)
+                let launched = try await UpdateChecker.downloadAndInstall(release) { status in
+                    self?.updateState = .installing(status)
+                }
+                if !launched {
+                    self?.updateState = .available(release)
+                }
             } catch {
                 self?.updateState = .failed(error.localizedDescription)
             }

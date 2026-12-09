@@ -1,6 +1,4 @@
-const REPO_URL = "https://github.com/mohiwalla/yap"
-const RELEASE_URL =
-  "https://github.com/mohiwalla/yap/releases/tag/v0.3.1"
+import { RELEASE_URL, REPO_URL, VERSION } from "@/lib/release"
 
 export function SiteFooter() {
   return (
@@ -28,7 +26,7 @@ export function SiteFooter() {
             rel="noreferrer"
             className="transition-colors hover:text-foreground"
           >
-            v0.3.1 Release
+            {VERSION} Release
           </a>
           <a
             href={REPO_URL}

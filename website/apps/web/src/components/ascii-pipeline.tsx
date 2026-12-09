@@ -25,7 +25,7 @@ const SHADE_STEPS = ["░", "▒", "▓"]
 const ARCHITECTURE_NOTES = [
   {
     title: "AirPods stay in crisp stereo",
-    body: "Pin your MacBook or desk mic so dictating never drops your Bluetooth headphones into muddy call mode.",
+    body: "Pin your laptop or desk mic so dictating never drops your Bluetooth headphones into muddy call mode.",
   },
   {
     title: "Never overwrites your clipboard",
@@ -37,7 +37,7 @@ const ARCHITECTURE_NOTES = [
   },
   {
     title: "Works offline automatically",
-    body: "Streams live while you're online, and switches silently to macOS's built-in on-device speech when you're not.",
+    body: "Streams live while you're online, and on macOS switches silently to Apple's built-in on-device speech when you're not.",
   },
 ]
 

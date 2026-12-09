@@ -284,8 +284,8 @@ export function Benchmarks() {
               Benchmarked against Wispr Flow.
             </h2>
             <p className="mt-2.5 text-[15px] leading-[1.6] text-muted-foreground">
-              Dictation lives in your menu bar all day. Hover or select any
-              metric to compare the real scale.
+              Dictation lives in your menu bar all day. Measured on macOS
+              (Apple M4)—hover or select any metric to compare the real scale.
             </p>
           </div>
 

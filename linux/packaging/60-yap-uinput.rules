@@ -1,0 +1,4 @@
+# Grants the logged-in user write access to /dev/uinput so Yap can paste via a
+# silent virtual Ctrl+V instead of the XDG RemoteDesktop portal dialog.
+# KDE Connect ships the same standard uaccess rule.
+KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"

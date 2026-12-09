@@ -1,0 +1,19 @@
+[Desktop Entry]
+Type=Application
+Name=Yap
+GenericName=Voice Dictation
+Comment=Lightweight native voice dictation for Linux
+Exec=yap
+Icon=io.github.mohiwalla.yap
+Terminal=false
+Categories=AudioVideo;Utility;Accessibility;
+X-KDE-autostart-phase=2
+Actions=History;Settings;
+
+[Desktop Action History]
+Name=Open History
+Exec=yap --window history
+
+[Desktop Action Settings]
+Name=Settings
+Exec=yap --window settings

@@ -3,6 +3,9 @@
 build/
 dist/
 windows/target/
+linux/target/
+crates/target/
+crates/yap-core/target/
 windows/YapUI/bin/
 windows/YapUI/obj/
 *.app

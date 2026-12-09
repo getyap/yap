@@ -1,0 +1,38 @@
+# Maintainer: Kamal Mohiwalla <kamal@mohiwalla.com>
+pkgname=yap
+pkgver=0.5.0
+pkgrel=1
+pkgdesc="Lightweight native voice dictation for Linux (KDE Plasma 6 Wayland)"
+arch=('x86_64')
+url="https://github.com/mohiwalla/yap"
+license=('MIT')
+depends=(
+    'qt6-base'
+    'qt6-declarative'
+    'kirigami'
+    'qqc2-desktop-style'
+    'pipewire'
+    'pipewire-pulse'
+    'wl-clipboard'
+    'libnotify'
+)
+makedepends=('cargo' 'clang')
+source=("$pkgname-$pkgver.tar.gz::https://github.com/mohiwalla/yap/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+    cd "$srcdir/yap-$pkgver"
+    cargo build --manifest-path linux/Cargo.toml --release --locked
+}
+
+package() {
+    cd "$srcdir/yap-$pkgver"
+    install -Dm755 linux/target/release/yap "$pkgdir/usr/bin/yap"
+    install -Dm644 linux/packaging/io.github.mohiwalla.yap.desktop \
+        "$pkgdir/usr/share/applications/io.github.mohiwalla.yap.desktop"
+    install -Dm644 linux/yap-linux/assets/icon.png \
+        "$pkgdir/usr/share/icons/hicolor/512x512/apps/io.github.mohiwalla.yap.png"
+    install -Dm644 linux/packaging/60-yap-uinput.rules \
+        "$pkgdir/usr/lib/udev/rules.d/60-yap-uinput.rules"
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

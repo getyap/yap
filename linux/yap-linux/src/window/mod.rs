@@ -1,0 +1,113 @@
+//! Native KDE Plasma 6 Kirigami window (`yap --window [history|settings|about]`).
+//!
+//! Runs in its own process so the background dictation daemon stays tiny (~5 MB RSS)
+//! and never loads Qt unless the user opens the window. A second invocation activates
+//! the running window over D-Bus and switches to the requested page.
+
+mod app;
+mod model;
+
+use std::sync::OnceLock;
+
+use anyhow::Result;
+use zbus::fdo::{RequestNameFlags, RequestNameReply};
+
+use crate::backend::desktop;
+use crate::config;
+
+const BUS_NAME: &str = "io.github.mohiwalla.yap.Window";
+const PATH: &str = "/io/github/mohiwalla/yap/Window";
+
+static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+
+pub(crate) fn runtime() -> &'static tokio::runtime::Runtime {
+    RUNTIME.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("tokio runtime for Yap window")
+    })
+}
+
+/// Launches the window process from the daemon without blocking.
+pub fn open(tab: &str) {
+    let tab = normalize_tab(tab).to_string();
+    match config::current_exe_clean().and_then(|exe| {
+        std::process::Command::new(exe)
+            .args(["--window", &tab])
+            .spawn()
+            .map_err(Into::into)
+    }) {
+        Ok(mut child) => {
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        }
+        Err(e) => desktop::notify("Couldn't open Yap", &format!("{e:#}")),
+    }
+}
+
+fn normalize_tab(tab: &str) -> &'static str {
+    match tab.to_ascii_lowercase().as_str() {
+        "settings" => "settings",
+        "about" => "about",
+        _ => "history",
+    }
+}
+
+struct Service;
+
+#[zbus::interface(name = "io.github.mohiwalla.yap.Window")]
+impl Service {
+    fn activate(&self, tab: &str) {
+        app::ffi::activate_window(normalize_tab(tab));
+    }
+}
+
+#[zbus::proxy(
+    interface = "io.github.mohiwalla.yap.Window",
+    default_service = "io.github.mohiwalla.yap.Window",
+    default_path = "/io/github/mohiwalla/yap/Window"
+)]
+trait Window {
+    fn activate(&self, tab: &str) -> zbus::Result<()>;
+}
+
+/// Runs the Qt/Kirigami window, or raises & switches tabs in the existing window.
+pub fn run(initial_tab: &str) -> Result<()> {
+    let tab = normalize_tab(initial_tab);
+    let _bus = match runtime().block_on(claim()) {
+        Ok(Some(conn)) => conn,
+        Ok(None) => {
+            return runtime().block_on(async {
+                let conn = zbus::Connection::session().await?;
+                WindowProxy::new(&conn).await?.activate(tab).await?;
+                Ok(())
+            });
+        }
+        Err(e) => return Err(e),
+    };
+
+    cxx_qt::init_crate!(cxx_qt_lib);
+    cxx_qt::init_qml_module!("io.github.mohiwalla.yap");
+    match app::ffi::run_window(tab) {
+        0 => Ok(()),
+        code => anyhow::bail!("Yap window exited with code {code}"),
+    }
+}
+
+async fn claim() -> Result<Option<zbus::Connection>> {
+    let conn = zbus::connection::Builder::session()?
+        .serve_at(PATH, Service)?
+        .build()
+        .await?;
+    match conn
+        .request_name_with_flags(BUS_NAME, RequestNameFlags::DoNotQueue.into())
+        .await
+    {
+        Ok(RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner) => Ok(Some(conn)),
+        Ok(_) | Err(zbus::Error::NameTaken) => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}

@@ -127,7 +127,9 @@ jobs:
           workspaces: windows -> target
 
       - name: Run unit tests
-        run: cargo test --manifest-path windows/Cargo.toml
+        run: |
+          cargo test --manifest-path crates/yap-core/Cargo.toml
+          cargo test --manifest-path windows/Cargo.toml
 
       - name: Build release binary
         run: cargo build --manifest-path windows/Cargo.toml --release
@@ -170,8 +172,83 @@ jobs:
           path: dist/yap-v${{ steps.ver.outputs.version }}-windows-x64-setup.exe
           if-no-files-found: error
 
+  build-linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Determine version
+        id: ver
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            echo "version=${{ inputs.version }}" >> "$GITHUB_OUTPUT"
+            echo "tag=v${{ inputs.version }}" >> "$GITHUB_OUTPUT"
+          else
+            TAG="${GITHUB_REF_NAME}"
+            echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+            echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Stamp workspace version
+        run: |
+          VER="${{ steps.ver.outputs.version }}"
+          sed -i -E "s/^version = \"[^\"]+\"/version = \"${VER}\"/" linux/Cargo.toml
+          sed -i -E "s/^version = \"[^\"]+\"/version = \"${VER}\"/" crates/yap-core/Cargo.toml
+
+      - name: Install Qt6 and build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            pkg-config \
+            qt6-base-dev \
+            qt6-declarative-dev \
+            qt6-declarative-dev-tools \
+            libgl1-mesa-dev
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: linux -> target
+
+      - name: Run unit tests
+        env:
+          QMAKE: /usr/bin/qmake6
+        run: |
+          cargo test --manifest-path crates/yap-core/Cargo.toml
+          cargo test --manifest-path linux/Cargo.toml
+
+      - name: Build and package Linux release tarball
+        env:
+          QMAKE: /usr/bin/qmake6
+        run: |
+          VER="${{ steps.ver.outputs.version }}"
+          cargo build --manifest-path linux/Cargo.toml --release
+          strip linux/target/release/yap || true
+
+          STAGE="dist/yap-v${VER}-linux-x86_64"
+          mkdir -p "$STAGE"
+          install -m755 linux/target/release/yap "$STAGE/yap"
+          install -m644 linux/packaging/io.github.mohiwalla.yap.desktop "$STAGE/io.github.mohiwalla.yap.desktop"
+          install -m644 linux/packaging/60-yap-uinput.rules "$STAGE/60-yap-uinput.rules"
+          install -m644 linux/yap-linux/assets/icon.png "$STAGE/icon.png"
+          install -m755 linux/install.sh "$STAGE/install.sh"
+          install -m644 LICENSE "$STAGE/LICENSE"
+          tar -C dist -czf "dist/yap-v${VER}-linux-x86_64.tar.gz" "yap-v${VER}-linux-x86_64"
+          ls -lh "dist/yap-v${VER}-linux-x86_64.tar.gz"
+
+      - name: Upload Linux build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-assets
+          path: dist/yap-v${{ steps.ver.outputs.version }}-linux-x86_64.tar.gz
+          if-no-files-found: error
+
   publish-release:
-    needs: [build-macos, build-windows]
+    needs: [build-macos, build-windows, build-linux]
     runs-on: ubuntu-latest
     steps:
       - name: Download all platform build artifacts
@@ -187,6 +264,7 @@ jobs:
           test -f "release-assets/yap-macos.zip"
           test -f "release-assets/yap-v${VER}.dmg"
           test -f "release-assets/yap-v${VER}-windows-x64-setup.exe"
+          test -f "release-assets/yap-v${VER}-linux-x86_64.tar.gz"
 
       - name: Publish GitHub Release atomically
         env:
@@ -198,6 +276,7 @@ jobs:
             "release-assets/yap-macos.zip"
             "release-assets/yap-v${VER}.dmg"
             "release-assets/yap-v${VER}-windows-x64-setup.exe"
+            "release-assets/yap-v${VER}-linux-x86_64.tar.gz"
           )
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
             gh release upload "$TAG" "${ASSETS[@]}" --repo "${{ github.repository }}" --clobber

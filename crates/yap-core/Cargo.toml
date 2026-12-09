@@ -1,9 +1,9 @@
 [package]
 name = "yap-core"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-repository.workspace = true
+version = "0.5.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/mohiwalla/yap"
 
 [dependencies]
 base64 = "0.22"

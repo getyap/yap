@@ -3,11 +3,13 @@ name: Windows CI
 on:
   push:
     paths:
+      - 'crates/**'
       - 'windows/**'
       - 'scripts/yap-installer.iss'
       - '.github/workflows/windows-ci.yml'
   pull_request:
     paths:
+      - 'crates/**'
       - 'windows/**'
       - 'scripts/yap-installer.iss'
       - '.github/workflows/windows-ci.yml'
@@ -28,7 +30,9 @@ jobs:
           workspaces: windows -> target
 
       - name: Run unit tests
-        run: cargo test --manifest-path windows/Cargo.toml
+        run: |
+          cargo test --manifest-path crates/yap-core/Cargo.toml
+          cargo test --manifest-path windows/Cargo.toml
 
       - name: Build release binary
         run: cargo build --manifest-path windows/Cargo.toml --release

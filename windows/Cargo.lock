@@ -1849,7 +1849,7 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
 name = "yap-core"
-version = "0.4.5"
+version = "0.5.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1858,7 +1858,6 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
- "tempfile",
  "thiserror",
  "tiny-skia",
  "tokio",
@@ -1867,7 +1866,7 @@ dependencies = [
 
 [[package]]
 name = "yap-win"
-version = "0.4.5"
+version = "0.5.0"
 dependencies = [
  "chrono",
  "reqwest",

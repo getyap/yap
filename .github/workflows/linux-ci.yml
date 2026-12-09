@@ -1,0 +1,54 @@
+name: Linux CI
+
+on:
+  push:
+    paths:
+      - 'crates/**'
+      - 'linux/**'
+      - '.github/workflows/linux-ci.yml'
+  pull_request:
+    paths:
+      - 'crates/**'
+      - 'linux/**'
+      - '.github/workflows/linux-ci.yml'
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Qt6 and build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            pkg-config \
+            qt6-base-dev \
+            qt6-declarative-dev \
+            qt6-declarative-dev-tools \
+            libgl1-mesa-dev
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: linux -> target
+
+      - name: Run shared core and Linux unit tests
+        env:
+          QMAKE: /usr/bin/qmake6
+        run: |
+          cargo test --manifest-path crates/yap-core/Cargo.toml
+          cargo test --manifest-path linux/Cargo.toml
+
+      - name: Build Linux release binary
+        env:
+          QMAKE: /usr/bin/qmake6
+        run: cargo build --manifest-path linux/Cargo.toml --release
+
+      - name: Print binary size
+        run: ls -lh linux/target/release/yap

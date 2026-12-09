@@ -1,8 +1,8 @@
 # Yap
 
-Lightweight native macOS & Windows dictation app written in pure Swift/AppKit (macOS) and Rust/Win32 + WinUI 3 (Windows) — built as a fast, zero-Electron replacement for Wispr Flow.
+Lightweight native macOS, Windows & Linux dictation app written in pure Swift/AppKit (macOS), Rust/Win32 + WinUI 3 (Windows), and Rust/Wayland + Qt6/Kirigami (Linux / KDE Plasma 6) — built as a fast, zero-Electron replacement for Wispr Flow.
 
-Hold <kbd>Fn</kbd> on macOS or <kbd>Right Ctrl</kbd> on Windows (or any combo you bind) to dictate, release to paste at your cursor—or tap your hands-free shortcut mid-hold to lock in without dropping a word.
+Hold <kbd>Fn</kbd> on macOS, <kbd>Right Ctrl</kbd> on Windows, or <kbd>Ctrl+Space</kbd> on Linux (or any combo you bind) to dictate, release to paste at your cursor—or tap your hands-free shortcut (`Fn+Space` / `Ctrl+Space` / `Ctrl+Shift+Space`) to lock in without dropping a word.
 
 ## Features
 
@@ -39,6 +39,11 @@ Measured live on the same Apple M4 MacBook (16 GB unified memory, macOS 27.3) us
 
 - **macOS:** Download `yap-vX.Y.Z.dmg` from [Releases](https://github.com/mohiwalla/yap/releases), drag `Yap.app` to **Applications**, and launch it.
 - **Windows (10/11 x64):** Download `yap-vX.Y.Z-windows-x64-setup.exe` (per-user installer, no admin required) from [Releases](https://github.com/mohiwalla/yap/releases). Default shortcuts are **Right Ctrl** (push-to-talk), **Ctrl+Space** (hands-free / mid-hold lock-in), and **Ctrl+Alt+V** (paste last).
+- **Linux (KDE Plasma 6 Wayland & compatible desktops, x86_64):**
+  ```sh
+  curl -fsSL https://raw.githubusercontent.com/mohiwalla/yap/main/linux/install.sh | bash
+  ```
+  Or download `yap-vX.Y.Z-linux-x86_64.tar.gz` from [Releases](https://github.com/mohiwalla/yap/releases) (Arch users can also build with `linux/packaging/arch/PKGBUILD`). Default KDE shortcuts are **Ctrl+Space** (push-to-talk), **Ctrl+Shift+Space** (hands-free / mid-hold lock-in), **Ctrl+Alt+V** (paste last), and **Esc** (cancel/dismiss while HUD is visible), all customizable in **System Settings → Shortcuts → Yap**. On non-KDE desktops, bind `yap --toggle` in your desktop's shortcut settings.
 
 ### Build from source
 
@@ -70,6 +75,15 @@ dotnet publish windows/YapUI/YapUI.csproj -c Release -r win-x64 -o windows/YapUI
 iscc /DAppVersion=0.4.0 scripts\yap-installer.iss
 ```
 
+#### Linux (KDE Plasma 6 Wayland)
+
+Requires PipeWire (`pw-record`, `pw-play`, `pactl`), `wl-clipboard`, Qt6 + Kirigami (`qt6-base`, `qt6-declarative`, `kirigami`, `qqc2-desktop-style`), and Rust (`cargo`).
+
+```sh
+cargo build --manifest-path linux/Cargo.toml --release
+./linux/install.sh --local ./linux/target/release/yap
+```
+
 ## Releases & Notarization
 
 ```sh
@@ -90,8 +104,14 @@ Pushing a `v*` tag also triggers [.github/workflows/release.yml](.github/workflo
 # macOS
 swift run YapTests
 
-# Windows / cross-platform Rust core
+# Shared Rust core
+cargo test --manifest-path crates/yap-core/Cargo.toml
+
+# Windows
 cargo test --manifest-path windows/Cargo.toml
+
+# Linux
+cargo test --manifest-path linux/Cargo.toml
 ```
 
 ## License

@@ -14,7 +14,53 @@ internal static class WindowHelpers
     private static extern bool SetForegroundWindow(IntPtr hWnd);
 
     [DllImport("user32.dll")]
+    private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsIconic(IntPtr hWnd);
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int dwAttribute, ref int pvAttribute, int cbAttribute);
+
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GetCurrentProcess();
+
+    [DllImport("kernel32.dll")]
+    private static extern bool SetProcessWorkingSetSize(IntPtr hProcess, IntPtr dwMinimumWorkingSetSize, IntPtr dwMaximumWorkingSetSize);
+
+    [DllImport("user32.dll")]
     private static extern short GetAsyncKeyState(int vKey);
+
+    private const int DwmwaCloak = 13;
+    private const int SwRestore = 9;
+
+    public static AppWindow GetAppWindow(Window window)
+    {
+        var hwnd = WindowNative.GetWindowHandle(window);
+        var windowId = Win32Interop.GetWindowIdFromWindow(hwnd);
+        return AppWindow.GetFromWindowId(windowId);
+    }
+
+    public static void SetCloaked(Window window, bool cloaked)
+    {
+        try
+        {
+            var hwnd = WindowNative.GetWindowHandle(window);
+            int val = cloaked ? 1 : 0;
+            _ = DwmSetWindowAttribute(hwnd, DwmwaCloak, ref val, sizeof(int));
+        }
+        catch { }
+    }
+
+    public static void TrimWorkingSet()
+    {
+        try
+        {
+            GC.Collect(2, GCCollectionMode.Optimized, blocking: false);
+            _ = SetProcessWorkingSetSize(GetCurrentProcess(), new IntPtr(-1), new IntPtr(-1));
+        }
+        catch { }
+    }
 
     public static void ConfigureWindow(Window window, int logicalWidth, int logicalHeight, bool resizable, bool maximizable)
     {
@@ -49,8 +95,31 @@ internal static class WindowHelpers
     public static void BringToFront(Window window)
     {
         var hwnd = WindowNative.GetWindowHandle(window);
+        var appWindow = GetAppWindow(window);
+        appWindow.IsShownInSwitchers = true;
+        SetCloaked(window, false);
+        if (!appWindow.IsVisible)
+        {
+            appWindow.Show();
+        }
+        if (IsIconic(hwnd))
+        {
+            ShowWindow(hwnd, SwRestore);
+        }
         SetForegroundWindow(hwnd);
         window.Activate();
+    }
+
+    public static void HideAndTrim(Window window)
+    {
+        try
+        {
+            var appWindow = GetAppWindow(window);
+            appWindow.Hide();
+            SetCloaked(window, false);
+        }
+        catch { }
+        TrimWorkingSet();
     }
 
     public static BitmapImage? LoadAppLogo()

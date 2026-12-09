@@ -78,6 +78,7 @@ pub enum AppMsg {
     HudVisibility(bool),
     UpdateStateChanged(UpdateState),
     OpenWindow(Option<MainTab>),
+    PrewarmUi,
     PollDevices,
 }
 
@@ -204,6 +205,13 @@ impl AppController {
 
         if !controller.config.has_completed_onboarding {
             controller.open_onboarding_window();
+        } else {
+            // Pre-warm WinUI 3 off-screen ~1.2s after startup so tray/taskbar opens are instant.
+            let d_warm = controller.dispatcher.clone();
+            controller.rt.spawn(async move {
+                tokio::time::sleep(Duration::from_millis(1200)).await;
+                d_warm.send(AppMsg::PrewarmUi);
+            });
         }
 
         // Silent background update check ~6s after startup so users get notified
@@ -325,6 +333,9 @@ impl AppController {
             }
             AppMsg::OpenWindow(tab) => {
                 self.open_main_window(tab);
+            }
+            AppMsg::PrewarmUi => {
+                self.ui_ipc.prewarm();
             }
             AppMsg::PollDevices => {
                 let prev_devices = self.audio_devices.devices();

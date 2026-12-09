@@ -17,8 +17,10 @@ public sealed class IpcClient : IDisposable
     public event Action<StateSnapshot>? StateReceived;
     public event Action<string>? NavigateReceived;
     public event Action? CloseReceived;
+    public event Action? DaemonDisconnected;
 
     public StateSnapshot LatestState { get; private set; } = new();
+    public bool HasReceivedState { get; private set; }
 
     public void Start()
     {
@@ -67,6 +69,12 @@ public sealed class IpcClient : IDisposable
                     if (string.IsNullOrWhiteSpace(line)) continue;
                     DispatchMessage(line);
                 }
+
+                // Pipe connected previously and hit EOF — daemon exited or restarted.
+                if (!ct.IsCancellationRequested)
+                {
+                    DaemonDisconnected?.Invoke();
+                }
             }
             catch (OperationCanceledException)
             {
@@ -110,6 +118,7 @@ public sealed class IpcClient : IDisposable
                     if (snap is not null)
                     {
                         LatestState = snap;
+                        HasReceivedState = true;
                         StateReceived?.Invoke(snap);
                     }
                     break;

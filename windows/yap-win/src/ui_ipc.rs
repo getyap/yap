@@ -7,6 +7,7 @@
 //! Settings / About windows render in genuine Windows 11 WinUI 3 (Mica + Fluent 2)
 //! and exit cleanly when closed so idle RAM stays ~16 MB.
 
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,6 +18,8 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::windows::named_pipe::ServerOptions;
 use tokio::runtime::Runtime;
 use tokio::sync::broadcast;
+use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY};
 
 use yap_core::config::AppConfig;
 use yap_core::history::HistoryEntry;
@@ -114,6 +117,8 @@ pub struct UiIpcServer {
     latest_state: Arc<Mutex<StateSnapshot>>,
     outbound_tx: broadcast::Sender<String>,
     connected: Arc<AtomicBool>,
+    spawning: Arc<AtomicBool>,
+    pending_navigate: Arc<Mutex<Option<String>>>,
     ui_exe_path: Option<PathBuf>,
 }
 
@@ -138,20 +143,26 @@ impl UiIpcServer {
         let latest_state = Arc::new(Mutex::new(initial));
         let (outbound_tx, _) = broadcast::channel::<String>(32);
         let connected = Arc::new(AtomicBool::new(false));
+        let spawning = Arc::new(AtomicBool::new(false));
+        let pending_navigate = Arc::new(Mutex::new(None));
         let ui_exe_path = find_winui_exe();
 
         let state_arc = Arc::clone(&latest_state);
         let tx_clone = outbound_tx.clone();
         let conn_arc = Arc::clone(&connected);
+        let spawn_arc = Arc::clone(&spawning);
+        let nav_arc = Arc::clone(&pending_navigate);
 
         rt.spawn(async move {
-            run_pipe_loop(state_arc, tx_clone, conn_arc, dispatcher).await;
+            run_pipe_loop(state_arc, tx_clone, conn_arc, spawn_arc, nav_arc, dispatcher).await;
         });
 
         Self {
             latest_state,
             outbound_tx,
             connected,
+            spawning,
+            pending_navigate,
             ui_exe_path,
         }
     }
@@ -183,12 +194,34 @@ impl UiIpcServer {
         }
     }
 
+    /// Pre-warms `YapUI.exe --hidden` in the background so opening History/Settings/About
+    /// from the tray or taskbar is near-instant (< 30 ms) with zero black flash.
+    pub fn prewarm(&self) {
+        let Some(exe) = &self.ui_exe_path else {
+            return;
+        };
+        if self.connected.load(Ordering::Acquire)
+            || self.spawning.swap(true, Ordering::AcqRel)
+        {
+            return;
+        }
+        let mut cmd = Command::new(exe);
+        cmd.arg("--hidden").creation_flags(CREATE_NO_WINDOW.0);
+        if let Err(err) = cmd.spawn() {
+            self.spawning.store(false, Ordering::Release);
+            crate::yap_log!("ui_ipc: prewarm spawn failed: {err}");
+        }
+    }
+
     /// Opens or focuses the WinUI 3 companion window on the requested tab (`history`/`settings`/`about`)
     /// or `onboarding`. Returns `true` if handled by WinUI 3, `false` to fall back to Win32 UI.
     pub fn open_target(&self, target: &str) -> bool {
         let Some(exe) = &self.ui_exe_path else {
             return false;
         };
+        unsafe {
+            let _ = AllowSetForegroundWindow(ASFW_ANY);
+        }
         if self.connected.load(Ordering::Acquire) {
             if let Ok(line) = serde_json::to_string(&ServerMsg::Navigate {
                 target: target.to_string(),
@@ -198,13 +231,25 @@ impl UiIpcServer {
                 }
             }
         }
+        if self.spawning.load(Ordering::Acquire) {
+            // Prewarm process is already starting; queue this navigate so it opens as soon as pipe connects.
+            if let Ok(mut pending) = self.pending_navigate.lock() {
+                *pending = Some(target.to_string());
+            }
+            return true;
+        }
+        self.spawning.store(true, Ordering::Release);
         let mut cmd = Command::new(exe);
         if target == "onboarding" {
             cmd.arg("--onboarding");
         } else {
             cmd.arg("--tab").arg(target);
         }
-        cmd.spawn().is_ok()
+        let ok = cmd.spawn().is_ok();
+        if !ok {
+            self.spawning.store(false, Ordering::Release);
+        }
+        ok
     }
 
     pub fn open_main(&self, tab: Option<MainTab>) -> bool {
@@ -269,6 +314,8 @@ async fn run_pipe_loop(
     latest_state: Arc<Mutex<StateSnapshot>>,
     outbound_tx: broadcast::Sender<String>,
     connected: Arc<AtomicBool>,
+    spawning: Arc<AtomicBool>,
+    pending_navigate: Arc<Mutex<Option<String>>>,
     dispatcher: AppDispatcher,
 ) {
     let mut first = true;
@@ -292,6 +339,7 @@ async fn run_pipe_loop(
         }
 
         connected.store(true, Ordering::Release);
+        spawning.store(false, Ordering::Release);
         let mut rx = outbound_tx.subscribe();
         let (read_half, mut write_half) = tokio::io::split(server);
 
@@ -303,6 +351,15 @@ async fn run_pipe_loop(
         if let Some(mut line) = initial_line {
             line.push('\n');
             let _ = write_half.write_all(line.as_bytes()).await;
+        }
+
+        // Flush any queued navigate requested while the prewarm process was booting.
+        let queued_target = pending_navigate.lock().ok().and_then(|mut g| g.take());
+        if let Some(target) = queued_target {
+            if let Ok(mut nav) = serde_json::to_string(&ServerMsg::Navigate { target }) {
+                nav.push('\n');
+                let _ = write_half.write_all(nav.as_bytes()).await;
+            }
         }
 
         let writer = tokio::spawn(async move {

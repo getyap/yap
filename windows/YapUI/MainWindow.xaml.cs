@@ -105,6 +105,11 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    public void PrepareForHide()
+    {
+        StopShortcutCapture();
+    }
+
     public void SelectTab(string tab)
     {
         var item = tab switch

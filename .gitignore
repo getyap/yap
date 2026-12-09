@@ -6,6 +6,7 @@ windows/target/
 linux/target/
 crates/target/
 crates/yap-core/target/
+.qmlls.ini
 windows/YapUI/bin/
 windows/YapUI/obj/
 *.app

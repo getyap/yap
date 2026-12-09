@@ -251,6 +251,8 @@ jobs:
     needs: [build-macos, build-windows, build-linux]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+
       - name: Download all platform build artifacts
         uses: actions/download-artifact@v4
         with:
@@ -266,6 +268,24 @@ jobs:
           test -f "release-assets/yap-v${VER}-windows-x64-setup.exe"
           test -f "release-assets/yap-v${VER}-linux-x86_64.tar.gz"
 
+      - name: Extract release notes from CHANGELOG.md
+        id: notes
+        run: |
+          TAG="${{ needs.build-macos.outputs.tag }}"
+          if [[ -f CHANGELOG.md ]]; then
+            awk -v tag="$TAG" '
+              $0 == "## " tag { found=1; next }
+              /^## / && found { exit }
+              found { print }
+            ' CHANGELOG.md | sed '/./,$!d' > release-notes.md
+          fi
+          if [[ -s release-notes.md ]]; then
+            echo "has_notes=true" >> "$GITHUB_OUTPUT"
+            cat release-notes.md
+          else
+            echo "has_notes=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Publish GitHub Release atomically
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -280,9 +300,19 @@ jobs:
           )
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
             gh release upload "$TAG" "${ASSETS[@]}" --repo "${{ github.repository }}" --clobber
+            if [[ "${{ steps.notes.outputs.has_notes }}" == "true" ]]; then
+              gh release edit "$TAG" --repo "${{ github.repository }}" --notes-file release-notes.md
+            fi
           else
-            gh release create "$TAG" "${ASSETS[@]}" \
-              --repo "${{ github.repository }}" \
-              --title "Yap ${TAG}" \
-              --generate-notes
+            if [[ "${{ steps.notes.outputs.has_notes }}" == "true" ]]; then
+              gh release create "$TAG" "${ASSETS[@]}" \
+                --repo "${{ github.repository }}" \
+                --title "Yap ${TAG}" \
+                --notes-file release-notes.md
+            else
+              gh release create "$TAG" "${ASSETS[@]}" \
+                --repo "${{ github.repository }}" \
+                --title "Yap ${TAG}" \
+                --generate-notes
+            fi
           fi

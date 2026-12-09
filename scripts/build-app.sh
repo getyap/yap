@@ -5,7 +5,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APP_NAME="Yap"
 BIN_NAME="yap"
 BUNDLE_ID="io.github.mohiwalla.yap"
-VERSION="${YAP_VERSION:-0.4.0}"
+VERSION="${YAP_VERSION:-0.4.1}"
 APP_DIR="$ROOT/dist/$APP_NAME.app"
 
 echo "Building release binary..."

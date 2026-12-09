@@ -15,6 +15,12 @@ REPO="mohiwalla/yap"
 APP_ID="io.github.mohiwalla.yap"
 MODE="system"
 LOCAL_BIN=""
+TMP_DIR=""
+
+cleanup() {
+    [[ -n "$TMP_DIR" ]] && rm -rf "$TMP_DIR"
+}
+trap cleanup EXIT
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -72,9 +78,8 @@ main() {
     arch="$(uname -m)"
     [[ "$arch" == "x86_64" ]] || die "prebuilt Linux binaries currently target x86_64 (detected: $arch)"
 
-    local tmp
-    tmp="$(mktemp -d)"
-    trap 'rm -rf "$tmp"' EXIT
+    TMP_DIR="$(mktemp -d)"
+    local tmp="$TMP_DIR"
 
     local bin_src desktop_src icon_src udev_src
 

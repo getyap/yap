@@ -1069,8 +1069,7 @@ private struct AboutView: View {
                         .resizable()
                         .interpolation(.high)
                         .aspectRatio(contentMode: .fit)
-                        .frame(width: 76, height: 76)
-                        .clipShape(RoundedRectangle(cornerRadius: 17, style: .continuous))
+                        .frame(width: 78, height: 78)
                         .shadow(color: .black.opacity(0.28), radius: 10, y: 4)
                 } else {
                     Image(systemName: "waveform")

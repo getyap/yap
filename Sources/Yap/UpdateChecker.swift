@@ -2,7 +2,8 @@ import AppKit
 import Foundation
 
 /// Lightweight native GitHub Releases updater (zero external frameworks).
-/// Checks `mohiwalla/yap` releases and can download, replace, and relaunch `Yap.app`.
+/// Checks `mohiwalla/yap` releases and can download, replace, and relaunch `Yap.app`
+/// directly from the release `.dmg` (or `.zip` fallback).
 @MainActor
 final class UpdateChecker {
     static let repo = "mohiwalla/yap"
@@ -10,7 +11,7 @@ final class UpdateChecker {
     struct ReleaseInfo: Equatable, Sendable {
         let version: String
         let htmlURL: URL
-        let zipAssetURL: URL?
+        let downloadAssetURL: URL?
         let notes: String
     }
 
@@ -24,7 +25,7 @@ final class UpdateChecker {
     }
 
     static var currentVersion: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.5.0"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.5.1"
     }
 
     static func checkForUpdates() async -> State {
@@ -63,15 +64,18 @@ final class UpdateChecker {
             }
 
             if isNewer(remote: remoteVer, than: currentVersion) {
-                guard let zipAsset = release.assets.first(where: { $0.name.lowercased().hasSuffix(".zip") })
-                    .flatMap({ URL(string: $0.browser_download_url) }) else {
-                    // Don't advertise a release on macOS until its macOS .zip asset is published.
+                let dmgAsset = release.assets.first(where: { $0.name.lowercased().hasSuffix(".dmg") })
+                    .flatMap({ URL(string: $0.browser_download_url) })
+                let zipAsset = release.assets.first(where: { $0.name.lowercased().hasSuffix(".zip") })
+                    .flatMap({ URL(string: $0.browser_download_url) })
+                guard let assetURL = dmgAsset ?? zipAsset else {
+                    // Don't advertise a release on macOS until its macOS installer asset is published.
                     return .upToDate(current: currentVersion)
                 }
                 let info = ReleaseInfo(
                     version: remoteVer,
                     htmlURL: htmlURL,
-                    zipAssetURL: zipAsset,
+                    downloadAssetURL: assetURL,
                     notes: release.body ?? ""
                 )
                 return .available(info)
@@ -83,48 +87,97 @@ final class UpdateChecker {
         }
     }
 
-    /// Downloads the release zip, replaces the installed `.app`, and relaunches Yap.
+    /// Downloads the release `.dmg` (or `.zip`), replaces the installed `.app`, and relaunches Yap.
     /// Returns `true` if the self-update helper was launched (app is terminating), or `false` if it opened the release page instead.
     @discardableResult
     static func downloadAndInstall(
         _ release: ReleaseInfo,
         onStatus: (@MainActor (String) -> Void)? = nil
     ) async throws -> Bool {
-        guard let zipURL = release.zipAssetURL else {
+        guard let assetURL = release.downloadAssetURL else {
             NSWorkspace.shared.open(release.htmlURL)
             return false
         }
 
+        let isDmg = assetURL.pathExtension.lowercased() == "dmg"
         let tmpDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("yap-update-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
-        let zipPath = tmpDir.appendingPathComponent("yap.zip")
+        let archivePath = tmpDir.appendingPathComponent(isDmg ? "yap.dmg" : "yap.zip")
 
         onStatus?("Downloading v\(release.version)…")
-        let (downloadedURL, resp) = try await URLSession.shared.download(from: zipURL)
+        let (downloadedURL, resp) = try await URLSession.shared.download(from: assetURL)
         if let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             throw NSError(domain: "UpdateChecker", code: http.statusCode, userInfo: [
                 NSLocalizedDescriptionKey: "Download failed (HTTP \(http.statusCode))"
             ])
         }
-        try FileManager.default.moveItem(at: downloadedURL, to: zipPath)
+        try FileManager.default.moveItem(at: downloadedURL, to: archivePath)
 
-        // Unpack using ditto (preserves macOS bundle metadata and code signatures).
         onStatus?("Unpacking v\(release.version)…")
         let extractDir = tmpDir.appendingPathComponent("extracted", isDirectory: true)
         try FileManager.default.createDirectory(at: extractDir, withIntermediateDirectories: true)
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
-        proc.arguments = ["-xk", zipPath.path, extractDir.path]
-        try proc.run()
-        proc.waitUntilExit()
-        guard proc.terminationStatus == 0 else {
-            throw NSError(domain: "UpdateChecker", code: Int(proc.terminationStatus), userInfo: [
-                NSLocalizedDescriptionKey: "Couldn't unpack update archive."
-            ])
+        let candidateApp = extractDir.appendingPathComponent("Yap.app")
+
+        if isDmg {
+            let mountDir = tmpDir.appendingPathComponent("mnt", isDirectory: true)
+            try FileManager.default.createDirectory(at: mountDir, withIntermediateDirectories: true)
+            let attach = Process()
+            attach.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
+            attach.arguments = [
+                "attach", archivePath.path,
+                "-nobrowse", "-readonly", "-noverify",
+                "-mountpoint", mountDir.path
+            ]
+            attach.standardOutput = FileHandle.nullDevice
+            attach.standardError = FileHandle.nullDevice
+            try attach.run()
+            attach.waitUntilExit()
+            guard attach.terminationStatus == 0 else {
+                throw NSError(domain: "UpdateChecker", code: Int(attach.terminationStatus), userInfo: [
+                    NSLocalizedDescriptionKey: "Couldn't mount update disk image."
+                ])
+            }
+            defer {
+                let detach = Process()
+                detach.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
+                detach.arguments = ["detach", mountDir.path, "-force"]
+                detach.standardOutput = FileHandle.nullDevice
+                detach.standardError = FileHandle.nullDevice
+                try? detach.run()
+                detach.waitUntilExit()
+            }
+
+            let mountedApp = mountDir.appendingPathComponent("Yap.app")
+            guard FileManager.default.fileExists(atPath: mountedApp.path) else {
+                throw NSError(domain: "UpdateChecker", code: 1, userInfo: [
+                    NSLocalizedDescriptionKey: "Disk image did not contain Yap.app."
+                ])
+            }
+            // Copy using ditto to preserve macOS bundle metadata and code signatures.
+            let copyProc = Process()
+            copyProc.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+            copyProc.arguments = [mountedApp.path, candidateApp.path]
+            try copyProc.run()
+            copyProc.waitUntilExit()
+            guard copyProc.terminationStatus == 0 else {
+                throw NSError(domain: "UpdateChecker", code: Int(copyProc.terminationStatus), userInfo: [
+                    NSLocalizedDescriptionKey: "Couldn't copy Yap.app from update image."
+                ])
+            }
+        } else {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+            proc.arguments = ["-xk", archivePath.path, extractDir.path]
+            try proc.run()
+            proc.waitUntilExit()
+            guard proc.terminationStatus == 0 else {
+                throw NSError(domain: "UpdateChecker", code: Int(proc.terminationStatus), userInfo: [
+                    NSLocalizedDescriptionKey: "Couldn't unpack update archive."
+                ])
+            }
         }
 
-        let candidateApp = extractDir.appendingPathComponent("Yap.app")
         guard FileManager.default.fileExists(atPath: candidateApp.path) else {
             throw NSError(domain: "UpdateChecker", code: 1, userInfo: [
                 NSLocalizedDescriptionKey: "Update archive did not contain Yap.app."

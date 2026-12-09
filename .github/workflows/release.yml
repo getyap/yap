@@ -81,13 +81,11 @@ jobs:
             exit 1
           fi
 
-      - name: Upload macOS build artifacts
+      - name: Upload macOS build artifact
         uses: actions/upload-artifact@v4
         with:
           name: macos-assets
-          path: |
-            dist/yap-macos.zip
-            dist/yap-v${{ steps.ver.outputs.version }}.dmg
+          path: dist/yap-v${{ steps.ver.outputs.version }}.dmg
           if-no-files-found: error
 
   build-windows:
@@ -263,7 +261,6 @@ jobs:
         run: |
           VER="${{ needs.build-macos.outputs.version }}"
           ls -la release-assets
-          test -f "release-assets/yap-macos.zip"
           test -f "release-assets/yap-v${VER}.dmg"
           test -f "release-assets/yap-v${VER}-windows-x64-setup.exe"
           test -f "release-assets/yap-v${VER}-linux-x86_64.tar.gz"
@@ -293,7 +290,6 @@ jobs:
           TAG="${{ needs.build-macos.outputs.tag }}"
           VER="${{ needs.build-macos.outputs.version }}"
           ASSETS=(
-            "release-assets/yap-macos.zip"
             "release-assets/yap-v${VER}.dmg"
             "release-assets/yap-v${VER}-windows-x64-setup.exe"
             "release-assets/yap-v${VER}-linux-x86_64.tar.gz"

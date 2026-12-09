@@ -2,6 +2,12 @@
 
 All notable changes to Yap across macOS, Windows, and Linux are documented here.
 
+## v0.5.1
+
+### macOS
+- **Crisp unclipped app icon in About & Onboarding:** Removed the redundant SwiftUI `RoundedRectangle` clip mask that sliced across the Tahoe Liquid Glass squircle rim, and replaced legacy `NSImage.lockFocus()` cropping with a full-resolution `CGImage` crop preserving the soft anti-aliased edge.
+- **DMG-only macOS releases & self-updater:** Updated `UpdateChecker` to mount and install directly from `yap-vX.Y.Z.dmg` (`hdiutil` + `ditto`), eliminating the duplicate `yap-macos.zip` asset from GitHub Releases so each release ships exactly one clean artifact per platform (`.dmg`, `.exe`, `.tar.gz`).
+
 ## v0.5.0
 
 ### Linux (KDE Plasma 6 Wayland & compatible desktops)

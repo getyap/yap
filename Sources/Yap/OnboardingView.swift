@@ -32,8 +32,7 @@ struct OnboardingView: View {
                         .resizable()
                         .interpolation(.high)
                         .aspectRatio(contentMode: .fit)
-                        .frame(width: 64, height: 64)
-                        .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+                        .frame(width: 66, height: 66)
                         .shadow(color: .black.opacity(0.26), radius: 10, y: 4)
                 } else {
                     Image(systemName: "waveform")

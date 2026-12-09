@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build, optionally notarize, package (.zip + .dmg), and optionally publish a GitHub Release.
+# Build, optionally notarize, package (.dmg), and optionally publish a GitHub Release.
 #
 # Usage:
-#   ./scripts/release.sh 0.3.1                # Build + package dist/yap-macos.zip & .dmg
+#   ./scripts/release.sh 0.5.1                # Build + package dist/yap-v0.5.1.dmg
 #   ./scripts/release.sh 0.3.1 --notarize     # Also notarize & staple (requires Developer ID + notarytool profile)
 #   ./scripts/release.sh 0.3.1 --publish      # Also create/upload GitHub release via `gh`
 #
@@ -13,7 +13,7 @@ set -euo pipefail
 #   YAP_NOTARY_PROFILE="yap-notary"           # Created via `xcrun notarytool store-credentials`
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-VERSION="${1:-0.5.0}"
+VERSION="${1:-0.5.1}"
 shift || true
 
 DO_NOTARIZE=0
@@ -30,21 +30,20 @@ export YAP_VERSION="$VERSION"
 "$ROOT/scripts/build-app.sh"
 
 APP_DIR="$ROOT/dist/Yap.app"
-ZIP_PATH="$ROOT/dist/yap-macos.zip"
 DMG_PATH="$ROOT/dist/yap-v${VERSION}.dmg"
 
-rm -f "$ZIP_PATH" "$DMG_PATH"
-echo "Creating $ZIP_PATH..."
-ditto -c -k --keepParent "$APP_DIR" "$ZIP_PATH"
+rm -f "$DMG_PATH"
 
 if [[ "$DO_NOTARIZE" -eq 1 ]]; then
   PROFILE="${YAP_NOTARY_PROFILE:-yap-notary}"
-  echo "Submitting $ZIP_PATH for Apple notarization (profile: $PROFILE)..."
-  xcrun notarytool submit "$ZIP_PATH" --keychain-profile "$PROFILE" --wait
+  NOTARY_ZIP="$ROOT/dist/.yap-notarize.zip"
+  rm -f "$NOTARY_ZIP"
+  ditto -c -k --keepParent "$APP_DIR" "$NOTARY_ZIP"
+  echo "Submitting $APP_DIR for Apple notarization (profile: $PROFILE)..."
+  xcrun notarytool submit "$NOTARY_ZIP" --keychain-profile "$PROFILE" --wait
+  rm -f "$NOTARY_ZIP"
   echo "Stapling notarization ticket to $APP_DIR..."
   xcrun stapler staple "$APP_DIR"
-  rm -f "$ZIP_PATH"
-  ditto -c -k --keepParent "$APP_DIR" "$ZIP_PATH"
 fi
 
 echo "Creating $DMG_PATH..."
@@ -57,13 +56,13 @@ if [[ "$DO_NOTARIZE" -eq 1 ]]; then
   xcrun stapler staple "$DMG_PATH"
 fi
 
-echo "Release artifacts ready:"
-ls -lh "$ZIP_PATH" "$DMG_PATH"
+echo "Release artifact ready:"
+ls -lh "$DMG_PATH"
 
 if [[ "$DO_PUBLISH" -eq 1 ]]; then
   TAG="v${VERSION}"
   echo "Publishing GitHub release $TAG..."
-  gh release create "$TAG" "$ZIP_PATH" "$DMG_PATH" \
+  gh release create "$TAG" "$DMG_PATH" \
     --title "Yap ${TAG}" \
     --generate-notes
 fi

@@ -996,7 +996,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
               let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil)
         else { return nil }
 
-        // Trim transparent border and center on a square canvas for compact HUD rendering.
+        // Trim transparent border with a 2px margin so the Tahoe squircle's soft anti-aliased rim
+        // stays intact, and render into a full-resolution CGImage (avoiding legacy lockFocus).
         let w = cg.width, h = cg.height
         let bytesPerRow = w * 4
         var rgba = [UInt8](repeating: 0, count: h * bytesPerRow)
@@ -1010,7 +1011,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         var x0 = w, y0 = h, x1 = 0, y1 = 0
         for y in 0..<h {
             for x in 0..<w {
-                if rgba[(y * w + x) * 4 + 3] > 8 {
+                if rgba[(y * w + x) * 4 + 3] > 2 {
                     if x < x0 { x0 = x }
                     if y < y0 { y0 = y }
                     if x > x1 { x1 = x }
@@ -1018,18 +1019,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 }
             }
         }
-        guard x0 <= x1, y0 <= y1,
-              let cropped = cg.cropping(to: CGRect(x: x0, y: y0, width: x1 - x0 + 1, height: y1 - y0 + 1))
-        else { return img }
+        guard x0 <= x1, y0 <= y1 else { return img }
+
+        let pad = 2
+        let rx0 = max(0, x0 - pad)
+        let ry0 = max(0, y0 - pad)
+        let rx1 = min(w - 1, x1 + pad)
+        let ry1 = min(h - 1, y1 + pad)
+        guard let cropped = cg.cropping(
+            to: CGRect(x: rx0, y: ry0, width: rx1 - rx0 + 1, height: ry1 - ry0 + 1)
+        ) else { return img }
 
         let cw = cropped.width, ch = cropped.height
         let side = max(cw, ch)
-        let out = NSImage(size: NSSize(width: side, height: side))
-        out.lockFocus()
-        let drawRect = NSRect(x: (side - cw) / 2, y: (side - ch) / 2, width: cw, height: ch)
-        NSImage(cgImage: cropped, size: NSSize(width: cw, height: ch)).draw(in: drawRect)
-        out.unlockFocus()
-        return out
+        guard let outCtx = CGContext(
+            data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return NSImage(cgImage: cropped, size: NSSize(width: cw, height: ch))
+        }
+        outCtx.interpolationQuality = .high
+        outCtx.draw(
+            cropped,
+            in: CGRect(x: (side - cw) / 2, y: (side - ch) / 2, width: cw, height: ch)
+        )
+        guard let squareCG = outCtx.makeImage() else {
+            return NSImage(cgImage: cropped, size: NSSize(width: cw, height: ch))
+        }
+        return NSImage(cgImage: squareCG, size: NSSize(width: side, height: side))
     }
 }
 

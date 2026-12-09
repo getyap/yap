@@ -82,15 +82,15 @@ impl BitAndAssign for ModifierFlags {
     }
 }
 
-/// A keyboard shortcut: either a modifier+key combo (e.g. `Ctrl+Space`, `Ctrl+Alt+V`)
-/// or a single modifier key (e.g. `Right Ctrl`).
+/// A keyboard shortcut: a modifier+key combo (e.g. `Ctrl+Space`, `Ctrl+Alt+V`),
+/// a single modifier key (e.g. `Right Ctrl`), or a multi-modifier chord (e.g. `Ctrl+Shift`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ShortcutBinding {
-    /// Windows virtual-key code (`VK_*`).
+    /// Windows virtual-key code (`VK_*`), or `0` for a multi-modifier chord.
     pub vk_code: u16,
-    /// Required modifiers for a regular key combo; empty when `is_modifier_only` is true.
+    /// Required modifiers for a key combo or multi-modifier chord; empty for a single-key modifier.
     pub modifiers: ModifierFlags,
-    /// True when the shortcut triggers on pressing/releasing a single modifier key itself.
+    /// True when the shortcut triggers on modifier key(s) only (single modifier or multi-modifier chord).
     pub is_modifier_only: bool,
 }
 
@@ -101,6 +101,20 @@ impl ShortcutBinding {
             modifiers,
             is_modifier_only,
         }
+    }
+
+    /// Multi-modifier-only chord such as `Ctrl+Shift` or `Ctrl+Alt`.
+    pub const fn modifier_chord(modifiers: ModifierFlags) -> Self {
+        Self {
+            vk_code: 0,
+            modifiers,
+            is_modifier_only: true,
+        }
+    }
+
+    /// True when this binding is a multi-modifier-only chord (e.g. `Ctrl+Shift`).
+    pub const fn is_modifier_chord(&self) -> bool {
+        self.is_modifier_only && !self.modifiers.is_empty()
     }
 
     /// `VK_RCONTROL` (`0xA3`), modifier-only -> `"Right Ctrl"`.
@@ -130,9 +144,25 @@ impl ShortcutBinding {
         }
     }
 
-    /// Human-readable label like `"Right Ctrl"`, `"Ctrl+Space"`, or `"Ctrl+Alt+V"`.
+    /// Human-readable label like `"Right Ctrl"`, `"Ctrl+Shift"`, `"Ctrl+Space"`, or `"Ctrl+Alt+V"`.
     pub fn display_string(&self) -> String {
         if self.is_modifier_only {
+            if !self.modifiers.is_empty() {
+                let mut parts: Vec<&'static str> = Vec::with_capacity(4);
+                if self.modifiers.contains(ModifierFlags::CTRL) {
+                    parts.push("Ctrl");
+                }
+                if self.modifiers.contains(ModifierFlags::ALT) {
+                    parts.push("Alt");
+                }
+                if self.modifiers.contains(ModifierFlags::SHIFT) {
+                    parts.push("Shift");
+                }
+                if self.modifiers.contains(ModifierFlags::WIN) {
+                    parts.push("Win");
+                }
+                return parts.join("+");
+            }
             return Self::modifier_only_name(self.vk_code)
                 .map(str::to_string)
                 .unwrap_or_else(|| format!("Key {}", self.vk_code));
@@ -423,6 +453,14 @@ mod tests {
             ShortcutBinding::new(0xA5, ModifierFlags::NONE, true).display_string(),
             "Right Alt"
         );
+        assert_eq!(
+            ShortcutBinding::modifier_chord(ModifierFlags::CTRL | ModifierFlags::SHIFT)
+                .display_string(),
+            "Ctrl+Shift"
+        );
+        assert!(ShortcutBinding::modifier_chord(ModifierFlags::CTRL | ModifierFlags::SHIFT)
+            .is_modifier_chord());
+        assert!(!ShortcutBinding::default_push_to_talk().is_modifier_chord());
         assert_eq!(
             ShortcutBinding::new(0x70, ModifierFlags::SHIFT | ModifierFlags::WIN, false)
                 .display_string(),

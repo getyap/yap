@@ -15,8 +15,11 @@ permissions:
   contents: write
 
 jobs:
-  build-and-release:
+  build-macos:
     runs-on: macos-26
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      tag: ${{ steps.ver.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
 
@@ -78,19 +81,14 @@ jobs:
             exit 1
           fi
 
-      - name: Publish GitHub Release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          TAG="${{ steps.ver.outputs.tag }}"
-          VER="${{ steps.ver.outputs.version }}"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "dist/yap-macos.zip" "dist/yap-v${VER}.dmg" --clobber
-          else
-            gh release create "$TAG" "dist/yap-macos.zip" "dist/yap-v${VER}.dmg" \
-              --title "Yap ${TAG}" \
-              --generate-notes
-          fi
+      - name: Upload macOS build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-assets
+          path: |
+            dist/yap-macos.zip
+            dist/yap-v${{ steps.ver.outputs.version }}.dmg
+          if-no-files-found: error
 
   build-windows:
     runs-on: windows-latest
@@ -165,23 +163,47 @@ jobs:
           $setup = Get-Item "dist/yap-v$ver-windows-x64-setup.exe"
           Write-Host ("installer: {0:N2} MB ({1:N0} bytes)" -f ($setup.Length / 1MB), $setup.Length)
 
-      - name: Upload Windows release assets
+      - name: Upload Windows build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-assets
+          path: dist/yap-v${{ steps.ver.outputs.version }}-windows-x64-setup.exe
+          if-no-files-found: error
+
+  publish-release:
+    needs: [build-macos, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all platform build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Verify all platform assets are present
+        run: |
+          VER="${{ needs.build-macos.outputs.version }}"
+          ls -la release-assets
+          test -f "release-assets/yap-macos.zip"
+          test -f "release-assets/yap-v${VER}.dmg"
+          test -f "release-assets/yap-v${VER}-windows-x64-setup.exe"
+
+      - name: Publish GitHub Release atomically
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        shell: pwsh
         run: |
-          $tag = "${{ steps.ver.outputs.tag }}"
-          $ver = "${{ steps.ver.outputs.version }}"
-          $setup = "dist/yap-v$ver-windows-x64-setup.exe"
-
-          # Never upload a .zip from Windows so macOS UpdateChecker.swift's .zip matcher stays macOS-only.
-          gh release view $tag *> $null
-          if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag $setup --clobber
-          } else {
-            gh release create $tag $setup --title "Yap $tag" --generate-notes
-            if ($LASTEXITCODE -ne 0) {
-              # Handle parallel race if macOS job created the release concurrently.
-              gh release upload $tag $setup --clobber
-            }
-          }
+          TAG="${{ needs.build-macos.outputs.tag }}"
+          VER="${{ needs.build-macos.outputs.version }}"
+          ASSETS=(
+            "release-assets/yap-macos.zip"
+            "release-assets/yap-v${VER}.dmg"
+            "release-assets/yap-v${VER}-windows-x64-setup.exe"
+          )
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${ASSETS[@]}" --repo "${{ github.repository }}" --clobber
+          else
+            gh release create "$TAG" "${ASSETS[@]}" \
+              --repo "${{ github.repository }}" \
+              --title "Yap ${TAG}" \
+              --generate-notes
+          fi

@@ -17,6 +17,7 @@ public sealed partial class MainWindow : Window
     private bool _suppressEvents;
     private ShortcutTarget? _capturingTarget;
     private ushort? _pendingModifierVk;
+    private uint _peakModifierMask;
     private string? _copiedId;
     private string _searchQuery = "";
     private string? _lastHistorySignature;
@@ -434,14 +435,18 @@ public sealed partial class MainWindow : Window
 
     private void UpdateShortcutButtons()
     {
+        string capturingLabel = _peakModifierMask != 0
+            ? $"{ShortcutBinding.ModifierMaskDisplay(_peakModifierMask)}…"
+            : "Press shortcut…";
+
         PttShortcutBtn.Content = _capturingTarget == ShortcutTarget.PushToTalk
-            ? "Press shortcut…"
+            ? capturingLabel
             : (_state.Config.PushToTalk?.DisplayString() ?? "Disabled");
         HfShortcutBtn.Content = _capturingTarget == ShortcutTarget.HandsFree
-            ? "Press shortcut…"
+            ? capturingLabel
             : (_state.Config.HandsFree?.DisplayString() ?? "Disabled");
         PasteShortcutBtn.Content = _capturingTarget == ShortcutTarget.PasteLast
-            ? "Press shortcut…"
+            ? capturingLabel
             : _state.Config.PasteLast.DisplayString();
 
         var accent = (Style)Application.Current.Resources["AccentButtonStyle"];
@@ -462,6 +467,7 @@ public sealed partial class MainWindow : Window
         }
         _capturingTarget = target;
         _pendingModifierVk = null;
+        _peakModifierMask = 0;
         UpdateShortcutButtons();
         _ = _ipc.SendShortcutCaptureAsync(true);
     }
@@ -471,6 +477,7 @@ public sealed partial class MainWindow : Window
         if (_capturingTarget is null) return;
         _capturingTarget = null;
         _pendingModifierVk = null;
+        _peakModifierMask = 0;
         UpdateShortcutButtons();
         _ = _ipc.SendShortcutCaptureAsync(false);
     }
@@ -489,8 +496,14 @@ public sealed partial class MainWindow : Window
 
         if (ShortcutBinding.IsModifierVk(vk))
         {
-            // Remember the specific Left/Right modifier so releasing it alone binds a solo modifier.
-            _pendingModifierVk = WindowHelpers.ResolveSpecificModifierVk(vk);
+            // Track both the specific Left/Right modifier (for solo bindings like Right Ctrl)
+            // and the union of all modifiers held together (for modifier chords like Ctrl+Shift).
+            if (_pendingModifierVk is null)
+            {
+                _pendingModifierVk = WindowHelpers.ResolveSpecificModifierVk(vk);
+            }
+            _peakModifierMask |= WindowHelpers.CurrentModifierMask() | ShortcutBinding.ModifierFlagForVk(vk);
+            UpdateShortcutButtons();
             return;
         }
 
@@ -506,25 +519,43 @@ public sealed partial class MainWindow : Window
 
     private void RootGrid_PreviewKeyUp(object sender, KeyRoutedEventArgs e)
     {
-        if (_capturingTarget is null || _pendingModifierVk is null) return;
+        if (_capturingTarget is null || (_pendingModifierVk is null && _peakModifierMask == 0)) return;
         ushort vk = (ushort)e.Key;
         if (!ShortcutBinding.IsModifierVk(vk)) return;
 
         e.Handled = true;
-        ushort modVk = _pendingModifierVk.Value;
-        // PasteLast requires a non-modifier combo; PushToTalk and HandsFree support solo modifiers.
+        // PasteLast requires a non-modifier combo; PushToTalk and HandsFree support solo modifiers & modifier chords.
         if (_capturingTarget == ShortcutTarget.PasteLast)
         {
             _pendingModifierVk = null;
+            _peakModifierMask = 0;
+            UpdateShortcutButtons();
             return;
         }
 
-        CommitCapturedShortcut(new ShortcutBinding
+        uint peakMask = _peakModifierMask;
+        int modCount = System.Numerics.BitOperations.PopCount(peakMask);
+        if (modCount >= 2)
         {
-            VkCode = modVk,
-            Modifiers = 0,
-            IsModifierOnly = true
-        });
+            // Multi-modifier chord (e.g. Ctrl+Shift, Ctrl+Alt, Alt+Shift)
+            CommitCapturedShortcut(new ShortcutBinding
+            {
+                VkCode = 0,
+                Modifiers = peakMask,
+                IsModifierOnly = true
+            });
+            return;
+        }
+
+        if (_pendingModifierVk is ushort modVk)
+        {
+            CommitCapturedShortcut(new ShortcutBinding
+            {
+                VkCode = modVk,
+                Modifiers = 0,
+                IsModifierOnly = true
+            });
+        }
     }
 
     private void CommitCapturedShortcut(ShortcutBinding binding)

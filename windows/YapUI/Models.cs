@@ -29,10 +29,16 @@ public sealed class ShortcutBinding
         IsModifierOnly = IsModifierOnly
     };
 
+    public bool IsModifierChord => IsModifierOnly && Modifiers != 0;
+
     public string DisplayString()
     {
         if (IsModifierOnly)
+        {
+            if (Modifiers != 0)
+                return ModifierMaskDisplay(Modifiers);
             return ModifierOnlyName(VkCode) ?? $"Key 0x{VkCode:X2}";
+        }
 
         var parts = new List<string>(5);
         if ((Modifiers & ModCtrl) != 0) parts.Add("Ctrl");
@@ -42,6 +48,25 @@ public sealed class ShortcutBinding
         parts.Add(KeyName(VkCode));
         return string.Join("+", parts);
     }
+
+    public static string ModifierMaskDisplay(uint mask)
+    {
+        var parts = new List<string>(4);
+        if ((mask & ModCtrl) != 0) parts.Add("Ctrl");
+        if ((mask & ModAlt) != 0) parts.Add("Alt");
+        if ((mask & ModShift) != 0) parts.Add("Shift");
+        if ((mask & ModWin) != 0) parts.Add("Win");
+        return string.Join("+", parts);
+    }
+
+    public static uint ModifierFlagForVk(ushort vk) => vk switch
+    {
+        0x11 or 0xA2 or 0xA3 => ModCtrl,
+        0x12 or 0xA4 or 0xA5 => ModAlt,
+        0x10 or 0xA0 or 0xA1 => ModShift,
+        0x5B or 0x5C => ModWin,
+        _ => 0
+    };
 
     public static bool IsModifierVk(ushort vk) => ModifierOnlyName(vk) is not null || vk is 0x10 or 0x11 or 0x12;
 

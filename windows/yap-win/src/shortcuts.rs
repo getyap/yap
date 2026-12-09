@@ -240,10 +240,45 @@ impl ShortcutCore {
         }
 
         // 2. Hands-Free shortcut (checked before Push-to-Talk so seamless hold -> hands-free lock-in works
-        //    both when adding a key like Right Ctrl -> Ctrl+Space AND when adding a modifier mid-hold).
+        //    both when adding a key like Right Ctrl -> Ctrl+Space AND when adding a modifier mid-hold like Right Ctrl -> Ctrl+Shift).
         if !swallow {
             if let Some(hf) = hf {
-                if hf.is_modifier_only {
+                if hf.is_modifier_chord() {
+                    // Multi-modifier-only chord (e.g. Ctrl+Shift):
+                    // - Arms when exact required modifier set is held with no regular keys down.
+                    // - If already in a Push-to-Talk hold (e.g. holding Right Ctrl then tapping Shift),
+                    //   immediately locks into Hands-Free seamlessly.
+                    // - Cancels if any regular key (e.g. Ctrl+Shift+T) or extra modifier is pressed.
+                    // - Fires ToggleHandsFree on releasing the first modifier of the chord.
+                    if is_mod {
+                        if is_down {
+                            if mods == hf.modifiers && self.held_non_mod_keys.is_empty() {
+                                if self.ptt_active {
+                                    self.hands_free_solo_pending = false;
+                                    self.ptt_active = false;
+                                    self.solo_hold_started_at = None;
+                                    emit_event = self
+                                        .state_machine
+                                        .handle(ShortcutSignal::Pressed, ShortcutAction::HandsFree);
+                                } else {
+                                    self.hands_free_solo_pending = true;
+                                }
+                            } else if !is_superset(hf.modifiers, mods) {
+                                self.hands_free_solo_pending = false;
+                            }
+                        } else if self.hands_free_solo_pending {
+                            self.hands_free_solo_pending = false;
+                            self.ptt_active = false;
+                            self.solo_hold_started_at = None;
+                            emit_event = self
+                                .state_machine
+                                .handle(ShortcutSignal::Pressed, ShortcutAction::HandsFree);
+                        }
+                    } else if is_down {
+                        // Any regular key (e.g. Ctrl+Shift+T / Ctrl+Shift+P) aborts the modifier chord.
+                        self.hands_free_solo_pending = false;
+                    }
+                } else if hf.is_modifier_only {
                     if is_mod && vk == hf.vk_code {
                         let extra_mods = self.has_other_modifier_vk_down(vk);
                         if is_down {
@@ -310,13 +345,59 @@ impl ShortcutCore {
         // 3. Push-to-Talk (hold) shortcut
         if !swallow && emit_event.is_none() {
             if let Some(ptt) = ptt {
-                if ptt.is_modifier_only {
+                if ptt.is_modifier_chord() {
+                    // Multi-modifier chord for Push-to-Talk (e.g. hold Ctrl+Shift, release either to stop).
+                    if is_mod {
+                        if is_down {
+                            if mods == ptt.modifiers
+                                && !self.ptt_active
+                                && self.held_non_mod_keys.is_empty()
+                            {
+                                self.ptt_active = true;
+                                self.solo_hold_started_at = Some(now);
+                                emit_event = self
+                                    .state_machine
+                                    .handle(ShortcutSignal::Pressed, ShortcutAction::PushToTalk);
+                            } else if self.ptt_active && !is_superset(ptt.modifiers, mods) {
+                                // Extra modifier added outside the chord within abort window -> dismiss.
+                                if self
+                                    .solo_hold_started_at
+                                    .map(|t| now.saturating_duration_since(t) <= CHORD_ABORT_WINDOW)
+                                    .unwrap_or(false)
+                                {
+                                    self.ptt_active = false;
+                                    self.solo_hold_started_at = None;
+                                    let _ = self.state_machine.handle(
+                                        ShortcutSignal::Released,
+                                        ShortcutAction::PushToTalk,
+                                    );
+                                    emit_event = Some(YapEvent::Dismiss);
+                                }
+                            }
+                        } else if self.ptt_active && !is_superset(mods, ptt.modifiers) {
+                            self.ptt_active = false;
+                            self.solo_hold_started_at = None;
+                            emit_event = self
+                                .state_machine
+                                .handle(ShortcutSignal::Released, ShortcutAction::PushToTalk);
+                        }
+                    } else if is_down && self.ptt_active {
+                        if self
+                            .solo_hold_started_at
+                            .map(|t| now.saturating_duration_since(t) <= CHORD_ABORT_WINDOW)
+                            .unwrap_or(false)
+                        {
+                            self.ptt_active = false;
+                            self.solo_hold_started_at = None;
+                            let _ = self
+                                .state_machine
+                                .handle(ShortcutSignal::Released, ShortcutAction::PushToTalk);
+                            emit_event = Some(YapEvent::Dismiss);
+                        }
+                    }
+                } else if ptt.is_modifier_only {
                     let part_of_hands_free = hf
-                        .map(|h| {
-                            !h.is_modifier_only
-                                && !h.modifiers.is_empty()
-                                && is_superset(h.modifiers, mods)
-                        })
+                        .map(|h| !h.modifiers.is_empty() && is_superset(h.modifiers, mods))
                         .unwrap_or(false);
 
                     if is_mod && vk == ptt.vk_code {
@@ -754,5 +835,122 @@ impl ShortcutManager {
 impl Drop for ShortcutManager {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn press(core: &mut ShortcutCore, vk: u16, now: Instant) -> (Option<YapEvent>, bool) {
+        let held = core.pressed_vks.clone();
+        core.handle_key(vk, true, now, |k| held.contains(&k))
+    }
+
+    fn release(core: &mut ShortcutCore, vk: u16, now: Instant) -> (Option<YapEvent>, bool) {
+        let held = core.pressed_vks.clone();
+        core.handle_key(vk, false, now, |k| held.contains(&k))
+    }
+
+    #[test]
+    fn ctrl_shift_hands_free_toggles_on_clean_tap_and_ignores_ctrl_shift_t() {
+        let mut cfg = AppConfig::default();
+        cfg.hands_free = Some(ShortcutBinding::modifier_chord(
+            ModifierFlags::CTRL | ModifierFlags::SHIFT,
+        ));
+        let mut core = ShortcutCore::new(&cfg);
+        let t0 = Instant::now();
+
+        // Clean Ctrl+Shift tap fires ToggleHandsFree on release of first modifier, not second.
+        assert_eq!(press(&mut core, VK_LCONTROL.0, t0), (None, false));
+        assert_eq!(press(&mut core, VK_LSHIFT.0, t0), (None, false));
+        assert_eq!(
+            release(&mut core, VK_LSHIFT.0, t0),
+            (Some(YapEvent::ToggleHandsFree), false)
+        );
+        assert_eq!(release(&mut core, VK_LCONTROL.0, t0), (None, false));
+
+        // Pressing Ctrl+Shift+T (e.g. reopen Chrome tab) must NOT trigger Hands-Free.
+        assert_eq!(press(&mut core, VK_LCONTROL.0, t0), (None, false));
+        assert_eq!(press(&mut core, VK_LSHIFT.0, t0), (None, false));
+        assert_eq!(press(&mut core, 0x54, t0), (None, false)); // 'T'
+        assert_eq!(release(&mut core, 0x54, t0), (None, false));
+        assert_eq!(release(&mut core, VK_LSHIFT.0, t0), (None, false));
+        assert_eq!(release(&mut core, VK_LCONTROL.0, t0), (None, false));
+
+        // Adding Alt (Ctrl+Shift+Alt) must NOT trigger Ctrl+Shift.
+        assert_eq!(press(&mut core, VK_LCONTROL.0, t0), (None, false));
+        assert_eq!(press(&mut core, VK_LSHIFT.0, t0), (None, false));
+        assert_eq!(press(&mut core, VK_LMENU.0, t0), (None, false));
+        assert_eq!(release(&mut core, VK_LMENU.0, t0), (None, false));
+        assert_eq!(release(&mut core, VK_LSHIFT.0, t0), (None, false));
+        assert_eq!(release(&mut core, VK_LCONTROL.0, t0), (None, false));
+    }
+
+    #[test]
+    fn right_ctrl_ptt_locks_into_ctrl_shift_hands_free_mid_hold() {
+        let mut cfg = AppConfig::default();
+        cfg.push_to_talk = Some(ShortcutBinding::default_push_to_talk()); // Right Ctrl
+        cfg.hands_free = Some(ShortcutBinding::modifier_chord(
+            ModifierFlags::CTRL | ModifierFlags::SHIFT,
+        ));
+        let mut core = ShortcutCore::new(&cfg);
+        let t0 = Instant::now();
+
+        assert_eq!(
+            press(&mut core, VK_RCONTROL.0, t0),
+            (Some(YapEvent::StartHold), false)
+        );
+        // Pressing Shift while holding Right Ctrl upgrades seamlessly into Hands-Free!
+        assert_eq!(
+            press(&mut core, VK_LSHIFT.0, t0 + Duration::from_millis(200)),
+            (Some(YapEvent::ToggleHandsFree), false)
+        );
+        // Releasing both keys must NOT fire StopHold or double-toggle Hands-Free.
+        assert_eq!(
+            release(&mut core, VK_LSHIFT.0, t0 + Duration::from_millis(250)),
+            (None, false)
+        );
+        assert_eq!(
+            release(&mut core, VK_RCONTROL.0, t0 + Duration::from_millis(300)),
+            (None, false)
+        );
+    }
+
+    #[test]
+    fn ctrl_shift_push_to_talk_starts_stops_and_aborts_on_chord() {
+        let mut cfg = AppConfig::default();
+        cfg.push_to_talk = Some(ShortcutBinding::modifier_chord(
+            ModifierFlags::CTRL | ModifierFlags::SHIFT,
+        ));
+        cfg.hands_free = None;
+        let mut core = ShortcutCore::new(&cfg);
+        let t0 = Instant::now();
+
+        assert_eq!(press(&mut core, VK_LCONTROL.0, t0), (None, false));
+        assert_eq!(
+            press(&mut core, VK_LSHIFT.0, t0),
+            (Some(YapEvent::StartHold), false)
+        );
+        assert_eq!(
+            release(&mut core, VK_LSHIFT.0, t0 + Duration::from_millis(600)),
+            (Some(YapEvent::StopHold), false)
+        );
+        assert_eq!(
+            release(&mut core, VK_LCONTROL.0, t0 + Duration::from_millis(650)),
+            (None, false)
+        );
+
+        // Quick Ctrl+Shift+C within chord-abort window dismisses accidental hold.
+        let t1 = t0 + Duration::from_secs(2);
+        assert_eq!(press(&mut core, VK_LCONTROL.0, t1), (None, false));
+        assert_eq!(
+            press(&mut core, VK_LSHIFT.0, t1),
+            (Some(YapEvent::StartHold), false)
+        );
+        assert_eq!(
+            press(&mut core, 0x43, t1 + Duration::from_millis(100)),
+            (Some(YapEvent::Dismiss), false)
+        );
     }
 }

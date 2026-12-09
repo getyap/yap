@@ -13,7 +13,7 @@ set -euo pipefail
 #   YAP_NOTARY_PROFILE="yap-notary"           # Created via `xcrun notarytool store-credentials`
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-VERSION="${1:-0.4.4}"
+VERSION="${1:-0.4.5}"
 shift || true
 
 DO_NOTARIZE=0

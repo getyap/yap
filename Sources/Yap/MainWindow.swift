@@ -145,7 +145,12 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
         guard updateState != .checking else { return }
         updateState = .checking
         Task { @MainActor [weak self] in
+            let started = Date()
             let result = await UpdateChecker.checkForUpdates()
+            let elapsed = Date().timeIntervalSince(started)
+            if elapsed < 0.35 {
+                try? await Task.sleep(nanoseconds: UInt64((0.35 - elapsed) * 1_000_000_000))
+            }
             self?.updateState = result
         }
     }

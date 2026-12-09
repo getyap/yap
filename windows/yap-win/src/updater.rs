@@ -66,6 +66,7 @@ pub async fn check_for_updates() -> UpdateState {
     let resp = match client
         .get(&url)
         .header("Accept", "application/vnd.github+json")
+        .header("Cache-Control", "no-cache")
         .send()
         .await
     {

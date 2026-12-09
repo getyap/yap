@@ -31,8 +31,9 @@ final class UpdateChecker {
         guard let url = URL(string: "https://api.github.com/repos/\(repo)/releases/latest") else {
             return .failed("Invalid release URL")
         }
-        var req = URLRequest(url: url, timeoutInterval: 10)
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        req.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
         req.setValue("yap/\(currentVersion)", forHTTPHeaderField: "User-Agent")
 
         do {

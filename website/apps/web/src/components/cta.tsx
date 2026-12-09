@@ -30,7 +30,7 @@ export function Cta({
       <a
         href={href}
         target={isExternal && !download ? "_blank" : undefined}
-        rel={isExternal && !download ? "noreferrer" : undefined}
+        rel={isExternal && !download ? "noopener noreferrer" : undefined}
         className={cn(
           "group relative inline-flex items-center rounded-full font-medium tracking-[-0.01em] whitespace-nowrap text-foreground",
           md ? "h-11 px-1.5 text-[15px] sm:px-3" : "h-9 px-2.5 text-[14px]",

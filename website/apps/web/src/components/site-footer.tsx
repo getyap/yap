@@ -10,7 +10,7 @@ export function SiteFooter() {
             alt=""
             width={18}
             height={18}
-            className="size-[18px] rounded-[4px] object-contain"
+            className="size-[18px] object-contain"
           />
           <span className="font-medium text-foreground/90">Yap</span>
           <span aria-hidden className="text-white/20">
@@ -23,7 +23,7 @@ export function SiteFooter() {
           <a
             href={RELEASE_URL}
             target="_blank"
-            rel="noreferrer"
+            rel="noopener noreferrer"
             className="transition-colors hover:text-foreground"
           >
             {VERSION} Release
@@ -31,7 +31,7 @@ export function SiteFooter() {
           <a
             href={REPO_URL}
             target="_blank"
-            rel="noreferrer"
+            rel="noopener noreferrer"
             className="transition-colors hover:text-foreground"
           >
             GitHub

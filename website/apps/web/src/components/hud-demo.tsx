@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { Fragment, useEffect, useRef, useState } from "react"
 import {
   SegmentedControl,
   SegmentedControlIndicator,
@@ -7,6 +7,8 @@ import {
 import { Check, Copy, Mic, RotateCcw, X } from "lucide-react"
 
 import { cn } from "@workspace/ui/lib/utils"
+
+import { PLATFORMS, type Platform } from "@/lib/release"
 
 type HudState =
   | "ptt"
@@ -70,18 +72,46 @@ const BAR_DELAYS = [0, 0.1, 0.2, 0.3, 0.4, -0.5, -0.4, -0.3, -0.2, -0.1]
 const SAMPLE_TRANSCRIPT =
   "Let's move the design review to Thursday afternoon—I'll share the updated link before lunch."
 
-export function HudDemo() {
+function KeyCombo({ keys }: { keys: string[] }) {
+  return (
+    <>
+      {keys.map((k, i) => (
+        <Fragment key={k}>
+          {i > 0 && (
+            <span aria-hidden="true" className="text-xs text-muted-foreground">
+              +
+            </span>
+          )}
+          <kbd className="kbd">{k}</kbd>
+        </Fragment>
+      ))}
+    </>
+  )
+}
+
+export function HudDemo({ platform }: { platform: Platform }) {
   const sectionRef = useRef<HTMLElement>(null)
+  const copyTimerRef = useRef<number | null>(null)
   const [state, setState] = useState<HudState>("ptt")
   const [copied, setCopied] = useState(false)
   const [isVisible, setIsVisible] = useState(false)
-  const [isPaused, setIsPaused] = useState(false)
+  const [isHovered, setIsHovered] = useState(false)
+  const [isFocused, setIsFocused] = useState(false)
+  const workflow = PLATFORMS[platform].workflow
 
   const activeIndex = Math.max(
     0,
     HUD_ITEMS.findIndex((i) => i.value === state)
   )
   const activeMeta = HUD_ITEMS[activeIndex] ?? HUD_ITEMS[0]
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current)
+      }
+    }
+  }, [])
 
   useEffect(() => {
     const node = sectionRef.current
@@ -97,7 +127,7 @@ export function HudDemo() {
   }, [])
 
   useEffect(() => {
-    if (!isVisible || isPaused) return
+    if (!isVisible || isHovered || isFocused) return
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
       return
     }
@@ -106,12 +136,18 @@ export function HudDemo() {
       setState(next.value)
     }, activeMeta.durationMs)
     return () => window.clearTimeout(timer)
-  }, [activeIndex, activeMeta.durationMs, isVisible, isPaused])
+  }, [activeIndex, activeMeta.durationMs, isVisible, isHovered, isFocused])
 
   const handleCopySample = () => {
     void navigator.clipboard?.writeText(SAMPLE_TRANSCRIPT).catch(() => {})
     setCopied(true)
-    window.setTimeout(() => setCopied(false), 1200)
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current)
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopied(false)
+      copyTimerRef.current = null
+    }, 1200)
   }
 
   return (
@@ -132,8 +168,14 @@ export function HudDemo() {
         </div>
 
         <div
-          onPointerEnter={() => setIsPaused(true)}
-          onPointerLeave={() => setIsPaused(false)}
+          onPointerEnter={() => setIsHovered(true)}
+          onPointerLeave={() => setIsHovered(false)}
+          onFocusCapture={() => setIsFocused(true)}
+          onBlurCapture={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget)) {
+              setIsFocused(false)
+            }
+          }}
         >
           <div className="mt-8 flex justify-start overflow-x-auto pb-1">
             <SegmentedControl
@@ -166,13 +208,14 @@ export function HudDemo() {
                 key={state}
                 className="hud-stage-enter flex w-full flex-col items-center"
               >
-            {/* Actual macOS HUD mockup */}
+            {/* Live HUD preview */}
             {state === "ptt" && (
               <div
+                role="group"
                 aria-label="Push to talk HUD pill"
                 className="flex h-[30px] w-[73px] items-center justify-center rounded-full border border-[#30302f] bg-black shadow-[0_6px_22px_rgb(0_0_0/60%)]"
               >
-                <div className="flex h-[16px] items-center gap-[2px]">
+                <div className="flex h-[16px] items-center gap-[2px]" aria-hidden="true">
                   {BAR_HEIGHTS.map((h, i) => (
                     <span
                       key={i}
@@ -189,6 +232,7 @@ export function HudDemo() {
 
             {state === "handsfree" && (
               <div
+                role="group"
                 aria-label="Hands-free HUD pill"
                 className="flex h-[30px] w-[102.5px] items-center justify-between rounded-full border border-[#30302f] bg-black px-[6px] shadow-[0_6px_22px_rgb(0_0_0/60%)]"
               >
@@ -198,9 +242,9 @@ export function HudDemo() {
                   aria-label="Cancel recording"
                   className="inline-flex size-[18px] cursor-pointer items-center justify-center rounded-full bg-[#4d4a42] text-[#fcfcfb] transition-opacity hover:opacity-90"
                 >
-                  <X className="size-2.5" strokeWidth={2.5} />
+                  <X className="size-2.5" strokeWidth={2.5} aria-hidden="true" />
                 </button>
-                <div className="flex h-[16px] items-center gap-[2px]">
+                <div className="flex h-[16px] items-center gap-[2px]" aria-hidden="true">
                   {BAR_HEIGHTS.map((h, i) => (
                     <span
                       key={i}
@@ -218,17 +262,18 @@ export function HudDemo() {
                   aria-label="Stop and transcribe"
                   className="inline-flex size-[18px] cursor-pointer items-center justify-center rounded-full bg-[#fcfcfb] transition-opacity hover:opacity-90"
                 >
-                  <span className="block size-[6px] rounded-[1.5px] bg-[#1a1a1a]" />
+                  <span aria-hidden="true" className="block size-[6px] rounded-[1.5px] bg-[#1a1a1a]" />
                 </button>
               </div>
             )}
 
             {state === "transcribing" && (
               <div
+                role="group"
                 aria-label="Transcribing HUD pill"
                 className="flex h-[30px] w-[84px] items-center justify-between rounded-full border border-[#30302f] bg-black pr-[8px] pl-[12px] shadow-[0_6px_22px_rgb(0_0_0/60%)]"
               >
-                <div className="flex h-[16px] items-center gap-[2px] opacity-35">
+                <div className="flex h-[16px] items-center gap-[2px] opacity-35" aria-hidden="true">
                   {BAR_HEIGHTS.map((h, i) => (
                     <span
                       key={i}
@@ -237,12 +282,13 @@ export function HudDemo() {
                     />
                   ))}
                 </div>
-                <span className="hud-spinner block" aria-hidden />
+                <span className="hud-spinner block" aria-hidden="true" />
               </div>
             )}
 
             {state === "offer" && (
               <div
+                role="group"
                 aria-label="Copy card HUD"
                 className="w-full max-w-[380px] rounded-[24px] border border-[#30302f] bg-black p-4 shadow-[0_12px_36px_rgb(0_0_0/65%)]"
               >
@@ -255,8 +301,8 @@ export function HudDemo() {
                       height={16}
                       className="size-4 object-contain"
                     />
-                    <span className="text-[12px] text-[#fcfcfb]/40">
-                      Select a text field first, then dictate
+                    <span className="text-[12px] text-[#fcfcfb]/50">
+                      No text field focused — copy instead
                     </span>
                   </div>
                   <button
@@ -265,7 +311,7 @@ export function HudDemo() {
                     aria-label="Dismiss card"
                     className="inline-flex size-6 cursor-pointer items-center justify-center rounded-full border border-[#fcfcfb]/60 bg-white/15 text-[#fcfcfb] transition-colors hover:bg-white/25"
                   >
-                    <X className="size-3" strokeWidth={2.2} />
+                    <X className="size-3" strokeWidth={2.2} aria-hidden="true" />
                   </button>
                 </div>
                 <p className="mt-2.5 text-[14px] leading-[20px] text-[#b3b2ad]">
@@ -278,9 +324,9 @@ export function HudDemo() {
                     className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[8px] bg-[#71716e] px-3 text-[14px] font-semibold text-[#eeebe3] transition-colors hover:bg-[#5b5b59]"
                   >
                     {copied ? (
-                      <Check className="size-3.5" strokeWidth={2.4} />
+                      <Check className="size-3.5" strokeWidth={2.4} aria-hidden="true" />
                     ) : (
-                      <Copy className="size-3.5" strokeWidth={2.1} />
+                      <Copy className="size-3.5" strokeWidth={2.1} aria-hidden="true" />
                     )}
                     <span>{copied ? "Copied" : "Copy"}</span>
                   </button>
@@ -290,16 +336,18 @@ export function HudDemo() {
 
             {state === "mic" && (
               <div
+                role="group"
                 aria-label="Microphone switched HUD notice"
                 className="inline-flex h-[44px] max-w-[440px] items-center gap-2 rounded-[20px] border border-[#30302f] bg-black px-4 text-[14px] text-[#fcfcfb] shadow-[0_8px_28px_rgb(0_0_0/60%)]"
               >
-                <Mic className="size-4 shrink-0 text-[#fcfcfb]" strokeWidth={2} />
+                <Mic className="size-4 shrink-0 text-[#fcfcfb]" strokeWidth={2} aria-hidden="true" />
                 <span className="truncate">Using MacBook Pro Microphone</span>
               </div>
             )}
 
             {state === "retry" && (
               <div
+                role="group"
                 aria-label="Retry HUD pill"
                 className="inline-flex h-[30px] items-center gap-2 rounded-full border border-[#30302f] bg-black pr-[6px] pl-[14px] text-[12px] font-medium text-[#fcfcfb] shadow-[0_6px_22px_rgb(0_0_0/60%)]"
               >
@@ -310,7 +358,7 @@ export function HudDemo() {
                   aria-label="Retry transcription"
                   className="inline-flex size-[18px] cursor-pointer items-center justify-center rounded-full border border-[#fcfcfb]/60 bg-[#4d4a42] text-[#fcfcfb] transition-opacity hover:opacity-90"
                 >
-                  <RotateCcw className="size-2.5" strokeWidth={2.3} />
+                  <RotateCcw className="size-2.5" strokeWidth={2.3} aria-hidden="true" />
                 </button>
               </div>
             )}
@@ -339,10 +387,8 @@ export function HudDemo() {
                 >
                   01 · Hold
                 </div>
-                <div className="mt-2 flex items-center gap-1.5">
-                  <kbd className="kbd">Fn</kbd>
-                  <span className="text-xs text-muted-foreground">+</span>
-                  <kbd className="kbd">Space</kbd>
+                <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                  <KeyCombo keys={workflow.hold} />
                 </div>
                 <p className="mt-2 text-[13px] text-muted-foreground">
                   Start speaking right away. Release to paste.
@@ -364,9 +410,11 @@ export function HudDemo() {
                 >
                   02 · Lock hands-free
                 </div>
-                <div className="mt-2 flex items-center gap-1.5">
-                  <span className="text-[12px] text-muted-foreground">Add</span>
-                  <kbd className="kbd">⌃</kbd>
+                <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                  <span className="text-[12px] text-muted-foreground">
+                    {workflow.lockPrefix}
+                  </span>
+                  <KeyCombo keys={workflow.lockKeys} />
                 </div>
                 <p className="mt-2 text-[13px] text-muted-foreground">
                   Tap while holding when a thought runs long.
@@ -388,7 +436,7 @@ export function HudDemo() {
                 >
                   03 · Keep talking
                 </div>
-                <div className="mt-2 flex items-center gap-1.5 text-[12.5px] font-medium text-[#5eead4]">
+                <div className="mt-2 flex items-center gap-1.5 text-[12.5px] font-medium text-chart-2">
                   Recording stays live
                 </div>
                 <p className="mt-2 text-[13px] text-muted-foreground">
@@ -411,10 +459,8 @@ export function HudDemo() {
                 >
                   04 · Finish
                 </div>
-                <div className="mt-2 flex items-center gap-1.5">
-                  <kbd className="kbd">Fn</kbd>
-                  <span className="text-xs text-muted-foreground">+</span>
-                  <kbd className="kbd">Space</kbd>
+                <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                  <KeyCombo keys={workflow.finish} />
                 </div>
                 <p className="mt-2 text-[13px] text-muted-foreground">
                   Tap again when done. Clean text drops in under a second.

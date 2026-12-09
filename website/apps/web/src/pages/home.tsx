@@ -1,33 +1,46 @@
-import { AsciiPipeline } from "@/components/ascii-pipeline"
-import { Benchmarks } from "@/components/benchmarks"
 import { useState } from "react"
 
+import { AsciiPipeline } from "@/components/ascii-pipeline"
+import { Benchmarks } from "@/components/benchmarks"
 import { Cta } from "@/components/cta"
 import { HudDemo } from "@/components/hud-demo"
 import { InstallSection } from "@/components/install-section"
 import { Reveal } from "@/components/reveal"
 import { SiteFooter } from "@/components/site-footer"
 import { SiteHeader } from "@/components/site-header"
-import { PLATFORMS, REPO_URL, detectPlatform } from "@/lib/release"
+import {
+  PLATFORMS,
+  REPO_URL,
+  detectPlatform,
+  type Platform,
+} from "@/lib/release"
 
 export function HomePage() {
-  const [platform] = useState(detectPlatform)
-  const info = platform ? PLATFORMS[platform] : null
+  const [detected] = useState(detectPlatform)
+  const [platform, setPlatform] = useState<Platform>(detected ?? "macos")
+  const heroInfo = detected ? PLATFORMS[detected] : null
 
   return (
-    <div id="top" className="min-h-screen bg-[#050608] text-foreground">
+    <div id="top" className="min-h-screen bg-background text-foreground">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:rounded-full focus:border focus:border-border focus:bg-card focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:text-foreground"
+      >
+        Skip to content
+      </a>
+
       <SiteHeader />
 
-      <main>
+      <main id="main-content">
         {/* Full-viewport atmospheric hero */}
         <section className="hero">
           <img
             src="/hero-scene.jpg"
             alt=""
-            aria-hidden
+            aria-hidden="true"
             className="hero-scene"
           />
-          <div className="hero-scrim" aria-hidden />
+          <div className="hero-scrim" aria-hidden="true" />
 
           <div className="site-container flex flex-1 flex-col justify-between pt-16 sm:pt-24">
             <div className="hero-enter max-w-[820px]">
@@ -40,9 +53,9 @@ export function HomePage() {
               </p>
 
               <div className="hero-enter-delay mt-9 flex flex-wrap items-center gap-3.5">
-                {info ? (
-                  <Cta href={info.downloadUrl} icon="download" download>
-                    Download for {info.label}
+                {heroInfo ? (
+                  <Cta href={heroInfo.downloadUrl} icon="download" download>
+                    Download for {heroInfo.label}
                   </Cta>
                 ) : (
                   <Cta href="#install" icon="download">
@@ -67,7 +80,7 @@ export function HomePage() {
         </section>
 
         <Reveal>
-          <HudDemo />
+          <HudDemo platform={platform} />
         </Reveal>
 
         <Reveal>
@@ -79,7 +92,11 @@ export function HomePage() {
         </Reveal>
 
         <Reveal>
-          <InstallSection />
+          <InstallSection
+            platform={platform}
+            detected={detected}
+            onPlatformChange={setPlatform}
+          />
         </Reveal>
       </main>
 

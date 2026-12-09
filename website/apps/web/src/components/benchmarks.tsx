@@ -396,19 +396,9 @@ export function Benchmarks() {
                       return (
                         <g
                           key={m.id}
-                          role="button"
-                          tabIndex={0}
-                          aria-label={`${m.label}: Yap ${m.yapLabel} versus Wispr Flow ${m.wisprLabel}, ${m.ratioLabel} ${m.verb}`}
-                          className="cursor-pointer outline-none"
+                          className="cursor-pointer"
                           onPointerEnter={() => setHoveredId(m.id)}
                           onClick={() => setSelectedId(m.id)}
-                          onFocus={() => setSelectedId(m.id)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter" || e.key === " ") {
-                              e.preventDefault()
-                              setSelectedId(m.id)
-                            }
-                          }}
                         >
                           {/* Subtle active column highlight */}
                           <rect
@@ -490,9 +480,9 @@ export function Benchmarks() {
                   </svg>
                 )}
 
-                {/* Gliding hover tooltip */}
+                {/* Gliding hover tooltip (visual-only; full stats live in the metric panel & selector buttons) */}
                 <div
-                  role="status"
+                  aria-hidden="true"
                   className="pointer-events-none absolute top-2 left-0 z-10 w-[196px] rounded-[10px] border border-white/[0.12] bg-[#0b0e16]/95 px-3 py-2.5 text-[12px] shadow-[0_12px_30px_rgb(0_0_0/55%)] backdrop-blur-md"
                   style={{
                     transform: `translate3d(${tipX}px, 0, 0)`,
@@ -552,6 +542,7 @@ export function Benchmarks() {
                 <button
                   key={m.id}
                   type="button"
+                  aria-pressed={m.id === selectedId}
                   onClick={() => setSelectedId(m.id)}
                   onPointerEnter={() => setHoveredId(m.id)}
                   onPointerLeave={() => setHoveredId(null)}

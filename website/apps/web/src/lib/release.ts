@@ -5,6 +5,13 @@ const DOWNLOAD_BASE = `${REPO_URL}/releases/download/${VERSION}`
 
 export type Platform = "macos" | "windows" | "linux"
 
+export type PlatformWorkflow = {
+  hold: string[]
+  lockPrefix: string
+  lockKeys: string[]
+  finish: string[]
+}
+
 export type PlatformInfo = {
   id: Platform
   label: string
@@ -15,6 +22,7 @@ export type PlatformInfo = {
   stack: string
   memory: string
   shortcuts: { keys: string[]; label: string }[]
+  workflow: PlatformWorkflow
   steps: string
   commands: { label: string; command: string }[]
 }
@@ -34,6 +42,12 @@ export const PLATFORMS: Record<Platform, PlatformInfo> = {
       { keys: ["Fn", "Space"], label: "Hands-free" },
       { keys: ["⌃", "⌥", "V"], label: "Paste last" },
     ],
+    workflow: {
+      hold: ["Fn"],
+      lockPrefix: "Add",
+      lockKeys: ["Space"],
+      finish: ["Fn", "Space"],
+    },
     steps:
       "Open the disk image, drag Yap.app into Applications, and allow Microphone and Accessibility access. Built-in updates keep it current.",
     commands: [
@@ -58,9 +72,21 @@ export const PLATFORMS: Record<Platform, PlatformInfo> = {
       { keys: ["Ctrl", "Space"], label: "Hands-free" },
       { keys: ["Ctrl", "Alt", "V"], label: "Paste last" },
     ],
+    workflow: {
+      hold: ["Right Ctrl"],
+      lockPrefix: "Tap",
+      lockKeys: ["Ctrl", "Space"],
+      finish: ["Ctrl", "Space"],
+    },
     steps:
-      "Run the per-user installer—no admin rights needed. The window is pre-warmed, so the HUD appears in about 33 ms. Bind any chord, including multi-modifier ones like Ctrl+Shift.",
-    commands: [],
+      "Run the per-user installer—no admin rights needed. The companion window is pre-warmed to open in ~33 ms, and you can bind multi-modifier chords like Ctrl+Shift.",
+    commands: [
+      {
+        label: "Build from source",
+        command:
+          "git clone https://github.com/getyap/yap.git && cd yap && cargo build --manifest-path windows/Cargo.toml --release",
+      },
+    ],
   },
   linux: {
     id: "linux",
@@ -76,6 +102,12 @@ export const PLATFORMS: Record<Platform, PlatformInfo> = {
       { keys: ["Ctrl", "Shift", "Space"], label: "Hands-free" },
       { keys: ["Ctrl", "Alt", "V"], label: "Paste last" },
     ],
+    workflow: {
+      hold: ["Ctrl", "Space"],
+      lockPrefix: "Tap",
+      lockKeys: ["Ctrl", "Shift", "Space"],
+      finish: ["Ctrl", "Shift", "Space"],
+    },
     steps:
       "KGlobalAccel shortcuts, PipeWire audio with a mic picker, a wlr-layer-shell HUD, and clipboard-safe paste via /dev/uinput and ext-data-control. Rebind keys in System Settings → Shortcuts → Yap.",
     commands: [

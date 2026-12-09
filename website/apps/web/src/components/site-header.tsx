@@ -1,10 +1,12 @@
 import { ArrowUpRight } from "lucide-react"
 
+import { Badge } from "@workspace/ui/components/badge"
+
 import { REPO_URL, VERSION } from "@/lib/release"
 
 export function SiteHeader() {
   return (
-    <header className="sticky top-0 z-40 border-b border-white/[0.06] bg-[#050608]/75 backdrop-blur-md">
+    <header className="sticky top-0 z-40 border-b border-white/[0.06] bg-background/75 backdrop-blur-md">
       <div className="site-container flex h-15 items-center justify-between gap-4">
         <a
           href="#top"
@@ -15,12 +17,15 @@ export function SiteHeader() {
             alt=""
             width={22}
             height={22}
-            className="size-[22px] rounded-[5px] object-contain"
+            className="size-[22px] object-contain"
           />
           <span className="font-heading font-medium">Yap</span>
-          <span className="hidden rounded-full border border-white/10 bg-white/[0.04] px-2 py-0.5 text-[11.5px] text-muted-foreground sm:inline-block">
+          <Badge
+            variant="outline"
+            className="hidden border-white/10 bg-white/[0.04] text-[11.5px] font-normal text-muted-foreground sm:inline-flex"
+          >
             {VERSION}
-          </span>
+          </Badge>
         </a>
 
         <nav
@@ -54,11 +59,11 @@ export function SiteHeader() {
           <a
             href={REPO_URL}
             target="_blank"
-            rel="noreferrer"
+            rel="noopener noreferrer"
             className="inline-flex items-center gap-1 transition-colors hover:text-foreground"
           >
             <span>GitHub</span>
-            <ArrowUpRight className="size-3.5 opacity-70" />
+            <ArrowUpRight className="size-3.5 opacity-70" aria-hidden="true" />
           </a>
         </nav>
       </div>

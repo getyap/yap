@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react"
 const DIAGRAM_LINES = [
   "  ┌─────────────────────────┐      ┌──────────────────────────┐",
   "  │ Global Shortcut         │      │ Your Pinned Mic          │",
-  "  │ Hold to talk · Tap lock ├─────▶│ Keeps AirPods in stereo  │",
+  "  │ Hold to talk · Tap lock ├─────▶│ Keeps headphones stereo  │",
   "  └─────────────────────────┘      └────────────┬─────────────┘",
   "                                                │",
   "                        ┌───────────────────────┴───────────────────────┐",
@@ -29,7 +29,7 @@ const ARCHITECTURE_NOTES = [
   },
   {
     title: "Never overwrites your clipboard",
-    body: "Pastes cleanly without cluttering clipboard managers like Raycast or Maccy, then restores whatever you copied before.",
+    body: "Pastes cleanly without cluttering clipboard managers like Raycast, Maccy, Klipper, or Windows Clipboard History, then restores whatever you copied before.",
   },
   {
     title: "Smart spacing and capitalization",
@@ -137,8 +137,9 @@ export function AsciiPipeline() {
         <div className="mt-10 overflow-x-auto rounded-[14px] border border-white/[0.09] bg-[#090b10] px-5 py-7 sm:px-8">
           <pre
             ref={ref}
+            role="img"
             aria-label="How Yap turns your voice into formatted text at your cursor"
-            className="mx-auto w-fit font-mono text-[11.5px] leading-[1.55] text-[#cbd5e1] sm:text-[12.5px]"
+            className="mx-auto w-fit font-mono text-[11.5px] leading-[1.55] text-foreground/85 sm:text-[12.5px]"
           >
             {rendered}
           </pre>
@@ -149,7 +150,7 @@ export function AsciiPipeline() {
           {ARCHITECTURE_NOTES.map((note) => (
             <div
               key={note.title}
-              className="rounded-[12px] border border-white/[0.08] bg-[#0b0d12] p-6"
+              className="rounded-xl border border-border bg-card p-6"
             >
               <h3 className="text-[15.5px] font-medium tracking-[-0.01em] text-foreground">
                 {note.title}

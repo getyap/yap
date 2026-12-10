@@ -185,7 +185,7 @@ private struct ModelRow: View {
             }
             if let onDelete {
                 Divider()
-                Button("Delete Download…", role: .destructive, action: onDelete)
+                Button("Delete", role: .destructive, action: onDelete)
             }
         }
         .accessibilityElement(children: .combine)
@@ -233,16 +233,17 @@ private struct ModelRow: View {
                     }
                     if let onDelete {
                         Divider()
-                        Button("Delete Download…", role: .destructive, action: onDelete)
+                        Button("Delete", role: .destructive, action: onDelete)
                     }
                 } label: {
-                    Image(systemName: "ellipsis.circle")
-                        .font(.system(size: 15))
-                        .foregroundStyle(.secondary)
+                    // Same "…" menu as History rows.
+                    Image(systemName: "ellipsis")
+                        .frame(width: 18, height: 18)
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
-                .fixedSize()
+                .foregroundStyle(Color.secondary)
+                .frame(width: 24)
                 .help("Manage \(info.name)")
                 .accessibilityLabel("Manage \(info.name)")
             }

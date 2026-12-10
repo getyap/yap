@@ -103,6 +103,8 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     private var permissionTimer: Timer?
     private var shortcutMonitor: Any?
     private var shortcutRecorder: ShortcutRecorder?
+    private var lastHistoryMtime: Date?
+    private var historyLoadTask: Task<Void, Never>?
     private let onConfigChanged: (AppConfig) -> Void
     private let onShortcutCaptureChanged: (Bool) -> Void
     private let onTabChanged: (MainTab) -> Void
@@ -127,13 +129,26 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
         reloadHistory()
     }
 
-    func reloadHistory() {
-        let fresh = HistoryStore.list()
-        if entries != fresh {
-            entries = fresh
+    func reloadHistory(force: Bool = false) {
+        let dir = AppPaths.historyDir()
+        let mtime = HistoryStore.directoryModificationDate(in: dir)
+        if !force, lastHistoryMtime != nil, mtime == lastHistoryMtime {
+            return
         }
-        if let sel = selectedID, !entries.contains(where: { $0.id == sel }) {
-            selectedID = nil
+        lastHistoryMtime = mtime
+        historyLoadTask?.cancel()
+        historyLoadTask = Task.detached(priority: .userInitiated) { [weak self] in
+            let fresh = HistoryStore.list(in: dir)
+            guard !Task.isCancelled else { return }
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                if self.entries != fresh {
+                    self.entries = fresh
+                }
+                if let sel = self.selectedID, !self.entries.contains(where: { $0.id == sel }) {
+                    self.selectedID = nil
+                }
+            }
         }
     }
 
@@ -374,7 +389,7 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
             playingID = nil
         }
         try? HistoryStore.delete(id: entry.id)
-        reloadHistory()
+        reloadHistory(force: true)
     }
 
     private func rebuildHistoryItems() {
@@ -556,22 +571,6 @@ final class MainTabViewController: NSTabViewController {
 private struct HistoryView: View {
     @ObservedObject var vm: AppViewModel
 
-    private var selectedEntry: HistoryEntry? {
-        guard let id = vm.selectedID else { return nil }
-        return vm.filteredEntries.first { $0.id == id }
-    }
-
-    private func moveSelection(by delta: Int) {
-        let items = vm.filteredEntries
-        guard !items.isEmpty else { return }
-        if let id = vm.selectedID, let idx = items.firstIndex(where: { $0.id == id }) {
-            let next = max(0, min(items.count - 1, idx + delta))
-            vm.selectedID = items[next].id
-        } else {
-            vm.selectedID = delta >= 0 ? items.first?.id : items.last?.id
-        }
-    }
-
     var body: some View {
         VStack(spacing: 0) {
             if !vm.entries.isEmpty {
@@ -601,7 +600,7 @@ private struct HistoryView: View {
                 Divider()
             }
 
-            Group {
+            ZStack {
                 if vm.entries.isEmpty {
                     let hint = vm.config.pushToTalk?.displayString ?? vm.config.handsFree?.displayString ?? "your shortcut"
                     ContentUnavailableView(
@@ -609,103 +608,24 @@ private struct HistoryView: View {
                         systemImage: "clock.arrow.circlepath",
                         description: Text("Hold or press \(hint) and speak. What you say shows up here, with its recording.")
                     )
-                } else if vm.historyItems.isEmpty {
-                    ContentUnavailableView.search(text: vm.searchQuery)
                 } else {
-                    ScrollViewReader { proxy in
-                        List(vm.historyItems) { item in
-                            switch item {
-                            case .header(let day):
-                                Text(day)
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundStyle(.secondary)
-                                    .padding(.horizontal, 18)
-                                    .padding(.top, 14)
-                                    .padding(.bottom, 6)
-                                    .listRowInsets(EdgeInsets())
-                                    .listRowSeparator(.hidden)
-                                    .listRowBackground(Color.clear)
+                    HistoryTableView(
+                        items: vm.historyItems,
+                        selectedID: vm.selectedID,
+                        isWindowKey: vm.isWindowKey,
+                        playingID: vm.playingID,
+                        copiedID: vm.copiedID,
+                        onSelect: { vm.selectedID = $0 },
+                        onCopy: { vm.copyWithFeedback($0) },
+                        onPlay: { vm.togglePlay($0) },
+                        onSave: { vm.saveAudio($0) },
+                        onShowInFinder: { vm.showInFinder($0) },
+                        onDelete: { vm.requestDelete($0) }
+                    )
+                    .opacity(vm.historyItems.isEmpty ? 0 : 1)
 
-                            case .entry(let entry, let showDivider, let nextEntryID):
-                                let isRowSelected = (vm.selectedID == entry.id)
-                                let nextIsSelected = (nextEntryID != nil && vm.selectedID == nextEntryID)
-                                VStack(spacing: 0) {
-                                    HistoryRowView(
-                                        entry: entry,
-                                        isSelected: isRowSelected,
-                                        isWindowKey: vm.isWindowKey,
-                                        isPlaying: vm.playingID == entry.id,
-                                        isCopied: vm.copiedID == entry.id,
-                                        onSelect: { vm.selectedID = entry.id },
-                                        onCopy: { vm.copyWithFeedback(entry) },
-                                        onPlay: { vm.togglePlay(entry) },
-                                        onSave: { vm.saveAudio(entry) },
-                                        onShowInFinder: { vm.showInFinder(entry) },
-                                        onDelete: { vm.requestDelete(entry) }
-                                    )
-                                    .equatable()
-
-                                    if showDivider {
-                                        Divider()
-                                            .padding(.horizontal, 18)
-                                            .opacity((isRowSelected || nextIsSelected) ? 0 : 0.45)
-                                    }
-                                }
-                                .id(entry.id)
-                                .listRowInsets(EdgeInsets())
-                                .listRowSeparator(.hidden)
-                                .listRowBackground(Color.clear)
-                            }
-                        }
-                        .listStyle(.plain)
-                        .scrollContentBackground(.hidden)
-                        .scrollIndicators(.automatic)
-                        .focusable()
-                        .focusEffectDisabled()
-                        .onChange(of: vm.selectedID) { _, newID in
-                            if let newID {
-                                withAnimation(.easeOut(duration: 0.15)) {
-                                    proxy.scrollTo(newID)
-                                }
-                            }
-                        }
-                        .onKeyPress(.upArrow) {
-                            moveSelection(by: -1)
-                            return .handled
-                        }
-                        .onKeyPress(.downArrow) {
-                            moveSelection(by: 1)
-                            return .handled
-                        }
-                        .onKeyPress(.space) {
-                            guard let entry = selectedEntry else { return .ignored }
-                            vm.togglePlay(entry)
-                            return .handled
-                        }
-                        .onKeyPress(.return) {
-                            guard let entry = selectedEntry else { return .ignored }
-                            vm.showInFinder(entry)
-                            return .handled
-                        }
-                        .onKeyPress(.delete) {
-                            guard let entry = selectedEntry else { return .ignored }
-                            vm.requestDelete(entry)
-                            return .handled
-                        }
-                        .background {
-                            Group {
-                                Button("") {
-                                    if let entry = selectedEntry { vm.copyWithFeedback(entry) }
-                                }
-                                .keyboardShortcut("c", modifiers: .command)
-                                Button("") {
-                                    if let entry = selectedEntry { vm.saveAudio(entry) }
-                                }
-                                .keyboardShortcut("s", modifiers: .command)
-                            }
-                            .frame(width: 0, height: 0)
-                            .opacity(0)
-                        }
+                    if vm.historyItems.isEmpty {
+                        ContentUnavailableView.search(text: vm.searchQuery)
                     }
                 }
             }
@@ -741,139 +661,6 @@ private struct HistoryView: View {
 @MainActor
 private final class RowHoverState: ObservableObject {
     @Published var isHovered = false
-}
-
-private struct HistoryRowView: View, Equatable {
-    let entry: HistoryEntry
-    let isSelected: Bool
-    let isWindowKey: Bool
-    let isPlaying: Bool
-    let isCopied: Bool
-    let onSelect: () -> Void
-    let onCopy: () -> Void
-    let onPlay: () -> Void
-    let onSave: () -> Void
-    let onShowInFinder: () -> Void
-    let onDelete: () -> Void
-
-    @StateObject private var hoverState = RowHoverState()
-
-    nonisolated static func == (lhs: HistoryRowView, rhs: HistoryRowView) -> Bool {
-        lhs.entry == rhs.entry
-            && lhs.isSelected == rhs.isSelected
-            && lhs.isWindowKey == rhs.isWindowKey
-            && lhs.isPlaying == rhs.isPlaying
-            && lhs.isCopied == rhs.isCopied
-    }
-
-    private var isEmphasizedSelection: Bool {
-        isSelected && isWindowKey
-    }
-
-    private var rowBackground: Color {
-        if isSelected {
-            return Color(nsColor: isWindowKey ? .selectedContentBackgroundColor : .unemphasizedSelectedContentBackgroundColor)
-        }
-        return hoverState.isHovered ? Color.primary.opacity(0.05) : Color.clear
-    }
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            Text(entry.timeString)
-                .font(.system(.body, design: .monospaced))
-                .foregroundStyle(isEmphasizedSelection ? Color.white.opacity(0.82) : Color.secondary)
-                .frame(width: 48, alignment: .leading)
-
-            Text(entry.text)
-                .lineLimit(4)
-                .fixedSize(horizontal: false, vertical: true)
-                .foregroundStyle(isEmphasizedSelection ? Color.white : Color.primary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-            HStack(spacing: 4) {
-                Button(action: onCopy) {
-                    Image(systemName: isCopied ? "checkmark" : "doc.on.doc")
-                        .frame(width: 18, height: 18)
-                }
-                .buttonStyle(.borderless)
-                .foregroundStyle(isEmphasizedSelection ? Color.white : Color.secondary)
-                .help(isCopied ? "Copied" : "Copy (⌘C)")
-
-                Button(action: onPlay) {
-                    Image(systemName: isPlaying ? "stop.fill" : "play.fill")
-                        .frame(width: 18, height: 18)
-                }
-                .buttonStyle(.borderless)
-                .foregroundStyle(isEmphasizedSelection ? Color.white : Color.secondary)
-                .help(isPlaying ? "Stop (Space)" : "Play Recording (Space)")
-
-                Menu {
-                    Button("Save Recording As…", action: onSave)
-                    Button("Show in Finder", action: onShowInFinder)
-                    Divider()
-                    Button("Delete", role: .destructive, action: onDelete)
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .frame(width: 18, height: 18)
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .foregroundStyle(isEmphasizedSelection ? Color.white : Color.secondary)
-                .frame(width: 24)
-            }
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .background(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(rowBackground)
-        )
-        .padding(.horizontal, 8)
-        .contentShape(Rectangle())
-        .onTapGesture {
-            onSelect()
-        }
-        .simultaneousGesture(
-            TapGesture(count: 2).onEnded {
-                onSelect()
-                onCopy()
-            }
-        )
-        .onHover { hovering in
-            if hoverState.isHovered != hovering {
-                hoverState.isHovered = hovering
-            }
-        }
-        .draggable(entry.text) {
-            HStack(spacing: 6) {
-                Image(systemName: "text.quote")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                Text(entry.text)
-                    .font(.callout)
-                    .lineLimit(2)
-                    .foregroundStyle(.primary)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .frame(maxWidth: 260, alignment: .leading)
-            .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.16), lineWidth: 1)
-            )
-            .fixedSize(horizontal: false, vertical: true)
-        }
-        .contextMenu {
-            Button("Copy", action: onCopy)
-            Button(isPlaying ? "Stop Recording" : "Play Recording", action: onPlay)
-            Divider()
-            Button("Save Recording As…", action: onSave)
-            Button("Show in Finder", action: onShowInFinder)
-            Divider()
-            Button("Delete", role: .destructive, action: onDelete)
-        }
-    }
 }
 
 // MARK: - Settings View

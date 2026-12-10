@@ -152,11 +152,35 @@ Kirigami.ScrollablePage {
 
         const atTop = list.atYBeginning;
 
-        // Fast path: 1 new entry prepended at top (common case after dictating).
+        // Fast path 1: 1 new entry prepended at top (common case after dictating).
         if (fresh.length === entries.count + 1
                 && (entries.count === 0 || fresh[1].entryId === entries.get(0).entryId)) {
             const e = fresh[0];
             entries.insert(0, { entryId: e.entryId, day: e.day, time: e.time, words: e.words });
+        } else if (fresh.length + 1 === entries.count) {
+            // Fast path 2: 1 entry deleted — remove in-place to preserve scroll position.
+            let diff = -1;
+            for (let i = 0; i < fresh.length; i++) {
+                if (entries.get(i).entryId !== fresh[i].entryId) {
+                    diff = i;
+                    break;
+                }
+            }
+            if (diff === -1) diff = entries.count - 1;
+            let restMatch = true;
+            for (let i = diff; i < fresh.length; i++) {
+                if (entries.get(i + 1).entryId !== fresh[i].entryId) {
+                    restMatch = false;
+                    break;
+                }
+            }
+            if (restMatch) {
+                entries.remove(diff);
+            } else {
+                entries.clear();
+                const batch = fresh.map(e => ({ entryId: e.entryId, day: e.day, time: e.time, words: e.words }));
+                if (batch.length > 0) entries.append(batch);
+            }
         } else {
             // Single batch replace avoids O(N) per-item model signals on load or search.
             entries.clear();

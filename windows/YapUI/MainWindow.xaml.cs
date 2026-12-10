@@ -228,11 +228,12 @@ public sealed partial class MainWindow : Window
     private string ComputeHistoryDataSignature() =>
         $"{_searchQuery}|{string.Join("|", _state.History.Select(e => $"{e.Id}:{e.Text.Length}:{(e.HasAudio ? 1 : 0)}"))}";
 
+    private static string RowKey(HistoryRowItem item) =>
+        item.IsHeader ? $"H:{item.DayTitle}" : $"E:{item.Entry?.Id ?? ""}";
+
     private void RebuildHistoryList()
     {
         _lastHistorySignature = ComputeHistoryDataSignature();
-        _historyRows.Clear();
-        _entryRowsById.Clear();
 
         var filtered = string.IsNullOrEmpty(_searchQuery)
             ? _state.History
@@ -243,11 +244,14 @@ public sealed partial class MainWindow : Window
 
         if (filtered.Count == 0)
         {
+            _historyRows.Clear();
+            _entryRowsById.Clear();
             HistoryEmptyState.Visibility = Visibility.Visible;
             return;
         }
         HistoryEmptyState.Visibility = Visibility.Collapsed;
 
+        var desired = new List<HistoryRowItem>(filtered.Count + 16);
         string? lastDay = null;
         foreach (var entry in filtered)
         {
@@ -255,15 +259,67 @@ public sealed partial class MainWindow : Window
             {
                 lastDay = entry.DayName;
                 var title = string.IsNullOrEmpty(entry.DayName) ? entry.DateKey : entry.DayName;
-                _historyRows.Add(HistoryRowItem.Header(title, _historyRows.Count == 0));
+                desired.Add(HistoryRowItem.Header(title, desired.Count == 0));
             }
 
-            var row = HistoryRowItem.FromEntry(
-                entry,
-                isCopied: _copiedId == entry.Id,
-                isPlaying: _state.PlayingId == entry.Id);
-            _historyRows.Add(row);
-            _entryRowsById[entry.Id] = row;
+            if (_entryRowsById.TryGetValue(entry.Id, out var existing)
+                && existing.Entry is { } oldEntry
+                && oldEntry.Text == entry.Text
+                && oldEntry.HasAudio == entry.HasAudio)
+            {
+                existing.IsCopied = _copiedId == entry.Id;
+                existing.IsPlaying = _state.PlayingId == entry.Id;
+                desired.Add(existing);
+            }
+            else
+            {
+                desired.Add(HistoryRowItem.FromEntry(
+                    entry,
+                    isCopied: _copiedId == entry.Id,
+                    isPlaying: _state.PlayingId == entry.Id));
+            }
+        }
+
+        // Apply minimal in-place diff for small updates (e.g. single prepend or delete)
+        // so WinUI's virtualized ListView preserves scroll anchor instead of resetting to top.
+        var desiredKeys = new HashSet<string>(desired.Select(RowKey));
+        for (int i = _historyRows.Count - 1; i >= 0; i--)
+        {
+            if (!desiredKeys.Contains(RowKey(_historyRows[i])))
+            {
+                _historyRows.RemoveAt(i);
+            }
+        }
+
+        if (_historyRows.Count == 0)
+        {
+            foreach (var item in desired)
+                _historyRows.Add(item);
+        }
+        else
+        {
+            for (int i = 0; i < desired.Count; i++)
+            {
+                string key = RowKey(desired[i]);
+                if (i < _historyRows.Count && RowKey(_historyRows[i]) == key)
+                {
+                    if (!ReferenceEquals(_historyRows[i], desired[i]))
+                        _historyRows[i] = desired[i];
+                }
+                else
+                {
+                    _historyRows.Insert(i, desired[i]);
+                }
+            }
+            while (_historyRows.Count > desired.Count)
+                _historyRows.RemoveAt(_historyRows.Count - 1);
+        }
+
+        _entryRowsById.Clear();
+        foreach (var item in _historyRows)
+        {
+            if (!item.IsHeader && item.Entry is { } entry)
+                _entryRowsById[entry.Id] = item;
         }
     }
 

@@ -20,7 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var config: AppConfig = ConfigStore.load()
     private var state: AppState = .idle
     private var pendingStartHandsFree: Bool?
-    private var statusItem: NSStatusItem!
+    private var statusItem: NSStatusItem?
     private var statusItemVisibilityObservation: NSKeyValueObservation?
     private var menu: NSMenu!
 
@@ -317,45 +317,57 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     // MARK: - Menu Bar
 
-    private static let statusItemAutosaveName: NSStatusItem.AutosaveName = "YapStatusItem"
-
     private func setupMenuBar() {
-        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        statusItem.behavior = .removalAllowed
-        statusItem.autosaveName = Self.statusItemAutosaveName
-
-        // Respect macOS Command-drag / System Settings menu bar visibility if already persisted;
-        // otherwise apply Yap's config setting.
-        let visibilityKey = "NSStatusItem Visible \(Self.statusItemAutosaveName)"
-        if UserDefaults.standard.object(forKey: visibilityKey) != nil {
-            if config.showMenuBarIcon != statusItem.isVisible {
-                config.showMenuBarIcon = statusItem.isVisible
-                try? ConfigStore.save(config)
-            }
-        } else {
-            statusItem.isVisible = config.showMenuBarIcon
+        menu = NSMenu()
+        menu.delegate = self
+        if config.showMenuBarIcon {
+            installMenuBarIcon()
         }
+    }
 
-        statusItemVisibilityObservation = statusItem.observe(\.isVisible, options: [.new]) { [weak self] item, _ in
-            let visible = item.isVisible
-            Task { @MainActor [weak self] in
-                guard let self, self.config.showMenuBarIcon != visible else { return }
-                self.config.showMenuBarIcon = visible
-                self.viewModel?.config.showMenuBarIcon = visible
-                try? ConfigStore.save(self.config)
-            }
-        }
+    private func installMenuBarIcon() {
+        removeMenuBarIcon()
 
-        if let button = statusItem.button {
+        // Clear any stale AppKit/ControlCenter visibility keys from earlier builds so
+        // re-enabling the icon after a Command-drag removal always shows immediately.
+        let defaults = UserDefaults.standard
+        defaults.removeObject(forKey: "NSStatusItem Visible YapStatusItem")
+        defaults.removeObject(forKey: "NSStatusItem VisibleCC YapStatusItem")
+
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        item.behavior = .removalAllowed
+        item.isVisible = true
+        if let button = item.button {
             button.image = Self.loadMenuBarTemplateIcon()
                 ?? NSImage(systemSymbolName: "waveform", accessibilityDescription: "Yap")
             button.toolTip = "Yap"
         }
-
-        menu = NSMenu()
-        menu.delegate = self
-        statusItem.menu = menu
+        item.menu = menu
+        statusItem = item
         rebuildMenu()
+
+        statusItemVisibilityObservation = item.observe(\.isVisible, options: [.new]) { [weak self] observed, _ in
+            guard !observed.isVisible else { return }
+            let observedID = ObjectIdentifier(observed)
+            Task { @MainActor [weak self] in
+                guard let self, let current = self.statusItem, ObjectIdentifier(current) == observedID else { return }
+                self.removeMenuBarIcon()
+                if self.config.showMenuBarIcon {
+                    self.config.showMenuBarIcon = false
+                    self.viewModel?.config.showMenuBarIcon = false
+                    try? ConfigStore.save(self.config)
+                }
+            }
+        }
+    }
+
+    private func removeMenuBarIcon() {
+        statusItemVisibilityObservation?.invalidate()
+        statusItemVisibilityObservation = nil
+        if let item = statusItem {
+            NSStatusBar.system.removeStatusItem(item)
+            statusItem = nil
+        }
     }
 
     func menuWillOpen(_ menu: NSMenu) {
@@ -548,8 +560,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if micChanged {
             audioDevices.setSelectedUID(newConfig.selectedMicUID, notifyIfChanged: true)
         }
-        if menuBarChanged && statusItem.isVisible != newConfig.showMenuBarIcon {
-            statusItem.isVisible = newConfig.showMenuBarIcon
+        if menuBarChanged {
+            if newConfig.showMenuBarIcon {
+                installMenuBarIcon()
+            } else {
+                removeMenuBarIcon()
+            }
         }
         rebuildMenu()
     }
@@ -974,7 +990,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                     do {
                         _ = try HistoryStore.save(text: trimmed, samples: samplesCopy)
                         await MainActor.run { [weak self] in
-                            self?.viewModel.reloadHistory()
+                            self?.viewModel.reloadHistory(force: true)
                         }
                     } catch {
                         fputs("yap: couldn't save history: \(error)\n", stderr)

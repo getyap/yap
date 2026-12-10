@@ -2,6 +2,16 @@
 
 All notable changes to Yap across macOS, Windows, and Linux are documented here.
 
+## v0.5.3
+
+### macOS
+- **Native AppKit `NSTableView` History list:** Replaced SwiftUI `List` (whose internal 24 pt height estimate caused +66% document-height drift, backward scrollbar jumps, and 76 ms p95 stalls on large histories) with a view-based `NSTableView` using precomputed cached row heights (`usesAutomaticRowHeights = false`) and pure `NSTableCellView` recycling (`0.15 ms` p95 scroll step latency, zero backward scrollbar jumps).
+- **Off-main-thread History reloads & scroll anchoring:** Gated directory reloads on modification time and moved disk reads off `@MainActor`, preserving the first visible transcript and pixel offset across inserts, deletes, and window resizes; keyboard selection now starts from the visible viewport instead of jumping to row 0.
+- **Reliable menu bar show/hide & Command-drag removal:** Replaced `isVisible`-only toggling + `autosaveName` with clean `NSStatusBar.system.removeStatusItem` / fresh creation on toggle (clearing stale macOS ControlCenter `VisibleCC` defaults), so Command-dragging the icon off and turning **Show in menu bar** back on in Settings always works immediately.
+
+### Windows & Linux
+- **Scroll anchor preservation:** Incremental in-place list updates on single-item prepend/delete in WinUI 3 (`MainWindow.xaml.cs`) and Qt 6 QML (`HistoryPage.qml`) keep your scroll position intact instead of resetting to the top.
+
 ## v0.5.2
 
 ### Shortcuts & Hotkeys (All Platforms)

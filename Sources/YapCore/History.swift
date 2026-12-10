@@ -175,6 +175,11 @@ public enum HistoryStore {
         return HistoryEntry(id: id, text: text, audioURL: wavURL)
     }
 
+    /// Returns the modification date of the history directory for cheap change detection.
+    public static func directoryModificationDate(in directory: URL = AppPaths.historyDir()) -> Date? {
+        (try? FileManager.default.attributesOfItem(atPath: directory.path)[.modificationDate]) as? Date
+    }
+
     /// Lists every entry, newest first.
     public static func list(in directory: URL = AppPaths.historyDir()) -> [HistoryEntry] {
         let fm = FileManager.default

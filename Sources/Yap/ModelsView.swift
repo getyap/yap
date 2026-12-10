@@ -1,0 +1,229 @@
+import AppKit
+import SwiftUI
+import YapCore
+
+/// Models tab: pick the hosted model or an on-device one, download, and manage fallback/memory.
+struct ModelsView: View {
+    @ObservedObject var vm: AppViewModel
+    @ObservedObject var models: LocalModelManager
+
+    private var fallbackBinding: Binding<String> {
+        Binding(
+            get: { vm.config.offlineFallbackEnabled ? vm.config.fallbackModel.rawValue : "__off__" },
+            set: { value in
+                vm.updateConfig {
+                    if let id = TranscriptionModelID(rawValue: value), id != .cloud {
+                        $0.offlineFallbackEnabled = true
+                        $0.fallbackModel = id
+                    } else {
+                        $0.offlineFallbackEnabled = false
+                    }
+                }
+            }
+        )
+    }
+
+    /// Fallback choices: models that are ready to use right now, plus the current choice.
+    private var fallbackChoices: [TranscriptionModelInfo] {
+        ModelCatalog.onDevice.filter {
+            models.status(of: $0.id) == .downloaded || $0.id == vm.config.fallbackModel
+        }
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                ModelRow(
+                    info: ModelCatalog.cloud,
+                    status: .downloaded,
+                    isSelected: vm.config.transcriptionModel == .cloud,
+                    onSelect: { vm.selectModel(.cloud) },
+                    onDownload: {},
+                    onCancel: {},
+                    onDelete: nil,
+                    onShowInFinder: nil
+                )
+            } header: {
+                Text("Cloud")
+            }
+
+            Section {
+                ForEach(ModelCatalog.onDevice) { info in
+                    let status = models.status(of: info.id)
+                    ModelRow(
+                        info: info,
+                        status: status,
+                        isSelected: vm.config.transcriptionModel == info.id,
+                        onSelect: { vm.selectModel(info.id) },
+                        onDownload: { vm.downloadModel(info.id) },
+                        onCancel: { models.cancelDownload(info.id) },
+                        onDelete: (info.id.needsDownload && status == .downloaded) ? { vm.pendingModelDelete = info.id } : nil,
+                        onShowInFinder: (info.id.needsDownload && status == .downloaded) ? { vm.showModelInFinder(info.id) } : nil
+                    )
+                }
+            } header: {
+                Text("On This Mac")
+            } footer: {
+                Text("Audio never leaves your Mac. Models download once from Hugging Face and run on the Neural Engine.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+
+            Section {
+                Picker("When offline, use", selection: fallbackBinding) {
+                    Text("Nothing (show an error)").tag("__off__")
+                    Divider()
+                    ForEach(fallbackChoices) { info in
+                        Text(info.name).tag(info.id.rawValue)
+                    }
+                }
+                .disabled(vm.config.transcriptionModel != .cloud)
+
+                Toggle("Keep model loaded", isOn: Binding(
+                    get: { vm.config.keepModelLoaded },
+                    set: { val in vm.updateConfig { $0.keepModelLoaded = val } }
+                ))
+            } header: {
+                Text("Options")
+            } footer: {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(vm.config.transcriptionModel == .cloud
+                         ? "Yap frees a downloaded model's memory after 10 minutes without dictation. Keep it loaded to skip the short warm-up after a break."
+                         : "The offline fallback applies to Yap Cloud. On-device models already work offline. Yap frees a downloaded model's memory after 10 minutes without dictation.")
+                    if let credit = ModelCatalog.parakeetUltra.credit, let url = ModelCatalog.parakeetUltra.creditURL {
+                        Link(credit, destination: url)
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+        .navigationTitle(MainTab.models.title)
+        .onAppear { models.refresh() }
+        .confirmationDialog(
+            "Delete \(vm.pendingModelDelete.map { ModelCatalog.info(for: $0).name } ?? "model")?",
+            isPresented: Binding(get: { vm.pendingModelDelete != nil }, set: { if !$0 { vm.pendingModelDelete = nil } }),
+            presenting: vm.pendingModelDelete
+        ) { id in
+            Button("Move to Trash", role: .destructive) {
+                vm.deleteModel(id)
+            }
+        } message: { id in
+            let size = ModelCatalog.info(for: id).downloadBytes.map(ModelCatalog.sizeLabel(bytes:)) ?? ""
+            Text("Frees \(size). You can download it again anytime.")
+        }
+    }
+}
+
+private struct ModelRow: View {
+    let info: TranscriptionModelInfo
+    let status: LocalModelStatus
+    let isSelected: Bool
+    let onSelect: () -> Void
+    let onDownload: () -> Void
+    let onCancel: () -> Void
+    let onDelete: (() -> Void)?
+    let onShowInFinder: (() -> Void)?
+
+    private var subtitle: String {
+        if let bytes = info.downloadBytes {
+            return "\(info.summary) · \(ModelCatalog.sizeLabel(bytes: bytes))"
+        }
+        return info.summary
+    }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 10) {
+            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                .font(.system(size: 16))
+                .foregroundStyle(isSelected ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.tertiary))
+                .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(info.name)
+                        .fontWeight(.medium)
+                    if info.isRecommended {
+                        Text("Recommended")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(Color.accentColor)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1)
+                            .background(Color.accentColor.opacity(0.12), in: Capsule())
+                    }
+                }
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if case .failed(let message) = status {
+                    Text(message)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+            }
+
+            Spacer(minLength: 8)
+
+            trailing
+        }
+        .padding(.vertical, 2)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if !isSelected { onSelect() }
+        }
+        .contextMenu {
+            if let onShowInFinder {
+                Button("Show in Finder", action: onShowInFinder)
+            }
+            if let onDelete {
+                Divider()
+                Button("Delete Download…", role: .destructive, action: onDelete)
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(isSelected ? [.isSelected, .isButton] : .isButton)
+    }
+
+    @ViewBuilder
+    private var trailing: some View {
+        switch status {
+        case .downloading(let progress, let preparing):
+            HStack(spacing: 6) {
+                ProgressView(value: progress)
+                    .progressViewStyle(.linear)
+                    .frame(width: 70)
+                Text(preparing ? "Preparing…" : "\(Int((progress * 100).rounded(.down)))%")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .frame(minWidth: 30, alignment: .trailing)
+                Button(action: onCancel) {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.borderless)
+                .help("Cancel download")
+                .accessibilityLabel("Cancel download")
+            }
+        case .notDownloaded:
+            Button("Download", action: onDownload)
+                .buttonBorderShape(.capsule)
+                .controlSize(.small)
+        case .failed:
+            Button("Retry", action: onDownload)
+                .buttonBorderShape(.capsule)
+                .controlSize(.small)
+        case .downloaded:
+            if isSelected {
+                Text("In use")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                Button("Use", action: onSelect)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.small)
+            }
+        }
+    }
+}

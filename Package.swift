@@ -1,4 +1,4 @@
-// swift-tools-version: 6.0
+// swift-tools-version: 6.2
 import PackageDescription
 
 let package = Package(
@@ -9,6 +9,11 @@ let package = Package(
     products: [
         .executable(name: "yap", targets: ["Yap"])
     ],
+    dependencies: [
+        // On-device Parakeet (Core ML / Neural Engine). Traits off: ASR only, no TTS,
+        // diarization, or the ~8 MB NeMo text-normalization engine.
+        .package(url: "https://github.com/FluidInference/FluidAudio.git", exact: "0.18.6", traits: [])
+    ],
     targets: [
         .target(
             name: "YapCore",
@@ -16,7 +21,10 @@ let package = Package(
         ),
         .executableTarget(
             name: "Yap",
-            dependencies: ["YapCore"],
+            dependencies: [
+                "YapCore",
+                .product(name: "FluidAudio", package: "FluidAudio")
+            ],
             path: "Sources/Yap",
             resources: [
                 .process("Resources")

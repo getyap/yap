@@ -31,7 +31,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private let mediaMuter = MediaMuter()
     private var audioDevices: AudioDeviceManager!
 
-    private var activeRecording: (recorder: AudioRecorder, session: GoogleSpeechSession)?
+    /// `session` is nil when an on-device model transcribes, so no audio is streamed anywhere.
+    private var activeRecording: (recorder: AudioRecorder, session: GoogleSpeechSession?, plan: TranscriptionPlan)?
+    private let localModels = LocalModelManager()
     private var activeTranscriptionTask: Task<Void, Never>?
     private var delayedMuteTask: Task<Void, Never>?
     private var failedSamples: [Int16]?
@@ -71,9 +73,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
         audioDevices = AudioDeviceManager(selectedUID: config.selectedMicUID)
 
+        localModels.keepLoaded = config.keepModelLoaded
+
         viewModel = AppViewModel(
             config: config,
             appIcon: appLogo,
+            localModels: localModels,
             onConfigChanged: { [weak self] newConfig in
                 self?.applyConfig(newConfig)
             },
@@ -163,6 +168,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             try? await Task.sleep(nanoseconds: 500_000_000)
             self.snapshotWindow(self.mainWindow, to: dir.appendingPathComponent("window_settings.png"))
 
+            self.viewModel.selectedTab = .models
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            self.snapshotWindow(self.mainWindow, to: dir.appendingPathComponent("window_models.png"))
+
             self.viewModel.selectedTab = .history
             self.viewModel.selectedID = self.viewModel.entries.first?.id
             self.viewModel.isWindowKey = true
@@ -227,7 +236,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         shortcutManager?.stop()
         if let active = activeRecording {
             _ = try? active.recorder.stop()
-            active.session.cancel()
+            active.session?.cancel()
         }
         activeTranscriptionTask?.cancel()
     }
@@ -555,7 +564,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private func applyConfig(_ newConfig: AppConfig) {
         let micChanged = (config.selectedMicUID != newConfig.selectedMicUID)
         let menuBarChanged = (config.showMenuBarIcon != newConfig.showMenuBarIcon)
+        let leftLocalModel = config.transcriptionModel == .parakeetUltra && newConfig.transcriptionModel != .parakeetUltra
         config = newConfig
+        localModels.keepLoaded = newConfig.keepModelLoaded
+        if leftLocalModel {
+            localModels.unload()
+        }
         shortcutManager.update(config: newConfig)
         if micChanged {
             audioDevices.setSelectedUID(newConfig.selectedMicUID, notifyIfChanged: true)
@@ -803,7 +817,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         case .retry:
             guard case .failed = state, let samples = failedSamples else { return }
             failedSamples = nil
-            runTranscription(session: GoogleSpeechSession.replay(samples: samples), samples: samples, checkSpeech: false)
+            let plan = currentTranscriptionPlan()
+            let session = plan.usesCloud ? GoogleSpeechSession.replay(samples: samples) : nil
+            runTranscription(session: session, plan: plan, samples: samples, checkSpeech: false)
 
         case .pasteLast:
             guard case .idle = state, let text = lastTranscript else { return }
@@ -845,13 +861,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     private func beginCapture(handsFree: Bool) {
         failedSamples = nil
-        let session = GoogleSpeechSession()
+        let plan = currentTranscriptionPlan()
+        let session = plan.usesCloud ? GoogleSpeechSession() : nil
+        if plan.primary.isOnDevice {
+            // Load while the user speaks so the model is warm when they release.
+            localModels.prewarm(plan.primary)
+        }
         let targetDeviceID = audioDevices.activeDevice()?.deviceID
         do {
             let recorder = try AudioRecorder.start(
                 deviceID: targetDeviceID,
                 onChunk: { chunk in
-                    session.sendAudio(chunk)
+                    session?.sendAudio(chunk)
                 },
                 onLevel: { [weak self] level in
                     Task { @MainActor [weak self] in
@@ -859,7 +880,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                     }
                 }
             )
-            activeRecording = (recorder, session)
+            activeRecording = (recorder, session, plan)
             setState(.recording(handsFree: handsFree))
 
             if config.soundEffectsEnabled {
@@ -879,7 +900,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 }
             }
         } catch {
-            session.cancel()
+            session?.cancel()
             mediaMuter.restore()
             fputs("yap: couldn't start recording: \(error.localizedDescription)\n", stderr)
             setState(.failed(.error))
@@ -887,7 +908,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     private func stopRecordingAndTranscribe() {
-        guard let (recorder, session) = activeRecording else { return }
+        guard let (recorder, session, plan) = activeRecording else { return }
         activeRecording = nil
         delayedMuteTask?.cancel()
         delayedMuteTask = nil
@@ -898,22 +919,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         setState(.transcribing)
         do {
             let samples = try recorder.stop()
-            session.finishAudio()
-            runTranscription(session: session, samples: samples, checkSpeech: true)
+            session?.finishAudio()
+            runTranscription(session: session, plan: plan, samples: samples, checkSpeech: true)
         } catch {
-            session.cancel()
+            session?.cancel()
             fputs("yap: recording failed: \(error.localizedDescription)\n", stderr)
             setState(.idle)
         }
     }
 
     private func cancelRecording() {
-        guard let (recorder, session) = activeRecording else { return }
+        guard let (recorder, session, _) = activeRecording else { return }
         activeRecording = nil
         delayedMuteTask?.cancel()
         delayedMuteTask = nil
         mediaMuter.restore()
-        session.cancel()
+        session?.cancel()
         if let samples = try? recorder.stop() {
             failedSamples = samples
             setState(.failed(.cancelled))
@@ -933,7 +954,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
     }
 
-    private func runTranscription(session: GoogleSpeechSession, samples: [Int16], checkSpeech: Bool) {
+    private func currentTranscriptionPlan() -> TranscriptionPlan {
+        localModels.refresh()
+        return TranscriptionPlan.make(config: config, downloaded: localModels.downloaded)
+    }
+
+    private func transcribe(
+        with model: TranscriptionModelID,
+        session: GoogleSpeechSession?,
+        samples: [Int16]
+    ) async throws -> String {
+        switch model {
+        case .cloud:
+            guard let session else { throw LocalModelError.unsupported }
+            return try await session.finish()
+        case .appleSpeech:
+            return try await OfflineSpeechTranscriber.transcribe(samples: samples)
+        case .parakeetUltra:
+            return try await localModels.transcribe(model, samples: samples)
+        }
+    }
+
+    private func runTranscription(session: GoogleSpeechSession?, plan: TranscriptionPlan, samples: [Int16], checkSpeech: Bool) {
         setState(.transcribing)
         failedSamples = samples
 
@@ -948,11 +990,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                         AudioUtils.hasSpeech(samples: samples)
                     }.value
                     if Task.isCancelled {
-                        session.cancel()
+                        session?.cancel()
                         return
                     }
                     if !hasSpeech {
-                        session.cancel()
+                        session?.cancel()
                         self.failedSamples = samples
                         self.setState(.failed(.noSpeech))
                         return
@@ -961,16 +1003,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
                 let text: String
                 do {
-                    text = try await session.finish()
+                    text = try await self.transcribe(with: plan.primary, session: session, samples: samples)
                 } catch is CancellationError {
                     throw CancellationError()
                 } catch {
                     if Task.isCancelled { return }
-                    guard self.config.offlineFallbackEnabled else {
+                    guard let fallback = plan.fallback else {
                         throw error
                     }
-                    fputs("yap: Google speech failed (\(error.localizedDescription)), trying on-device Apple Speech fallback...\n", stderr)
-                    text = try await OfflineSpeechTranscriber.transcribe(samples: samples)
+                    fputs("yap: \(plan.primary.rawValue) failed (\(error.localizedDescription)), trying \(fallback.rawValue)...\n", stderr)
+                    text = try await self.transcribe(with: fallback, session: nil, samples: samples)
                 }
                 if Task.isCancelled { return }
 
@@ -999,7 +1041,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
                 await self.deliver(trimmed)
             } catch is CancellationError {
-                session.cancel()
+                session?.cancel()
             } catch {
                 if Task.isCancelled { return }
                 fputs("yap: transcription failed: \(error.localizedDescription)\n", stderr)

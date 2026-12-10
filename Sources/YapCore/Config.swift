@@ -21,6 +21,12 @@ public struct AppConfig: Codable, Equatable, Sendable {
     public var smartContextFormatting: Bool
     /// Show the Yap icon in the macOS menu bar.
     public var showMenuBarIcon: Bool
+    /// The model that transcribes dictation (Models tab).
+    public var transcriptionModel: TranscriptionModelID
+    /// On-device model to use when Yap Cloud is unreachable (when `offlineFallbackEnabled`).
+    public var fallbackModel: TranscriptionModelID
+    /// Keep a downloaded on-device model in memory instead of unloading it after idle time.
+    public var keepModelLoaded: Bool
 
     public static let `default` = AppConfig()
 
@@ -34,7 +40,10 @@ public struct AppConfig: Codable, Equatable, Sendable {
         muteMediaWhileDictating: Bool = true,
         offlineFallbackEnabled: Bool = true,
         smartContextFormatting: Bool = true,
-        showMenuBarIcon: Bool = true
+        showMenuBarIcon: Bool = true,
+        transcriptionModel: TranscriptionModelID = .cloud,
+        fallbackModel: TranscriptionModelID = .appleSpeech,
+        keepModelLoaded: Bool = false
     ) {
         self.pushToTalk = pushToTalk
         self.handsFree = handsFree
@@ -46,6 +55,9 @@ public struct AppConfig: Codable, Equatable, Sendable {
         self.offlineFallbackEnabled = offlineFallbackEnabled
         self.smartContextFormatting = smartContextFormatting
         self.showMenuBarIcon = showMenuBarIcon
+        self.transcriptionModel = transcriptionModel
+        self.fallbackModel = fallbackModel
+        self.keepModelLoaded = keepModelLoaded
     }
 
     enum CodingKeys: String, CodingKey {
@@ -59,6 +71,9 @@ public struct AppConfig: Codable, Equatable, Sendable {
         case offlineFallbackEnabled
         case smartContextFormatting
         case showMenuBarIcon
+        case transcriptionModel
+        case fallbackModel
+        case keepModelLoaded
         // Legacy key from v0.1/v0.2 configs for seamless migration
         case shortcutMode
     }
@@ -73,6 +88,10 @@ public struct AppConfig: Codable, Equatable, Sendable {
         offlineFallbackEnabled = try c.decodeIfPresent(Bool.self, forKey: .offlineFallbackEnabled) ?? true
         smartContextFormatting = try c.decodeIfPresent(Bool.self, forKey: .smartContextFormatting) ?? true
         showMenuBarIcon = try c.decodeIfPresent(Bool.self, forKey: .showMenuBarIcon) ?? true
+        // `try?` so a model ID from a newer Yap (or a typo) falls back instead of resetting the whole config.
+        transcriptionModel = (try? c.decodeIfPresent(TranscriptionModelID.self, forKey: .transcriptionModel)) ?? .cloud
+        fallbackModel = (try? c.decodeIfPresent(TranscriptionModelID.self, forKey: .fallbackModel)) ?? .appleSpeech
+        keepModelLoaded = try c.decodeIfPresent(Bool.self, forKey: .keepModelLoaded) ?? false
 
         if c.contains(.handsFree) {
             pushToTalk = try c.decodeIfPresent(ShortcutBinding.self, forKey: .pushToTalk)?.normalized
@@ -110,6 +129,9 @@ public struct AppConfig: Codable, Equatable, Sendable {
         try c.encode(offlineFallbackEnabled, forKey: .offlineFallbackEnabled)
         try c.encode(smartContextFormatting, forKey: .smartContextFormatting)
         try c.encode(showMenuBarIcon, forKey: .showMenuBarIcon)
+        try c.encode(transcriptionModel, forKey: .transcriptionModel)
+        try c.encode(fallbackModel, forKey: .fallbackModel)
+        try c.encode(keepModelLoaded, forKey: .keepModelLoaded)
     }
 }
 
@@ -135,6 +157,11 @@ public enum AppPaths {
 
     public static func historyDir(fileManager: FileManager = .default) -> URL {
         dataDir(fileManager: fileManager).appendingPathComponent("history", isDirectory: true)
+    }
+
+    /// Downloaded on-device transcription models: `~/Library/Application Support/Yap/models`.
+    public static func modelsDir(fileManager: FileManager = .default) -> URL {
+        dataDir(fileManager: fileManager).appendingPathComponent("models", isDirectory: true)
     }
 
     public static func configFile(fileManager: FileManager = .default) -> URL {

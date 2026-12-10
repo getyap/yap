@@ -82,6 +82,10 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     }
     @Published private(set) var filteredEntries: [HistoryEntry] = []
     @Published private(set) var historyItems: [HistoryListItem] = []
+    /// Matched character ranges per entry ID for the current fuzzy search (empty when not searching).
+    @Published private(set) var searchHighlights: [String: [Range<Int>]] = [:]
+    /// Per-entry text prepared once for fuzzy matching, so each keystroke only runs the alignment.
+    private var searchCandidates: [String: FuzzySearch.Candidate] = [:]
     @Published var playingID: String?
     @Published var selectedID: String?
     @Published var copiedID: String?
@@ -395,15 +399,33 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     private func rebuildHistoryItems() {
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         let filtered: [HistoryEntry]
+        var highlights: [String: [Range<Int>]] = [:]
         if q.isEmpty {
             filtered = entries
         } else {
+            let prepared = FuzzySearch.prepare(q)
+            var liveIDs = Set<String>()
             filtered = entries.filter { entry in
-                entry.text.localizedCaseInsensitiveContains(q)
-                    || entry.timeString.localizedCaseInsensitiveContains(q)
+                liveIDs.insert(entry.id)
+                let candidate = searchCandidates[entry.id] ?? {
+                    let c = FuzzySearch.Candidate(entry.text)
+                    searchCandidates[entry.id] = c
+                    return c
+                }()
+                if let match = FuzzySearch.match(prepared: prepared, in: candidate) {
+                    highlights[entry.id] = match.ranges
+                    return true
+                }
+                return entry.timeString.localizedCaseInsensitiveContains(q)
+            }
+            if searchCandidates.count > liveIDs.count {
+                searchCandidates = searchCandidates.filter { liveIDs.contains($0.key) }
             }
         }
         filteredEntries = filtered
+        if searchHighlights != highlights {
+            searchHighlights = highlights
+        }
 
         let groups = HistoryEntry.groupByDay(filtered)
         var flat: [HistoryListItem] = []
@@ -615,6 +637,7 @@ private struct HistoryView: View {
                         isWindowKey: vm.isWindowKey,
                         playingID: vm.playingID,
                         copiedID: vm.copiedID,
+                        highlights: vm.searchHighlights,
                         onSelect: { vm.selectedID = $0 },
                         onCopy: { vm.copyWithFeedback($0) },
                         onPlay: { vm.togglePlay($0) },

@@ -451,10 +451,14 @@ final class MainTabViewController: NSTabViewController {
     private var activeTab: MainTab
     private var historyContentSize = MainTab.history.defaultContentSize
     private var hasCompletedInitialLayout = false
+    /// The tab the window was opened for. Loading the tab view auto-selects index 0, which
+    /// `tabView(_:didSelect:)` writes back to `vm.selectedTab`, so restore this once it has loaded.
+    private var requestedInitialTab: MainTab?
 
     init(vm: AppViewModel) {
         self.vm = vm
         self.activeTab = vm.selectedTab
+        self.requestedInitialTab = vm.selectedTab
         super.init(nibName: nil, bundle: nil)
         self.tabStyle = .toolbar
         self.transitionOptions = []
@@ -493,11 +497,23 @@ final class MainTabViewController: NSTabViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        selectedTabViewItemIndex = vm.selectedTab.rawValue
+        restoreRequestedInitialTab()
+    }
+
+    private func restoreRequestedInitialTab() {
+        guard let tab = requestedInitialTab else { return }
+        if selectedTabViewItemIndex != tab.rawValue {
+            selectedTabViewItemIndex = tab.rawValue
+        }
+        if vm.selectedTab != tab {
+            vm.selectedTab = tab
+        }
     }
 
     override func viewDidAppear() {
         super.viewDidAppear()
+        restoreRequestedInitialTab()
+        requestedInitialTab = nil
         title = vm.selectedTab.title
         view.window?.title = vm.selectedTab.title
         if !hasCompletedInitialLayout {
@@ -575,6 +591,8 @@ final class MainTabViewController: NSTabViewController {
               let idx = tabViewItems.firstIndex(of: tabViewItem),
               let tab = MainTab(rawValue: idx)
         else { return }
+        // Ignore AppKit's automatic selection of the first tab while the window is loading.
+        if let requested = requestedInitialTab, tab != requested { return }
         activeTab = tab
         title = tab.title
         if vm.selectedTab != tab {

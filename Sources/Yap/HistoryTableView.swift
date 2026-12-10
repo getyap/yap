@@ -2,9 +2,10 @@ import AppKit
 import SwiftUI
 import YapCore
 
-/// Native AppKit `NSTableView`-backed History list with precomputed cached row heights
-/// (`usesAutomaticRowHeights = false`) and pure `NSTableCellView` recycling.
-/// Eliminates SwiftUI `List`'s 24pt estimate drift during thumb drags and fast wheel scrolling.
+/// History list: a native `NSTableView` for scrolling (precomputed fixed row heights, cell recycling,
+/// no SwiftUI `List` height-estimate drift) whose cells host the original v0.5.2 SwiftUI row view,
+/// so rows look and behave exactly as before. Hover is tracked once at table level so rows that
+/// scroll out from under a still cursor never keep a stale highlight.
 struct HistoryTableView: NSViewRepresentable {
     let items: [HistoryListItem]
     let selectedID: String?
@@ -80,12 +81,6 @@ struct HistoryTableView: NSViewRepresentable {
         private static let headerIdentifier = NSUserInterfaceItemIdentifier("HistoryHeaderCell")
         private static let entryIdentifier = NSUserInterfaceItemIdentifier("HistoryEntryCell")
 
-        private static let headerHeight: CGFloat = 34
-        /// Single-line row: 8pt top + one 16pt line + 8pt bottom, matching the v0.5.2 SwiftUI row.
-        private static let minEntryHeight: CGFloat = 32
-        /// Outer horizontal margins (16) + inner card padding (20) + time (48) + gaps (24) + action buttons (68).
-        private static let horizontalChrome: CGFloat = HistoryEntryCellView.horizontalChrome
-
         var parent: HistoryTableView
         private weak var scrollView: NSScrollView?
         private weak var tableView: HistoryNSTableView?
@@ -93,7 +88,7 @@ struct HistoryTableView: NSViewRepresentable {
         private var items: [HistoryListItem] = []
         private var rowIndexByEntryID: [String: Int] = [:]
         private var cachedHeights: [CGFloat] = []
-        private var measuredTextWidth: CGFloat = 0
+        private var measuredWidth: CGFloat = 0
 
         private var selectedID: String?
         private var isWindowKey: Bool = true
@@ -102,8 +97,9 @@ struct HistoryTableView: NSViewRepresentable {
         /// Row under the cursor, tracked once for the whole table so scrolling can't leave stale highlights.
         private var hoveredRow: Int = -1
 
-        /// Off-screen copy of the row's body field, so cached heights match what the cell actually draws.
-        private let measuringField = HistoryEntryCellView.makeBodyField()
+        /// Reusable off-screen SwiftUI host: row heights are measured from the same views the cells draw.
+        private let measuringHost = NSHostingController(rootView: AnyView(EmptyView()))
+        private var headerHeight: CGFloat = 0
 
         init(parent: HistoryTableView) {
             self.parent = parent
@@ -136,38 +132,6 @@ struct HistoryTableView: NSViewRepresentable {
             updateHoverFromMouseLocation()
         }
 
-        // MARK: - Hover
-
-        func updateHoverFromMouseLocation() {
-            guard let scrollView, let tableView, let window = tableView.window else {
-                setHoveredRow(-1)
-                return
-            }
-            let windowPoint = window.mouseLocationOutsideOfEventStream
-            let inClip = scrollView.contentView.convert(windowPoint, from: nil)
-            guard scrollView.contentView.bounds.contains(inClip) else {
-                setHoveredRow(-1)
-                return
-            }
-            let row = tableView.row(at: tableView.convert(windowPoint, from: nil))
-            if row >= 0, row < items.count, case .entry = items[row] {
-                setHoveredRow(row)
-            } else {
-                setHoveredRow(-1)
-            }
-        }
-
-        func setHoveredRow(_ row: Int) {
-            guard row != hoveredRow else { return }
-            let previous = hoveredRow
-            hoveredRow = row
-            guard let tableView else { return }
-            for r in [previous, row] where r >= 0 && r < tableView.numberOfRows {
-                (tableView.view(atColumn: 0, row: r, makeIfNecessary: false) as? HistoryEntryCellView)?
-                    .setHovered(r == hoveredRow)
-            }
-        }
-
         func update(from newParent: HistoryTableView, initial: Bool) {
             let itemsChanged = initial || (items != newParent.items)
             let visualStateChanged = initial
@@ -188,7 +152,7 @@ struct HistoryTableView: NSViewRepresentable {
                 let anchor = initial ? nil : captureScrollAnchor()
                 items = newParent.items
                 rebuildIndex()
-                recomputeHeights(forWidth: effectiveTextWidth())
+                recomputeHeights(forWidth: effectiveWidth())
                 tableView.reloadData()
                 if !items.isEmpty {
                     // Prime NSTableView's cumulative height array so document height is exact from frame 0.
@@ -215,40 +179,39 @@ struct HistoryTableView: NSViewRepresentable {
             }
         }
 
-        private func effectiveTextWidth() -> CGFloat {
+        // MARK: - Row Heights
+
+        private func effectiveWidth() -> CGFloat {
             let viewWidth = scrollView?.contentView.bounds.width ?? tableView?.bounds.width ?? 440
-            let effective = viewWidth > 100 ? viewWidth : 440
-            return max(80, floor(effective - Self.horizontalChrome))
+            return floor(viewWidth > 100 ? viewWidth : 440)
         }
 
-        private func recomputeHeights(forWidth textWidth: CGFloat) {
-            measuredTextWidth = textWidth
+        private func measure(_ view: some View, width: CGFloat) -> CGFloat {
+            measuringHost.rootView = AnyView(view)
+            let contentWidth = width - HistoryRowContent.listHorizontalInsets
+            return ceil(measuringHost.sizeThatFits(in: CGSize(width: contentWidth, height: .infinity)).height)
+        }
+
+        private func recomputeHeights(forWidth width: CGFloat) {
+            measuredWidth = width
             cachedHeights.removeAll(keepingCapacity: true)
             cachedHeights.reserveCapacity(items.count)
-
-            guard let cell = measuringField.cell else { return }
-            let bounds = NSRect(x: 0, y: 0, width: textWidth, height: .greatestFiniteMagnitude)
-            measuringField.stringValue = Array(repeating: "Xg", count: HistoryEntryCellView.maxPreviewLines)
-                .joined(separator: "\n")
-            let maxTextHeight = ceil(cell.cellSize(forBounds: bounds).height)
+            headerHeight = measure(HistoryHeaderContent(day: "Today"), width: width)
 
             for item in items {
                 switch item {
                 case .header:
-                    cachedHeights.append(Self.headerHeight)
-                case .entry(let entry, _, _):
-                    measuringField.stringValue = entry.text
-                    let textHeight = min(ceil(cell.cellSize(forBounds: bounds).height), maxTextHeight)
-                    // +16 vertical card padding, +1 for the divider slot every entry row reserves.
-                    cachedHeights.append(max(Self.minEntryHeight, textHeight + 16) + 1)
+                    cachedHeights.append(headerHeight)
+                case .entry(let entry, let showDivider, _):
+                    cachedHeights.append(measure(HistoryRowContent.measuring(entry: entry, hasDivider: showDivider), width: width))
                 }
             }
         }
 
         private func handleWidthChangeIfNeeded() {
             guard let tableView, !items.isEmpty else { return }
-            let newWidth = effectiveTextWidth()
-            guard abs(newWidth - measuredTextWidth) >= 1 else { return }
+            let newWidth = effectiveWidth()
+            guard abs(newWidth - measuredWidth) >= 1 else { return }
 
             let anchor = captureScrollAnchor()
             recomputeHeights(forWidth: newWidth)
@@ -297,26 +260,196 @@ struct HistoryTableView: NSViewRepresentable {
             scrollView.reflectScrolledClipView(scrollView.contentView)
         }
 
+        // MARK: - Hover
+
+        func updateHoverFromMouseLocation() {
+            guard let scrollView, let tableView, let window = tableView.window else {
+                setHoveredRow(-1)
+                return
+            }
+            let windowPoint = window.mouseLocationOutsideOfEventStream
+            let inClip = scrollView.contentView.convert(windowPoint, from: nil)
+            guard scrollView.contentView.bounds.contains(inClip) else {
+                setHoveredRow(-1)
+                return
+            }
+            let row = tableView.row(at: tableView.convert(windowPoint, from: nil))
+            if row >= 0, row < items.count, case .entry = items[row] {
+                setHoveredRow(row)
+            } else {
+                setHoveredRow(-1)
+            }
+        }
+
+        func setHoveredRow(_ row: Int) {
+            guard row != hoveredRow else { return }
+            let previous = hoveredRow
+            hoveredRow = row
+            guard let tableView else { return }
+            for r in [previous, row] where r >= 0 && r < tableView.numberOfRows {
+                configureCell(at: r)
+            }
+        }
+
+        // MARK: - Cell Configuration
+
         private func refreshVisibleCells() {
             guard let tableView else { return }
             let visibleRows = tableView.rows(in: tableView.visibleRect)
             guard visibleRows.length > 0 else { return }
             let end = min(visibleRows.location + visibleRows.length, items.count)
             for row in visibleRows.location..<end {
-                guard case .entry(let entry, let showDivider, let nextEntryID) = items[row],
-                      let cell = tableView.view(atColumn: 0, row: row, makeIfNecessary: false) as? HistoryEntryCellView
-                else { continue }
+                configureCell(at: row)
+            }
+        }
+
+        private func configureCell(at row: Int) {
+            guard let tableView,
+                  let cell = tableView.view(atColumn: 0, row: row, makeIfNecessary: false) as? HistoryHostingCellView
+            else { return }
+            cell.host.rootView = content(forRow: row)
+        }
+
+        private func content(forRow row: Int) -> AnyView {
+            switch items[row] {
+            case .header(let day):
+                return AnyView(HistoryHeaderContent(day: day).frame(maxHeight: .infinity, alignment: .top))
+
+            case .entry(let entry, let showDivider, let nextEntryID):
                 let isSelected = (selectedID == entry.id)
                 let nextSelected = (nextEntryID != nil && selectedID == nextEntryID)
-                cell.configure(
+                return AnyView(HistoryRowContent(
                     entry: entry,
                     isSelected: isSelected,
                     isWindowKey: isWindowKey,
                     isPlaying: playingID == entry.id,
                     isCopied: copiedID == entry.id,
-                    showDivider: showDivider && !isSelected && !nextSelected
-                )
+                    isHovered: row == hoveredRow,
+                    hasDivider: showDivider,
+                    dividerVisible: !isSelected && !nextSelected,
+                    onCopy: { [weak self] in self?.parent.onCopy(entry) },
+                    onPlay: { [weak self] in self?.parent.onPlay(entry) },
+                    onSave: { [weak self] in self?.parent.onSave(entry) },
+                    onShowInFinder: { [weak self] in self?.parent.onShowInFinder(entry) },
+                    onDelete: { [weak self] in self?.parent.onDelete(entry) }
+                ).frame(maxHeight: .infinity, alignment: .top))
             }
+        }
+
+        private func select(entryID: String) {
+            guard let tableView else { return }
+            // Keep keyboard navigation (↑/↓/Space/Return/Delete/⌘C/⌘S) on the table after a click.
+            tableView.window?.makeFirstResponder(tableView)
+            selectedID = entryID
+            parent.onSelect(entryID)
+            refreshVisibleCells()
+        }
+
+        private func clickedEntry() -> HistoryEntry? {
+            guard let tableView else { return nil }
+            let row = tableView.clickedRow
+            guard row >= 0, row < items.count, case .entry(let entry, _, _) = items[row] else { return nil }
+            return entry
+        }
+
+        @objc func handleTableClick() {
+            guard let entry = clickedEntry() else { return }
+            select(entryID: entry.id)
+        }
+
+        @objc func handleTableDoubleClick() {
+            guard let entry = clickedEntry() else { return }
+            select(entryID: entry.id)
+            parent.onCopy(entry)
+        }
+
+        // MARK: - Drag
+
+        func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> (any NSPasteboardWriting)? {
+            guard row >= 0, row < items.count, case .entry(let entry, _, _) = items[row] else { return nil }
+            return entry.text as NSString
+        }
+
+        func tableView(
+            _ tableView: NSTableView,
+            draggingSession session: NSDraggingSession,
+            willBeginAt screenPoint: NSPoint,
+            forRowIndexes rowIndexes: IndexSet
+        ) {
+            guard let row = rowIndexes.first, row < items.count,
+                  case .entry(let entry, let showDivider, _) = items[row]
+            else { return }
+            setHoveredRow(-1)
+
+            // Lift the tile from exactly where it sits, so the cursor keeps the spot it grabbed.
+            var tileRect = HistoryRowContent.contentRect(inRow: tableView.rect(ofRow: row))
+            if showDivider { tileRect.size.height -= 1 }
+            let snapshot = HistoryRowContent.dragSnapshot(
+                entry: entry,
+                isSelected: selectedID == entry.id,
+                isWindowKey: isWindowKey,
+                isPlaying: playingID == entry.id,
+                size: tileRect.size,
+                appearance: tableView.effectiveAppearance,
+                scale: tableView.window?.backingScaleFactor ?? 2
+            )
+            guard let snapshot else { return }
+            session.draggingFormation = .none
+            session.enumerateDraggingItems(
+                options: .clearNonenumeratedImages,
+                for: tableView,
+                classes: [NSPasteboardItem.self],
+                searchOptions: [:]
+            ) { item, _, _ in
+                item.setDraggingFrame(tileRect, contents: snapshot)
+            }
+        }
+
+        // MARK: - Context Menu
+
+        func menuNeedsUpdate(_ menu: NSMenu) {
+            menu.removeAllItems()
+            guard let entry = clickedEntry() else { return }
+            let isPlaying = (playingID == entry.id)
+            let specs: [(String, Selector)?] = [
+                ("Copy", #selector(menuCopy(_:))),
+                (isPlaying ? "Stop Recording" : "Play Recording", #selector(menuPlay(_:))),
+                nil,
+                ("Save Recording As…", #selector(menuSave(_:))),
+                ("Show in Finder", #selector(menuShowInFinder(_:))),
+                nil,
+                ("Delete", #selector(menuDelete(_:)))
+            ]
+            for spec in specs {
+                guard let (title, action) = spec else {
+                    menu.addItem(.separator())
+                    continue
+                }
+                let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+                item.target = self
+                item.representedObject = entry
+                menu.addItem(item)
+            }
+        }
+
+        @objc private func menuCopy(_ sender: NSMenuItem) {
+            if let entry = sender.representedObject as? HistoryEntry { parent.onCopy(entry) }
+        }
+
+        @objc private func menuPlay(_ sender: NSMenuItem) {
+            if let entry = sender.representedObject as? HistoryEntry { parent.onPlay(entry) }
+        }
+
+        @objc private func menuSave(_ sender: NSMenuItem) {
+            if let entry = sender.representedObject as? HistoryEntry { parent.onSave(entry) }
+        }
+
+        @objc private func menuShowInFinder(_ sender: NSMenuItem) {
+            if let entry = sender.representedObject as? HistoryEntry { parent.onShowInFinder(entry) }
+        }
+
+        @objc private func menuDelete(_ sender: NSMenuItem) {
+            if let entry = sender.representedObject as? HistoryEntry { parent.onDelete(entry) }
         }
 
         // MARK: - Keyboard Navigation
@@ -379,23 +512,14 @@ struct HistoryTableView: NSViewRepresentable {
             return entry
         }
 
-        // MARK: - NSTableViewDataSource
+        // MARK: - NSTableViewDataSource / Delegate
 
         func numberOfRows(in tableView: NSTableView) -> Int {
             items.count
         }
 
-        func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> (any NSPasteboardWriting)? {
-            guard row >= 0, row < items.count,
-                  case .entry(let entry, _, _) = items[row]
-            else { return nil }
-            return entry.text as NSString
-        }
-
-        // MARK: - NSTableViewDelegate
-
         func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-            guard row >= 0, row < cachedHeights.count else { return Self.minEntryHeight }
+            guard row >= 0, row < cachedHeights.count else { return 32 }
             return cachedHeights[row]
         }
 
@@ -405,171 +529,26 @@ struct HistoryTableView: NSViewRepresentable {
 
         func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
             guard row >= 0, row < items.count else { return nil }
-            switch items[row] {
-            case .header(let day):
-                let cell = (tableView.makeView(withIdentifier: Self.headerIdentifier, owner: nil) as? HistoryHeaderCellView)
-                    ?? HistoryHeaderCellView(identifier: Self.headerIdentifier)
-                cell.configure(day: day)
-                return cell
-
-            case .entry(let entry, let showDivider, let nextEntryID):
-                let cell = (tableView.makeView(withIdentifier: Self.entryIdentifier, owner: nil) as? HistoryEntryCellView)
-                    ?? HistoryEntryCellView(identifier: Self.entryIdentifier)
-                let isSelected = (selectedID == entry.id)
-                let nextSelected = (nextEntryID != nil && selectedID == nextEntryID)
-                cell.onCopy = { [weak self] e in self?.parent.onCopy(e) }
-                cell.onPlay = { [weak self] e in self?.parent.onPlay(e) }
-                cell.onMore = { [weak self] e, anchor in self?.showRowMenu(for: e, anchor: anchor) }
-                cell.configure(
-                    entry: entry,
-                    isSelected: isSelected,
-                    isWindowKey: isWindowKey,
-                    isPlaying: playingID == entry.id,
-                    isCopied: copiedID == entry.id,
-                    showDivider: showDivider && !isSelected && !nextSelected
-                )
-                cell.setHovered(row == hoveredRow)
-                return cell
+            let identifier: NSUserInterfaceItemIdentifier
+            if case .header = items[row] {
+                identifier = Self.headerIdentifier
+            } else {
+                identifier = Self.entryIdentifier
             }
-        }
-
-        func tableView(
-            _ tableView: NSTableView,
-            draggingSession session: NSDraggingSession,
-            willBeginAt screenPoint: NSPoint,
-            forRowIndexes rowIndexes: IndexSet
-        ) {
-            guard let row = rowIndexes.first, row < items.count,
-                  case .entry(let entry, _, _) = items[row],
-                  let window = tableView.window
-            else { return }
-            setHoveredRow(-1)
-            let image = HistoryDragPreview.image(for: entry.text, appearance: tableView.effectiveAppearance)
-            let cursor = tableView.convert(window.convertPoint(fromScreen: screenPoint), from: nil)
-            // Table is flipped: place the compact preview just below-right of the cursor.
-            let frame = NSRect(x: cursor.x - 12, y: cursor.y - 10, width: image.size.width, height: image.size.height)
-            session.draggingFormation = .none
-            session.enumerateDraggingItems(
-                options: .clearNonenumeratedImages,
-                for: tableView,
-                classes: [NSPasteboardItem.self],
-                searchOptions: [:]
-            ) { item, _, _ in
-                item.setDraggingFrame(frame, contents: image)
-            }
-        }
-
-        @objc func handleTableClick() {
-            guard let tableView else { return }
-            let row = tableView.clickedRow
-            guard row >= 0, row < items.count,
-                  case .entry(let entry, _, _) = items[row]
-            else { return }
-            tableView.window?.makeFirstResponder(tableView)
-            selectedID = entry.id
-            parent.onSelect(entry.id)
-            refreshVisibleCells()
-        }
-
-        @objc func handleTableDoubleClick() {
-            guard let tableView else { return }
-            let row = tableView.clickedRow
-            guard row >= 0, row < items.count,
-                  case .entry(let entry, _, _) = items[row]
-            else { return }
-            tableView.window?.makeFirstResponder(tableView)
-            selectedID = entry.id
-            parent.onSelect(entry.id)
-            parent.onCopy(entry)
-            refreshVisibleCells()
-        }
-
-        // MARK: - Row & Context Menus
-
-        private func showRowMenu(for entry: HistoryEntry, anchor: NSView) {
-            let menu = buildMenu(for: entry, includeCopyAndPlay: false)
-            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: anchor.bounds.height + 2), in: anchor)
-        }
-
-        func menuNeedsUpdate(_ menu: NSMenu) {
-            menu.removeAllItems()
-            guard let tableView else { return }
-            let row = tableView.clickedRow
-            guard row >= 0, row < items.count,
-                  case .entry(let entry, _, _) = items[row]
-            else { return }
-            let built = buildMenu(for: entry, includeCopyAndPlay: true)
-            for item in built.items {
-                built.removeItem(item)
-                menu.addItem(item)
-            }
-        }
-
-        private func buildMenu(for entry: HistoryEntry, includeCopyAndPlay: Bool) -> NSMenu {
-            let menu = NSMenu()
-            if includeCopyAndPlay {
-                let copy = NSMenuItem(title: "Copy", action: #selector(menuCopy(_:)), keyEquivalent: "")
-                copy.target = self
-                copy.representedObject = entry
-                menu.addItem(copy)
-
-                let isPlaying = (playingID == entry.id)
-                let play = NSMenuItem(title: isPlaying ? "Stop Recording" : "Play Recording", action: #selector(menuPlay(_:)), keyEquivalent: "")
-                play.target = self
-                play.representedObject = entry
-                menu.addItem(play)
-
-                menu.addItem(.separator())
-            }
-
-            let save = NSMenuItem(title: "Save Recording As…", action: #selector(menuSave(_:)), keyEquivalent: "")
-            save.target = self
-            save.representedObject = entry
-            menu.addItem(save)
-
-            let finder = NSMenuItem(title: "Show in Finder", action: #selector(menuShowInFinder(_:)), keyEquivalent: "")
-            finder.target = self
-            finder.representedObject = entry
-            menu.addItem(finder)
-
-            menu.addItem(.separator())
-
-            let del = NSMenuItem(title: "Delete", action: #selector(menuDelete(_:)), keyEquivalent: "")
-            del.target = self
-            del.representedObject = entry
-            menu.addItem(del)
-
-            return menu
-        }
-
-        @objc private func menuCopy(_ sender: NSMenuItem) {
-            if let entry = sender.representedObject as? HistoryEntry { parent.onCopy(entry) }
-        }
-
-        @objc private func menuPlay(_ sender: NSMenuItem) {
-            if let entry = sender.representedObject as? HistoryEntry { parent.onPlay(entry) }
-        }
-
-        @objc private func menuSave(_ sender: NSMenuItem) {
-            if let entry = sender.representedObject as? HistoryEntry { parent.onSave(entry) }
-        }
-
-        @objc private func menuShowInFinder(_ sender: NSMenuItem) {
-            if let entry = sender.representedObject as? HistoryEntry { parent.onShowInFinder(entry) }
-        }
-
-        @objc private func menuDelete(_ sender: NSMenuItem) {
-            if let entry = sender.representedObject as? HistoryEntry { parent.onDelete(entry) }
+            let cell = (tableView.makeView(withIdentifier: identifier, owner: nil) as? HistoryHostingCellView)
+                ?? HistoryHostingCellView(identifier: identifier)
+            cell.host.rootView = content(forRow: row)
+            cell.host.interactive = (identifier == Self.entryIdentifier)
+            return cell
         }
     }
 }
 
-// MARK: - NSTableView Keyboard Handling
+// MARK: - NSTableView Keyboard & Hover Tracking
 
 @MainActor
 final class HistoryNSTableView: NSTableView {
     weak var coordinator: HistoryTableView.Coordinator?
-
     private var hoverTrackingArea: NSTrackingArea?
 
     override var acceptsFirstResponder: Bool { true }
@@ -650,318 +629,227 @@ final class HistoryNSTableView: NSTableView {
     }
 }
 
-// MARK: - Reusable Header Cell
+// MARK: - Hosting Cell
 
+/// Hosted row that only claims clicks on its Copy / Play / ⋯ buttons. Everything else falls through
+/// to the table, which owns selection, double-click copy, the context menu, and tile dragging.
 @MainActor
-private final class HistoryHeaderCellView: NSTableCellView {
-    private let titleField = NSTextField(labelWithString: "")
+private final class HistoryPassthroughHostingView: NSHostingView<AnyView> {
+    var interactive = false
 
-    init(identifier: NSUserInterfaceItemIdentifier) {
-        super.init(frame: .zero)
-        self.identifier = identifier
-        titleField.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
-        titleField.textColor = .secondaryLabelColor
-        titleField.lineBreakMode = .byTruncatingTail
-        titleField.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(titleField)
-        NSLayoutConstraint.activate([
-            titleField.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18),
-            titleField.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -18),
-            titleField.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6)
-        ])
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError() }
-
-    func configure(day: String) {
-        titleField.stringValue = day
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard interactive else { return nil }
+        let local = convert(point, from: superview)
+        let fromTop = isFlipped ? local.y : bounds.height - local.y
+        // Mirrors HistoryRowContent: 8pt outer + 10pt card padding on the right, 68pt of buttons, 8pt top padding.
+        let actionsMaxX = bounds.width - HistoryRowContent.outerPadding - HistoryRowContent.cardPadding
+        let actionsMinX = actionsMaxX - HistoryRowContent.actionsWidth - 4
+        guard local.x >= actionsMinX, local.x <= actionsMaxX + 4, fromTop >= 4, fromTop <= 34 else { return nil }
+        return super.hitTest(point)
     }
 }
 
-// MARK: - Reusable Entry Cell
-
 @MainActor
-final class HistoryEntryCellView: NSTableCellView {
-    static let maxPreviewLines = 4
-    /// Card margins (8+8) + card padding (10+10) + time (48) + gaps (12+12) + actions (3×20 + 2×4).
-    static let horizontalChrome: CGFloat = 176
-
-    static func makeBodyField() -> NSTextField {
-        let field = NSTextField(wrappingLabelWithString: "")
-        field.font = NSFont.systemFont(ofSize: NSFont.systemFontSize)
-        field.lineBreakMode = .byWordWrapping
-        field.maximumNumberOfLines = 0
-        field.cell?.wraps = true
-        field.cell?.truncatesLastVisibleLine = true
-        return field
-    }
-
-    private let cardView = NSView()
-    private let timeField = NSTextField(labelWithString: "")
-    private let bodyField = HistoryEntryCellView.makeBodyField()
-    private let copyButton = NSButton()
-    private let playButton = NSButton()
-    private let moreButton = NSButton()
-    private let dividerView = NSView()
-
-    private var currentEntry: HistoryEntry?
-    private var isSelectedRow = false
-    private var isWindowKeyRow = true
-    private var isHoveredRow = false
-
-    var onCopy: ((HistoryEntry) -> Void)?
-    var onPlay: ((HistoryEntry) -> Void)?
-    var onMore: ((HistoryEntry, NSView) -> Void)?
+private final class HistoryHostingCellView: NSTableCellView {
+    let host = HistoryPassthroughHostingView(rootView: AnyView(EmptyView()))
 
     init(identifier: NSUserInterfaceItemIdentifier) {
-        super.init(frame: .zero)
+        // Non-zero seed frame so the autoresized inset host keeps exact 8pt margins.
+        super.init(frame: NSRect(x: 0, y: 0, width: 400, height: 40))
         self.identifier = identifier
-
-        cardView.wantsLayer = true
-        cardView.layer?.cornerRadius = 6
-        cardView.layer?.cornerCurve = .continuous
-        cardView.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(cardView)
-
-        timeField.font = NSFont.monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
-        timeField.lineBreakMode = .byClipping
-        timeField.translatesAutoresizingMaskIntoConstraints = false
-        cardView.addSubview(timeField)
-
-        bodyField.maximumNumberOfLines = Self.maxPreviewLines
-        bodyField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        bodyField.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
-        bodyField.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        bodyField.setContentHuggingPriority(.defaultLow, for: .vertical)
-        bodyField.translatesAutoresizingMaskIntoConstraints = false
-        cardView.addSubview(bodyField)
-
-        configureIconButton(copyButton, symbol: "doc.on.doc", action: #selector(handleCopy))
-        configureIconButton(playButton, symbol: "play.fill", action: #selector(handlePlay))
-        configureIconButton(moreButton, symbol: "ellipsis", action: #selector(handleMore))
-        moreButton.toolTip = "More actions"
-
-        let actionsStack = NSStackView(views: [copyButton, playButton, moreButton])
-        actionsStack.orientation = .horizontal
-        actionsStack.spacing = 4
-        actionsStack.alignment = .centerY
-        actionsStack.setContentHuggingPriority(.required, for: .horizontal)
-        actionsStack.setContentCompressionResistancePriority(.required, for: .horizontal)
-        actionsStack.translatesAutoresizingMaskIntoConstraints = false
-        cardView.addSubview(actionsStack)
-
-        dividerView.wantsLayer = true
-        dividerView.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(dividerView)
-
-        NSLayoutConstraint.activate([
-            cardView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
-            cardView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
-            cardView.topAnchor.constraint(equalTo: topAnchor),
-            cardView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -1),
-
-            timeField.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 10),
-            timeField.topAnchor.constraint(equalTo: cardView.topAnchor, constant: 8),
-            timeField.widthAnchor.constraint(equalToConstant: 48),
-
-            bodyField.leadingAnchor.constraint(equalTo: timeField.trailingAnchor, constant: 12),
-            bodyField.topAnchor.constraint(equalTo: cardView.topAnchor, constant: 8),
-            bodyField.trailingAnchor.constraint(equalTo: actionsStack.leadingAnchor, constant: -12),
-            bodyField.bottomAnchor.constraint(equalTo: cardView.bottomAnchor, constant: -8).withPriority(.defaultHigh),
-
-            actionsStack.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -10),
-            actionsStack.topAnchor.constraint(equalTo: cardView.topAnchor, constant: 7),
-
-            copyButton.widthAnchor.constraint(equalToConstant: 20),
-            copyButton.heightAnchor.constraint(equalToConstant: 20),
-            playButton.widthAnchor.constraint(equalToConstant: 20),
-            playButton.heightAnchor.constraint(equalToConstant: 20),
-            moreButton.widthAnchor.constraint(equalToConstant: 20),
-            moreButton.heightAnchor.constraint(equalToConstant: 20),
-
-            dividerView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18),
-            dividerView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -18),
-            dividerView.bottomAnchor.constraint(equalTo: bottomAnchor),
-            dividerView.heightAnchor.constraint(equalToConstant: 1)
-        ])
+        // The table owns row heights; the hosted view just fills the cell.
+        host.sizingOptions = []
+        host.frame = HistoryRowContent.contentRect(inRow: bounds)
+        host.autoresizingMask = [.width, .height]
+        addSubview(host)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
+}
 
-    private func configureIconButton(_ button: NSButton, symbol: String, action: Selector) {
-        button.isBordered = false
-        button.bezelStyle = .regularSquare
-        button.imagePosition = .imageOnly
-        button.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: NSFont.systemFontSize, weight: .regular)
-        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-        button.target = self
-        button.action = action
-        button.translatesAutoresizingMaskIntoConstraints = false
+// MARK: - Row Views (v0.5.2 SwiftUI design)
+
+struct HistoryHeaderContent: View {
+    let day: String
+
+    var body: some View {
+        Text(day)
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 18)
+            .padding(.top, 14)
+            .padding(.bottom, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+struct HistoryRowContent: View {
+    let entry: HistoryEntry
+    let isSelected: Bool
+    let isWindowKey: Bool
+    let isPlaying: Bool
+    let isCopied: Bool
+    let isHovered: Bool
+    let hasDivider: Bool
+    let dividerVisible: Bool
+    var isSnapshot: Bool = false
+    let onCopy: () -> Void
+    let onPlay: () -> Void
+    let onSave: () -> Void
+    let onShowInFinder: () -> Void
+    let onDelete: () -> Void
+
+    /// Same layout with inert state, used only to measure row height off-screen.
+    static func measuring(entry: HistoryEntry, hasDivider: Bool) -> HistoryRowContent {
+        HistoryRowContent(
+            entry: entry, isSelected: false, isWindowKey: true, isPlaying: false, isCopied: false,
+            isHovered: false, hasDivider: hasDivider, dividerVisible: true,
+            onCopy: {}, onPlay: {}, onSave: {}, onShowInFinder: {}, onDelete: {}
+        )
     }
 
-    override func prepareForReuse() {
-        super.prepareForReuse()
-        isHoveredRow = false
-        currentEntry = nil
-    }
+    /// SwiftUI `List` (v0.5.2) inset every row by 8pt leading / 9pt trailing, even with zero row insets.
+    static let listLeadingInset: CGFloat = 8
+    static let listTrailingInset: CGFloat = 9
+    static let listHorizontalInsets: CGFloat = listLeadingInset + listTrailingInset
 
-    func setHovered(_ hovered: Bool) {
-        guard hovered != isHoveredRow else { return }
-        isHoveredRow = hovered
-        updateColors()
+    static func contentRect(inRow rect: NSRect) -> NSRect {
+        NSRect(x: rect.minX + listLeadingInset, y: rect.minY, width: rect.width - listHorizontalInsets, height: rect.height)
     }
+    static let outerPadding: CGFloat = 8
+    static let cardPadding: CGFloat = 10
+    /// Copy (18) + 4 + Play (18) + 4 + More menu (24).
+    static let actionsWidth: CGFloat = 68
 
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        updateColors()
-    }
-
-    func configure(
+    /// Opaque image of just this row's tile (no divider, no margins' neighbours) for the drag image.
+    @MainActor
+    static func dragSnapshot(
         entry: HistoryEntry,
         isSelected: Bool,
         isWindowKey: Bool,
         isPlaying: Bool,
-        isCopied: Bool,
-        showDivider: Bool
-    ) {
-        currentEntry = entry
-        isSelectedRow = isSelected
-        isWindowKeyRow = isWindowKey
-
-        timeField.stringValue = entry.timeString
-        bodyField.stringValue = entry.text
-
-        copyButton.image = NSImage(
-            systemSymbolName: isCopied ? "checkmark" : "doc.on.doc",
-            accessibilityDescription: isCopied ? "Copied" : "Copy"
+        size: CGSize,
+        appearance: NSAppearance,
+        scale: CGFloat
+    ) -> NSImage? {
+        let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let view = HistoryRowContent(
+            entry: entry, isSelected: isSelected, isWindowKey: isWindowKey, isPlaying: isPlaying, isCopied: false,
+            isHovered: true, hasDivider: false, dividerVisible: false, isSnapshot: true,
+            onCopy: {}, onPlay: {}, onSave: {}, onShowInFinder: {}, onDelete: {}
         )
-        copyButton.toolTip = isCopied ? "Copied" : "Copy (⌘C)"
+        .frame(width: size.width, height: size.height, alignment: .top)
+        .environment(\.colorScheme, isDark ? .dark : .light)
 
-        playButton.image = NSImage(
-            systemSymbolName: isPlaying ? "stop.fill" : "play.fill",
-            accessibilityDescription: isPlaying ? "Stop" : "Play Recording"
-        )
-        playButton.toolTip = isPlaying ? "Stop (Space)" : "Play Recording (Space)"
-
-        dividerView.isHidden = !showDivider
-        updateColors()
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = scale
+        renderer.isOpaque = false
+        return renderer.nsImage
     }
 
-    private func updateColors() {
-        let emphasized = isSelectedRow && isWindowKeyRow
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            if isSelectedRow {
-                let bg = isWindowKeyRow ? NSColor.selectedContentBackgroundColor : NSColor.unemphasizedSelectedContentBackgroundColor
-                cardView.layer?.backgroundColor = bg.cgColor
-            } else if isHoveredRow {
-                cardView.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.05).cgColor
+    private var isEmphasizedSelection: Bool {
+        isSelected && isWindowKey
+    }
+
+    private var rowBackground: Color {
+        if isSelected {
+            return Color(nsColor: isWindowKey ? .selectedContentBackgroundColor : .unemphasizedSelectedContentBackgroundColor)
+        }
+        return isHovered ? Color.primary.opacity(0.05) : Color.clear
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            row
+            if hasDivider {
+                Divider()
+                    .padding(.horizontal, 18)
+                    .opacity(dividerVisible ? 0.45 : 0)
+            }
+        }
+    }
+
+    private var row: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Text(entry.timeString)
+                .font(.system(.body, design: .monospaced))
+                .foregroundStyle(isEmphasizedSelection ? Color.white.opacity(0.82) : Color.secondary)
+                .frame(width: 48, alignment: .leading)
+
+            Text(entry.text)
+                .lineLimit(4)
+                .fixedSize(horizontal: false, vertical: true)
+                .foregroundStyle(isEmphasizedSelection ? Color.white : Color.primary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            if isSnapshot {
+                snapshotActions
             } else {
-                cardView.layer?.backgroundColor = NSColor.clear.cgColor
+                actions
             }
-
-            dividerView.layer?.backgroundColor = NSColor.separatorColor.withAlphaComponent(0.45).cgColor
         }
-
-        timeField.textColor = emphasized ? NSColor.white.withAlphaComponent(0.82) : .secondaryLabelColor
-        bodyField.textColor = emphasized ? .white : .labelColor
-
-        let iconTint: NSColor = emphasized ? .white : .secondaryLabelColor
-        copyButton.contentTintColor = iconTint
-        playButton.contentTintColor = iconTint
-        moreButton.contentTintColor = iconTint
-    }
-
-    @objc private func handleCopy() {
-        if let entry = currentEntry { onCopy?(entry) }
-    }
-
-    @objc private func handlePlay() {
-        if let entry = currentEntry { onPlay?(entry) }
-    }
-
-    @objc private func handleMore() {
-        if let entry = currentEntry { onMore?(entry, moreButton) }
-    }
-}
-
-private extension NSLayoutConstraint {
-    func withPriority(_ priority: NSLayoutConstraint.Priority) -> NSLayoutConstraint {
-        self.priority = priority
-        return self
-    }
-}
-
-// MARK: - Drag Preview
-
-/// Compact drag image matching the v0.5.2 SwiftUI preview: quote icon + up to two lines of text
-/// on a rounded window-background card with a hairline border (instead of a snapshot of the whole row).
-@MainActor
-enum HistoryDragPreview {
-    private static let maxWidth: CGFloat = 260
-    private static let hPad: CGFloat = 10
-    private static let vPad: CGFloat = 6
-    private static let gap: CGFloat = 6
-
-    static func image(for text: String, appearance: NSAppearance) -> NSImage {
-        let font = NSFont.preferredFont(forTextStyle: .callout)
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.lineBreakMode = .byWordWrapping
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: font,
-            .foregroundColor: NSColor.labelColor,
-            .paragraphStyle: paragraph
-        ]
-
-        let iconConfig = NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
-            .applying(NSImage.SymbolConfiguration(paletteColors: [.secondaryLabelColor]))
-        let icon = NSImage(systemSymbolName: "text.quote", accessibilityDescription: nil)?
-            .withSymbolConfiguration(iconConfig)
-        let iconSize = icon?.size ?? .zero
-
-        let lineHeight = ceil(NSLayoutManager().defaultLineHeight(for: font))
-        let maxTextWidth = maxWidth - hPad * 2 - iconSize.width - gap
-        let options: NSString.DrawingOptions = [.usesLineFragmentOrigin, .truncatesLastVisibleLine]
-        let measured = (text as NSString).boundingRect(
-            with: NSSize(width: maxTextWidth, height: lineHeight * 2),
-            options: options,
-            attributes: attrs
+        .padding(.horizontal, Self.cardPadding)
+        .padding(.vertical, 8)
+        .background {
+            if isSnapshot {
+                // Opaque tile while it floats over other content.
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(Color(nsColor: .windowBackgroundColor))
+            }
+        }
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(rowBackground)
         )
-        let textSize = NSSize(width: min(maxTextWidth, ceil(measured.width)), height: min(lineHeight * 2, ceil(measured.height)))
-        let contentHeight = max(textSize.height, iconSize.height)
-        let size = NSSize(
-            width: ceil(hPad * 2 + iconSize.width + gap + textSize.width),
-            height: ceil(vPad * 2 + contentHeight)
-        )
+        .padding(.horizontal, Self.outerPadding)
+    }
 
-        return NSImage(size: size, flipped: true) { rect in
-            appearance.performAsCurrentDrawingAppearance {
-                let card = NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: 8, yRadius: 8)
-                NSColor.windowBackgroundColor.setFill()
-                card.fill()
-                NSColor.labelColor.withAlphaComponent(0.16).setStroke()
-                card.lineWidth = 1
-                card.stroke()
+    private var iconColor: Color {
+        isEmphasizedSelection ? Color.white : Color.secondary
+    }
 
-                if let icon {
-                    let iconRect = NSRect(
-                        x: hPad,
-                        y: vPad + (contentHeight - iconSize.height) / 2,
-                        width: iconSize.width,
-                        height: iconSize.height
-                    )
-                    icon.draw(in: iconRect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+    /// Static stand-ins for the buttons (ImageRenderer can't draw AppKit-backed menus).
+    private var snapshotActions: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "doc.on.doc").frame(width: 18, height: 18)
+            Image(systemName: isPlaying ? "stop.fill" : "play.fill").frame(width: 18, height: 18)
+            Image(systemName: "ellipsis").frame(width: 18, height: 18).frame(width: 24)
+        }
+        .foregroundStyle(iconColor)
+    }
+
+    private var actions: some View {
+            HStack(spacing: 4) {
+                Button(action: onCopy) {
+                    Image(systemName: isCopied ? "checkmark" : "doc.on.doc")
+                        .frame(width: 18, height: 18)
                 }
-                let textRect = NSRect(
-                    x: hPad + iconSize.width + gap,
-                    y: vPad + (contentHeight - textSize.height) / 2,
-                    width: textSize.width,
-                    height: textSize.height
-                )
-                (text as NSString).draw(with: textRect, options: options, attributes: attrs)
+                .buttonStyle(.borderless)
+                .foregroundStyle(isEmphasizedSelection ? Color.white : Color.secondary)
+                .help(isCopied ? "Copied" : "Copy (⌘C)")
+
+                Button(action: onPlay) {
+                    Image(systemName: isPlaying ? "stop.fill" : "play.fill")
+                        .frame(width: 18, height: 18)
+                }
+                .buttonStyle(.borderless)
+                .foregroundStyle(isEmphasizedSelection ? Color.white : Color.secondary)
+                .help(isPlaying ? "Stop (Space)" : "Play Recording (Space)")
+
+                Menu {
+                    Button("Save Recording As…", action: onSave)
+                    Button("Show in Finder", action: onShowInFinder)
+                    Divider()
+                    Button("Delete", role: .destructive, action: onDelete)
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .frame(width: 18, height: 18)
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .foregroundStyle(isEmphasizedSelection ? Color.white : Color.secondary)
+                .frame(width: 24)
             }
-            return true
-        }
     }
 }

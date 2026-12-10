@@ -3,7 +3,7 @@
 ;   iscc /DAppVersion=0.4.0 scripts\yap-installer.iss
 
 #ifndef AppVersion
-  #define AppVersion "0.5.3"
+  #define AppVersion "0.5.4"
 #endif
 
 #define AppName "Yap"

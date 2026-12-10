@@ -12,6 +12,7 @@ struct HistoryTableView: NSViewRepresentable {
     let isWindowKey: Bool
     let playingID: String?
     let copiedID: String?
+    var highlights: [String: [Range<Int>]] = [:]
 
     let onSelect: (String) -> Void
     let onCopy: (HistoryEntry) -> Void
@@ -94,6 +95,7 @@ struct HistoryTableView: NSViewRepresentable {
         private var isWindowKey: Bool = true
         private var playingID: String?
         private var copiedID: String?
+        private var highlights: [String: [Range<Int>]] = [:]
         /// Row under the cursor, tracked once for the whole table so scrolling can't leave stale highlights.
         private var hoveredRow: Int = -1
 
@@ -139,12 +141,14 @@ struct HistoryTableView: NSViewRepresentable {
                 || isWindowKey != newParent.isWindowKey
                 || playingID != newParent.playingID
                 || copiedID != newParent.copiedID
+                || highlights != newParent.highlights
 
             parent = newParent
             selectedID = newParent.selectedID
             isWindowKey = newParent.isWindowKey
             playingID = newParent.playingID
             copiedID = newParent.copiedID
+            highlights = newParent.highlights
 
             guard let tableView else { return }
 
@@ -324,6 +328,7 @@ struct HistoryTableView: NSViewRepresentable {
                     isWindowKey: isWindowKey,
                     isPlaying: playingID == entry.id,
                     isCopied: copiedID == entry.id,
+                    highlights: highlights[entry.id] ?? [],
                     isHovered: row == hoveredRow,
                     hasDivider: showDivider,
                     dividerVisible: !isSelected && !nextSelected,
@@ -690,6 +695,7 @@ struct HistoryRowContent: View {
     let isWindowKey: Bool
     let isPlaying: Bool
     let isCopied: Bool
+    var highlights: [Range<Int>] = []
     let isHovered: Bool
     let hasDivider: Bool
     let dividerVisible: Bool
@@ -777,7 +783,7 @@ struct HistoryRowContent: View {
                 .foregroundStyle(isEmphasizedSelection ? Color.white.opacity(0.82) : Color.secondary)
                 .frame(width: 48, alignment: .leading)
 
-            Text(entry.text)
+            Text(highlightedText)
                 .lineLimit(4)
                 .fixedSize(horizontal: false, vertical: true)
                 .foregroundStyle(isEmphasizedSelection ? Color.white : Color.primary)
@@ -803,6 +809,20 @@ struct HistoryRowContent: View {
                 .fill(rowBackground)
         )
         .padding(.horizontal, Self.outerPadding)
+    }
+
+    /// Transcript with fuzzy-search matches marked like the system Find highlight.
+    private var highlightedText: AttributedString {
+        var text = AttributedString(entry.text)
+        guard !highlights.isEmpty else { return text }
+        let count = text.characters.count
+        for range in highlights where range.lowerBound >= 0 && range.upperBound <= count {
+            let lower = text.characters.index(text.startIndex, offsetBy: range.lowerBound)
+            let upper = text.characters.index(lower, offsetBy: range.count)
+            text[lower..<upper].backgroundColor = Color(nsColor: .findHighlightColor)
+            text[lower..<upper].foregroundColor = .black
+        }
+        return text
     }
 
     private var iconColor: Color {

@@ -400,5 +400,51 @@ if args.count == 2 && args[0] == "--live" {
     sem.wait()
 }
 
+// MARK: - Fuzzy history search
+
+do {
+    func ranges(_ q: String, _ t: String) -> [Range<Int>]? { FuzzySearch.match(q, in: t)?.ranges }
+
+    expect(ranges("prox", "The proxy selects this account") == [4..<8], "contiguous match highlights one run")
+    expect(ranges("PROX", "the proxy") == [4..<8], "matching is case-insensitive")
+    expect(ranges("gh pr", "Open the GitHub PR now") != nil, "query whitespace is ignored and characters may be skipped")
+    expect(ranges("gh pr", "Open the GitHub PR now") == [9..<10, 12..<13, 16..<18], "skipped-character match highlights word starts")
+    expect(FuzzySearch.match("xyz", in: "proxy") == nil, "out-of-order characters don't match")
+    expect(FuzzySearch.match("", in: "anything") == nil, "empty query yields no match")
+    expect(FuzzySearch.match("hello", in: "hel") == nil, "query longer than text doesn't match")
+
+    // Prefers the word-start alignment over an earlier mid-word one.
+    expect(ranges("run", "a brunch and run") == [13..<16], "best alignment wins over first occurrence")
+
+    // Letters scattered across a long sentence are noise, not a match.
+    let long = "Please check the overview of the deployment process and then report back on the results tomorrow"
+    expect(FuzzySearch.match("prox", in: long) == nil, "scattered letters across a long transcript are rejected")
+    expect(FuzzySearch.match("deploy", in: long)?.ranges == [33..<39], "real word in long transcript still matches")
+
+    expect(ranges("shorcut", "set the shortcut for it") == [8..<12, 13..<16], "typo with a missing letter still matches and highlights")
+    expect(FuzzySearch.match("release", in: "r xxxx e xxxx l xxxx e xxxx a xxxx s xxxx e") == nil, "a query can't be assembled from letters spread across many words")
+
+    // Offsets are Characters, so emoji and accents don't shift highlights.
+    expect(ranges("time", "👍 café time") == [7..<11], "highlight offsets count Characters, not UTF-16 units")
+
+    let a = FuzzySearch.match("proxy", in: "proxy server")!.score
+    let b = FuzzySearch.match("proxy", in: "pr ox y server")!.score
+    expect(a > b, "contiguous match scores higher than a split one")
+
+    let words = "the quick brown fox jumps over lazy dog yap dictation history scroll performance proxy GitHub issues".split(separator: " ")
+    var rng = SystemRandomNumberGenerator()
+    let corpus: [String] = (0..<1500).map { _ in
+        (0..<Int.random(in: 3...120, using: &rng)).map { _ in String(words.randomElement(using: &rng)!) }.joined(separator: " ")
+    }
+    let candidates = corpus.map(FuzzySearch.Candidate.init)
+    let prepared = FuzzySearch.prepare("gh iss")
+    let start = Date()
+    var hits = 0
+    for c in candidates where FuzzySearch.match(prepared: prepared, in: c) != nil { hits += 1 }
+    let ms = Date().timeIntervalSince(start) * 1000
+    print("  fuzzy search over 1,500 transcripts: \(String(format: "%.1f", ms)) ms (\(hits) hits)")
+    expect(ms < 100, "fuzzy search over 1,500 transcripts stays under 100 ms per keystroke")
+}
+
 print("Done: \(runner.passed) checks passed, \(runner.failed) failed.")
 exit(runner.failed == 0 ? 0 : 1)

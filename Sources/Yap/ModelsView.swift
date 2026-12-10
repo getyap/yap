@@ -67,6 +67,8 @@ struct ModelsView: View {
                 Text("Audio never leaves your Mac. Models download once from Hugging Face and run on the Neural Engine.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
 
             Section {
@@ -91,12 +93,18 @@ struct ModelsView: View {
                          ? "Yap frees a downloaded model's memory after 10 minutes without dictation. Keep it loaded to skip the short warm-up after a break."
                          : "The offline fallback applies to Yap Cloud. On-device models already work offline. Yap frees a downloaded model's memory after 10 minutes without dictation.")
                     if let credit = ModelCatalog.parakeetUltra.credit, let url = ModelCatalog.parakeetUltra.creditURL {
-                        Link(credit, destination: url)
-                            .foregroundStyle(.tertiary)
+                        Link(destination: url) {
+                            Text(credit)
+                                .multilineTextAlignment(.leading)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .foregroundStyle(.tertiary)
                     }
                 }
                 .font(.footnote)
                 .foregroundStyle(.secondary)
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .formStyle(.grouped)

@@ -2,6 +2,13 @@
 
 All notable changes to Yap across macOS, Windows, and Linux are documented here.
 
+## v0.5.4
+
+### macOS
+- **History looks like v0.5.2 again:** Rows are the original SwiftUI design (wrapped text up to 4 lines, actions pinned right, subtle dividers) hosted inside the fast native `NSTableView` list, so scrolling keeps v0.5.3's performance. Hover follows the cursor while scrolling instead of leaving rows highlighted, and dragging a row lifts the tile from where you grabbed it.
+- **Fuzzy History search:** Search tolerates typos and skipped letters (`shorcut` finds "shortcut") and highlights the matched characters, Find-style.
+- **Steady About screen:** Checking for updates no longer nudges the layout below the button.
+
 ## v0.5.3
 
 ### macOS

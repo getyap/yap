@@ -19,6 +19,8 @@ public struct AppConfig: Codable, Equatable, Sendable {
     public var offlineFallbackEnabled: Bool
     /// Inspect surrounding text via Accessibility to fix spacing and mid-sentence casing.
     public var smartContextFormatting: Bool
+    /// Show the Yap icon in the macOS menu bar.
+    public var showMenuBarIcon: Bool
 
     public static let `default` = AppConfig()
 
@@ -31,7 +33,8 @@ public struct AppConfig: Codable, Equatable, Sendable {
         soundEffectsEnabled: Bool = false,
         muteMediaWhileDictating: Bool = true,
         offlineFallbackEnabled: Bool = true,
-        smartContextFormatting: Bool = true
+        smartContextFormatting: Bool = true,
+        showMenuBarIcon: Bool = true
     ) {
         self.pushToTalk = pushToTalk
         self.handsFree = handsFree
@@ -42,6 +45,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
         self.muteMediaWhileDictating = muteMediaWhileDictating
         self.offlineFallbackEnabled = offlineFallbackEnabled
         self.smartContextFormatting = smartContextFormatting
+        self.showMenuBarIcon = showMenuBarIcon
     }
 
     enum CodingKeys: String, CodingKey {
@@ -54,6 +58,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
         case muteMediaWhileDictating
         case offlineFallbackEnabled
         case smartContextFormatting
+        case showMenuBarIcon
         // Legacy key from v0.1/v0.2 configs for seamless migration
         case shortcutMode
     }
@@ -67,14 +72,15 @@ public struct AppConfig: Codable, Equatable, Sendable {
         muteMediaWhileDictating = try c.decodeIfPresent(Bool.self, forKey: .muteMediaWhileDictating) ?? true
         offlineFallbackEnabled = try c.decodeIfPresent(Bool.self, forKey: .offlineFallbackEnabled) ?? true
         smartContextFormatting = try c.decodeIfPresent(Bool.self, forKey: .smartContextFormatting) ?? true
+        showMenuBarIcon = try c.decodeIfPresent(Bool.self, forKey: .showMenuBarIcon) ?? true
 
         if c.contains(.handsFree) {
-            pushToTalk = try c.decodeIfPresent(ShortcutBinding.self, forKey: .pushToTalk)
-            handsFree = try c.decodeIfPresent(ShortcutBinding.self, forKey: .handsFree)
+            pushToTalk = try c.decodeIfPresent(ShortcutBinding.self, forKey: .pushToTalk)?.normalized
+            handsFree = try c.decodeIfPresent(ShortcutBinding.self, forKey: .handsFree)?.normalized
         } else {
             // Migrate legacy single-shortcut + shortcutMode config cleanly.
             let legacyMode = try c.decodeIfPresent(String.self, forKey: .shortcutMode)
-            let legacyPTT = try c.decodeIfPresent(ShortcutBinding.self, forKey: .pushToTalk)
+            let legacyPTT = try c.decodeIfPresent(ShortcutBinding.self, forKey: .pushToTalk)?.normalized
             if legacyMode == "toggle", let legacyPTT {
                 handsFree = legacyPTT
                 pushToTalk = (legacyPTT == .defaultPushToTalk)
@@ -103,6 +109,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
         try c.encode(muteMediaWhileDictating, forKey: .muteMediaWhileDictating)
         try c.encode(offlineFallbackEnabled, forKey: .offlineFallbackEnabled)
         try c.encode(smartContextFormatting, forKey: .smartContextFormatting)
+        try c.encode(showMenuBarIcon, forKey: .showMenuBarIcon)
     }
 }
 

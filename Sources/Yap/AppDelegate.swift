@@ -21,6 +21,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var state: AppState = .idle
     private var pendingStartHandsFree: Bool?
     private var statusItem: NSStatusItem!
+    private var statusItemVisibilityObservation: NSKeyValueObservation?
     private var menu: NSMenu!
 
     private var hud: HudController!
@@ -90,8 +91,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         viewModel.inputDevices = audioDevices.devices
 
         audioDevices.onDevicesChanged = { [weak self] devices in
-            self?.viewModel.inputDevices = devices
-            self?.rebuildMenu()
+            guard let self else { return }
+            if self.viewModel.inputDevices != devices {
+                self.viewModel.inputDevices = devices
+            }
+            self.rebuildMenu()
         }
         audioDevices.onActiveDeviceChanged = { [weak self] device in
             guard let self else { return }
@@ -313,8 +317,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     // MARK: - Menu Bar
 
+    private static let statusItemAutosaveName: NSStatusItem.AutosaveName = "YapStatusItem"
+
     private func setupMenuBar() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        statusItem.behavior = .removalAllowed
+        statusItem.autosaveName = Self.statusItemAutosaveName
+
+        // Respect macOS Command-drag / System Settings menu bar visibility if already persisted;
+        // otherwise apply Yap's config setting.
+        let visibilityKey = "NSStatusItem Visible \(Self.statusItemAutosaveName)"
+        if UserDefaults.standard.object(forKey: visibilityKey) != nil {
+            if config.showMenuBarIcon != statusItem.isVisible {
+                config.showMenuBarIcon = statusItem.isVisible
+                try? ConfigStore.save(config)
+            }
+        } else {
+            statusItem.isVisible = config.showMenuBarIcon
+        }
+
+        statusItemVisibilityObservation = statusItem.observe(\.isVisible, options: [.new]) { [weak self] item, _ in
+            let visible = item.isVisible
+            Task { @MainActor [weak self] in
+                guard let self, self.config.showMenuBarIcon != visible else { return }
+                self.config.showMenuBarIcon = visible
+                self.viewModel?.config.showMenuBarIcon = visible
+                try? ConfigStore.save(self.config)
+            }
+        }
+
         if let button = statusItem.button {
             button.image = Self.loadMenuBarTemplateIcon()
                 ?? NSImage(systemSymbolName: "waveform", accessibilityDescription: "Yap")
@@ -511,10 +542,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     private func applyConfig(_ newConfig: AppConfig) {
         let micChanged = (config.selectedMicUID != newConfig.selectedMicUID)
+        let menuBarChanged = (config.showMenuBarIcon != newConfig.showMenuBarIcon)
         config = newConfig
         shortcutManager.update(config: newConfig)
         if micChanged {
             audioDevices.setSelectedUID(newConfig.selectedMicUID, notifyIfChanged: true)
+        }
+        if menuBarChanged && statusItem.isVisible != newConfig.showMenuBarIcon {
+            statusItem.isVisible = newConfig.showMenuBarIcon
         }
         rebuildMenu()
     }
@@ -634,6 +669,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     func windowDidResignKey(_ notification: Notification) {
         if let win = notification.object as? NSWindow, win === mainWindow {
             viewModel.isWindowKey = false
+            viewModel.stopShortcutRecording()
         }
     }
 
@@ -650,7 +686,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             if onboardingWindow?.isVisible != true {
                 viewModel.stopPermissionPolling()
             }
-            shortcutManager.setPaused(false)
+            viewModel.stopShortcutRecording()
         }
         // Defer one turn so `isVisible` reflects the closed window (and doesn't flicker on Onboarding -> Settings).
         DispatchQueue.main.async { [weak self] in

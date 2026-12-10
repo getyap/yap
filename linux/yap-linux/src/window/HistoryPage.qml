@@ -19,14 +19,33 @@ Kirigami.ScrollablePage {
                 id: searchField
                 Layout.fillWidth: true
                 placeholderText: "Search transcriptions…"
-                onTextChanged: page.sync()
+                onTextChanged: page.applyFilter()
             }
         }
     }
 
     History {
         id: history
-        onEntriesChanged: page.sync()
+        onEntriesChanged: page.reloadParsed()
+    }
+
+    property var parsedEntries: []
+    property string copiedEntryId: ""
+    property string copiedStatus: ""
+
+    Timer {
+        id: copiedTimer
+        interval: 1500
+        onTriggered: {
+            page.copiedEntryId = "";
+            page.copiedStatus = "";
+        }
+    }
+
+    function copyEntry(entryId) {
+        copiedEntryId = entryId;
+        copiedStatus = history.copy(entryId) ? "yes" : "failed";
+        copiedTimer.restart();
     }
 
     Timer {
@@ -108,34 +127,45 @@ Kirigami.ScrollablePage {
         }
     }
 
-    function sync() {
-        const all = JSON.parse(history.entries || "[]");
+    function reloadParsed() {
+        const raw = JSON.parse(history.entries || "[]");
+        parsedEntries = raw.map(e => {
+            const day = e.day || e.date || "";
+            const time = e.time || "";
+            const text = e.text || "";
+            return {
+                entryId: e.id,
+                day: day,
+                time: time,
+                words: text,
+                haystack: (text + "\n" + day + "\n" + time).toLowerCase()
+            };
+        });
+        applyFilter();
+    }
+
+    function applyFilter() {
         const q = (searchField.text || "").trim().toLowerCase();
         const fresh = q.length === 0
-            ? all
-            : all.filter(e =>
-                (e.text || "").toLowerCase().includes(q)
-                || (e.day || "").toLowerCase().includes(q)
-                || (e.time || "").toLowerCase().includes(q)
-            );
+            ? parsedEntries
+            : parsedEntries.filter(e => e.haystack.includes(q));
 
         const atTop = list.atYBeginning;
-        const ids = new Set(fresh.map(e => e.id));
-        for (let i = entries.count - 1; i >= 0; i--) {
-            if (!ids.has(entries.get(i).entryId)) {
-                entries.remove(i);
+
+        // Fast path: 1 new entry prepended at top (common case after dictating).
+        if (fresh.length === entries.count + 1
+                && (entries.count === 0 || fresh[1].entryId === entries.get(0).entryId)) {
+            const e = fresh[0];
+            entries.insert(0, { entryId: e.entryId, day: e.day, time: e.time, words: e.words });
+        } else {
+            // Single batch replace avoids O(N) per-item model signals on load or search.
+            entries.clear();
+            const batch = fresh.map(e => ({ entryId: e.entryId, day: e.day, time: e.time, words: e.words }));
+            if (batch.length > 0) {
+                entries.append(batch);
             }
         }
-        fresh.forEach((e, i) => {
-            if (i >= entries.count || entries.get(i).entryId !== e.id) {
-                entries.insert(i, {
-                    entryId: e.id,
-                    day: e.day || e.date,
-                    time: e.time,
-                    words: e.text
-                });
-            }
-        });
+
         if (atTop) {
             list.positionViewAtBeginning();
         }
@@ -230,6 +260,8 @@ Kirigami.ScrollablePage {
 
         model: entries
         currentIndex: -1
+        reuseItems: true
+        cacheBuffer: 400
 
         Keys.onPressed: event => {
             if (currentIndex < 0) {
@@ -238,7 +270,7 @@ Kirigami.ScrollablePage {
             if (event.key === Qt.Key_Space) {
                 history.play(page.current);
             } else if (event.matches(StandardKey.Copy)) {
-                if (currentItem) currentItem.copy();
+                page.copyEntry(page.current);
             } else if (event.key === Qt.Key_S && event.modifiers === Qt.ControlModifier) {
                 saveAction.trigger();
             } else if (event.key === Qt.Key_Delete) {
@@ -267,29 +299,7 @@ Kirigami.ScrollablePage {
             required property string words
             required property int index
 
-            property string copied: ""
-
-            function copy() {
-                copied = history.copy(entryId) ? "yes" : "failed";
-                copiedFor.restart();
-                pop.restart();
-            }
-
-            Timer {
-                id: copiedFor
-                interval: 1500
-                onTriggered: entry.copied = ""
-            }
-
-            NumberAnimation {
-                id: pop
-                target: copyButton
-                property: "scale"
-                from: 0.6
-                to: 1
-                duration: Kirigami.Units.longDuration
-                easing.type: Easing.OutBack
-            }
+            readonly property string copied: page.copiedEntryId === entry.entryId ? page.copiedStatus : ""
 
             width: ListView.view.width
             hoverEnabled: true
@@ -331,7 +341,7 @@ Kirigami.ScrollablePage {
                         QQC2.ToolTip.text: entry.copied ? text : text + " (Ctrl+C)"
                         QQC2.ToolTip.visible: hovered
                         QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
-                        onClicked: entry.copy()
+                        onClicked: page.copyEntry(entry.entryId)
                     }
 
                     QQC2.ToolButton {

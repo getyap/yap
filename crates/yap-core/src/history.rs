@@ -1,3 +1,4 @@
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -13,6 +14,41 @@ pub struct HistoryEntry {
     pub id: String,
     pub text: String,
     pub audio_path: PathBuf,
+    pub has_audio: bool,
+}
+
+/// Caches formatted day section labels per unique `YYYY-MM-DD` key so large
+/// history lists compute `Local::now()` and date formatting once per unique day.
+pub struct DayNameCache {
+    today: NaiveDate,
+    labels: HashMap<String, String>,
+}
+
+impl DayNameCache {
+    pub fn new() -> Self {
+        Self::with_today(Local::now().date_naive())
+    }
+
+    pub fn with_today(today: NaiveDate) -> Self {
+        Self {
+            today,
+            labels: HashMap::with_capacity(64),
+        }
+    }
+
+    pub fn get(&mut self, date_key: &str) -> &str {
+        if !self.labels.contains_key(date_key) {
+            let label = HistoryEntry::day_name_for_date_key(date_key, self.today);
+            self.labels.insert(date_key.to_string(), label);
+        }
+        self.labels[date_key].as_str()
+    }
+}
+
+impl Default for DayNameCache {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl HistoryEntry {
@@ -126,6 +162,24 @@ impl HistoryStore {
             id,
             text: text.to_string(),
             audio_path: wav_path,
+            has_audio: true,
+        })
+    }
+
+    /// Reads a single history entry by ID in O(1) without scanning the directory.
+    pub fn get_in(id: &str, directory: &Path) -> Option<HistoryEntry> {
+        if !Self::is_valid_id(id) {
+            return None;
+        }
+        let txt_path = directory.join(format!("{id}.txt"));
+        let text = fs::read_to_string(&txt_path).ok()?;
+        let audio_path = directory.join(format!("{id}.wav"));
+        let has_audio = audio_path.is_file();
+        Some(HistoryEntry {
+            id: id.to_string(),
+            text,
+            audio_path,
+            has_audio,
         })
     }
 
@@ -135,30 +189,43 @@ impl HistoryStore {
     }
 
     /// Lists every entry in `directory`, newest first.
+    /// Collects `.wav` stems in the same `read_dir` pass so callers know `has_audio`
+    /// without issuing per-row `stat` calls on the UI thread.
     pub fn list_in(directory: &Path) -> Vec<HistoryEntry> {
         let Ok(read_dir) = fs::read_dir(directory) else {
             return Vec::new();
         };
-        let mut entries = Vec::new();
+        let mut txt_entries: Vec<(String, PathBuf)> = Vec::new();
+        let mut wav_ids: HashSet<String> = HashSet::new();
         for item in read_dir.flatten() {
             let path = item.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("txt") {
+            let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
                 continue;
-            }
+            };
             let Some(id) = path.file_stem().and_then(|s| s.to_str()) else {
                 continue;
             };
             if !Self::is_valid_id(id) {
                 continue;
             }
+            if ext == "txt" {
+                txt_entries.push((id.to_string(), path));
+            } else if ext == "wav" {
+                wav_ids.insert(id.to_string());
+            }
+        }
+        let mut entries = Vec::with_capacity(txt_entries.len());
+        for (id, path) in txt_entries {
             let Ok(text) = fs::read_to_string(&path) else {
                 continue;
             };
+            let has_audio = wav_ids.contains(&id);
             let audio_path = directory.join(format!("{id}.wav"));
             entries.push(HistoryEntry {
-                id: id.to_string(),
+                id,
                 text,
                 audio_path,
+                has_audio,
             });
         }
         entries.sort_by(|a, b| b.id.cmp(&a.id));
@@ -218,23 +285,24 @@ mod tests {
             id: "2026-10-06_14-03-22".to_string(),
             text: "Hello".to_string(),
             audio_path: PathBuf::from("2026-10-06_14-03-22.wav"),
+            has_audio: true,
         };
         assert_eq!(entry.date_key(), "2026-10-06");
         assert_eq!(entry.time_string(), "14:03");
 
         let today = NaiveDate::from_ymd_opt(2026, 10, 6).unwrap();
-        assert_eq!(HistoryEntry::day_name_for_date_key("2026-10-06", today), "Today");
-        assert_eq!(
-            HistoryEntry::day_name_for_date_key("2026-10-05", today),
-            "Yesterday"
-        );
-        assert_eq!(
-            HistoryEntry::day_name_for_date_key("2026-10-01", today),
-            "Thursday, 1 October"
-        );
-        assert_eq!(
-            HistoryEntry::day_name_for_date_key("2025-10-01", today),
-            "Wednesday, 1 October 2025"
-        );
+        let mut cache = DayNameCache::with_today(today);
+        assert_eq!(cache.get("2026-10-06"), "Today");
+        assert_eq!(cache.get("2026-10-05"), "Yesterday");
+        assert_eq!(cache.get("2026-10-01"), "Thursday, 1 October");
+        assert_eq!(cache.get("2026-10-01"), "Thursday, 1 October");
+        assert_eq!(cache.get("2025-10-01"), "Wednesday, 1 October 2025");
+
+        let tmp = tempfile::tempdir().unwrap();
+        let saved = HistoryStore::save_in("Single lookup", &[0, 1, 2], tmp.path()).unwrap();
+        let fetched = HistoryStore::get_in(&saved.id, tmp.path()).unwrap();
+        assert_eq!(fetched.text, "Single lookup");
+        assert!(fetched.has_audio);
+        assert!(HistoryStore::get_in("../bad", tmp.path()).is_none());
     }
 }

@@ -1,4 +1,7 @@
+using System.ComponentModel;
 using System.Text.Json.Serialization;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
 
 namespace YapUI;
 
@@ -68,16 +71,19 @@ public sealed class ShortcutBinding
         _ => 0
     };
 
-    public static bool IsModifierVk(ushort vk) => ModifierOnlyName(vk) is not null || vk is 0x10 or 0x11 or 0x12;
+    public static bool IsModifierVk(ushort vk) => ModifierFlagForVk(vk) != 0;
 
     public static string? ModifierOnlyName(ushort vk) => vk switch
     {
         0xA2 => "Left Ctrl",
         0xA3 => "Right Ctrl",
+        0x11 => "Ctrl",
         0xA4 => "Left Alt",
         0xA5 => "Right Alt",
+        0x12 => "Alt",
         0xA0 => "Left Shift",
         0xA1 => "Right Shift",
+        0x10 => "Shift",
         0x5B => "Left Win",
         0x5C => "Right Win",
         _ => null
@@ -188,6 +194,9 @@ public sealed class IpcHistoryEntry
     [JsonPropertyName("audio_path")]
     public string AudioPath { get; set; } = "";
 
+    [JsonPropertyName("has_audio")]
+    public bool HasAudio { get; set; }
+
     [JsonPropertyName("date_key")]
     public string DateKey { get; set; } = "";
 
@@ -238,4 +247,81 @@ public sealed class StateSnapshot
 
     [JsonPropertyName("update_state")]
     public IpcUpdateState UpdateState { get; set; } = new();
+}
+
+/// Virtualized History list item (either a day header or a single transcription entry).
+/// Implements `INotifyPropertyChanged` so copy/playback icon updates touch only the affected row.
+public sealed class HistoryRowItem : INotifyPropertyChanged
+{
+    public bool IsHeader { get; init; }
+    public string DayTitle { get; init; } = "";
+    public Thickness HeaderMargin { get; init; }
+    public IpcHistoryEntry? Entry { get; init; }
+
+    public string TimeString => Entry?.TimeString ?? "";
+    public string Text => Entry?.Text ?? "";
+    public bool HasAudio => Entry?.HasAudio ?? false;
+
+    private bool _isCopied;
+    public bool IsCopied
+    {
+        get => _isCopied;
+        set
+        {
+            if (_isCopied == value) return;
+            _isCopied = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsCopied)));
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CopyGlyph)));
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CopyTooltip)));
+        }
+    }
+
+    public string CopyGlyph => _isCopied ? "\uE73E" : "\uE8C8";
+    public string CopyTooltip => _isCopied ? "Copied" : "Copy";
+
+    private bool _isPlaying;
+    public bool IsPlaying
+    {
+        get => _isPlaying;
+        set
+        {
+            if (_isPlaying == value) return;
+            _isPlaying = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsPlaying)));
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(PlayGlyph)));
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(PlayTooltip)));
+        }
+    }
+
+    public string PlayGlyph => _isPlaying ? "\uE71A" : "\uE768";
+    public string PlayTooltip => _isPlaying ? "Stop" : "Play clip";
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    public static HistoryRowItem Header(string title, bool isFirst) => new()
+    {
+        IsHeader = true,
+        DayTitle = title,
+        HeaderMargin = new Thickness(4, isFirst ? 2 : 12, 0, 2)
+    };
+
+    public static HistoryRowItem FromEntry(IpcHistoryEntry entry, bool isCopied, bool isPlaying) => new()
+    {
+        IsHeader = false,
+        Entry = entry,
+        _isCopied = isCopied,
+        _isPlaying = isPlaying
+    };
+}
+
+public sealed class HistoryItemTemplateSelector : DataTemplateSelector
+{
+    public DataTemplate? HeaderTemplate { get; set; }
+    public DataTemplate? EntryTemplate { get; set; }
+
+    protected override DataTemplate? SelectTemplateCore(object item) =>
+        item is HistoryRowItem { IsHeader: true } ? HeaderTemplate : EntryTemplate;
+
+    protected override DataTemplate? SelectTemplateCore(object item, DependencyObject container) =>
+        SelectTemplateCore(item);
 }

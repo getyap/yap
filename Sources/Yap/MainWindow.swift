@@ -44,6 +44,19 @@ enum ShortcutTarget: Equatable {
     case pasteLast
 }
 
+/// Flattened, pre-grouped row model for `HistoryView`'s virtualized `List`.
+enum HistoryListItem: Identifiable, Equatable {
+    case header(day: String)
+    case entry(entry: HistoryEntry, showDivider: Bool, nextEntryID: String?)
+
+    var id: String {
+        switch self {
+        case .header(let day): return "hdr:\(day)"
+        case .entry(let entry, _, _): return entry.id
+        }
+    }
+}
+
 @MainActor
 final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     @Published var selectedTab: MainTab = .history {
@@ -53,11 +66,24 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
             }
         }
     }
-    @Published var entries: [HistoryEntry] = []
-    @Published var searchQuery: String = ""
+    @Published var entries: [HistoryEntry] = [] {
+        didSet {
+            if oldValue != entries {
+                rebuildHistoryItems()
+            }
+        }
+    }
+    @Published var searchQuery: String = "" {
+        didSet {
+            if oldValue != searchQuery {
+                rebuildHistoryItems()
+            }
+        }
+    }
+    @Published private(set) var filteredEntries: [HistoryEntry] = []
+    @Published private(set) var historyItems: [HistoryListItem] = []
     @Published var playingID: String?
     @Published var selectedID: String?
-    @Published var hoveredID: String?
     @Published var copiedID: String?
     @Published var isWindowKey: Bool = true
     @Published var pendingDelete: HistoryEntry?
@@ -69,13 +95,14 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     @Published var hasMicrophone: Bool = (AVCaptureDevice.authorizationStatus(for: .audio) == .authorized)
     @Published var launchAtLogin: Bool = (SMAppService.mainApp.status == .enabled)
     @Published var recordingTarget: ShortcutTarget?
+    @Published var recordingPreview: String?
     @Published var updateState: UpdateChecker.State = .idle
     @Published var onboardingTestText: String = ""
 
     private var player: AVAudioPlayer?
     private var permissionTimer: Timer?
     private var shortcutMonitor: Any?
-    private var pendingModifierKeyCode: UInt16?
+    private var shortcutRecorder: ShortcutRecorder?
     private let onConfigChanged: (AppConfig) -> Void
     private let onShortcutCaptureChanged: (Bool) -> Void
     private let onTabChanged: (MainTab) -> Void
@@ -101,7 +128,10 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     }
 
     func reloadHistory() {
-        entries = HistoryStore.list()
+        let fresh = HistoryStore.list()
+        if entries != fresh {
+            entries = fresh
+        }
         if let sel = selectedID, !entries.contains(where: { $0.id == sel }) {
             selectedID = nil
         }
@@ -185,48 +215,39 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     func startShortcutRecording(for target: ShortcutTarget) {
         stopShortcutRecording()
         recordingTarget = target
-        pendingModifierKeyCode = nil
+        recordingPreview = nil
+        let allowModifierOnly = (target == .pushToTalk || target == .handsFree)
+        shortcutRecorder = ShortcutRecorder(allowModifierOnly: allowModifierOnly)
         onShortcutCaptureChanged(true)
 
-        let allowModifierOnly = (target == .pushToTalk || target == .handsFree)
         shortcutMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { [weak self] event in
-            guard let self else { return event }
-            let rawCode = event.keyCode
-            let code = ShortcutBinding.normalizedModifierKeyCode(rawCode)
+            guard let self, var recorder = self.shortcutRecorder else { return event }
             let mods = ShortcutManager.modifiers(from: event.modifierFlags)
+            let rawFlags = UInt64(event.modifierFlags.rawValue)
 
-            if event.type == .keyDown {
-                if code == 53 && mods.isEmpty {
-                    self.stopShortcutRecording()
-                    return nil
-                }
-                self.pendingModifierKeyCode = nil
-                guard !ShortcutBinding.isModifierKeyCode(code) else { return nil }
-                let isFnKey = (96...122).contains(code)
-                if !mods.isEmpty || isFnKey {
-                    let recorded = ShortcutBinding(keyCode: code, modifiers: mods, isModifierOnly: false)
-                    self.applyRecordedShortcut(recorded, to: target)
-                    self.stopShortcutRecording()
-                }
+            let action: ShortcutRecorder.Action
+            switch event.type {
+            case .keyDown:
+                action = recorder.handleKeyDown(keyCode: event.keyCode, modifiers: mods)
+            case .flagsChanged:
+                action = recorder.handleFlagsChanged(keyCode: event.keyCode, modifiers: mods, rawFlags: rawFlags)
+            default:
+                return event
+            }
+            self.shortcutRecorder = recorder
+            self.recordingPreview = recorder.previewLabel
+
+            switch action {
+            case .none, .updated:
+                return nil
+            case .cancelled:
+                self.stopShortcutRecording()
+                return nil
+            case .recorded(let binding):
+                self.applyRecordedShortcut(binding, to: target)
+                self.stopShortcutRecording()
                 return nil
             }
-
-            if event.type == .flagsChanged && allowModifierOnly && ShortcutBinding.isModifierKeyCode(code) {
-                if let flag = ShortcutBinding.modifierFlag(forModifierKeyCode: code) {
-                    if mods == flag {
-                        self.pendingModifierKeyCode = code
-                    } else if mods.isEmpty, let pending = self.pendingModifierKeyCode, pending == code {
-                        let recorded = ShortcutBinding(keyCode: code, modifiers: [], isModifierOnly: true)
-                        self.applyRecordedShortcut(recorded, to: target)
-                        self.stopShortcutRecording()
-                    } else {
-                        self.pendingModifierKeyCode = nil
-                    }
-                }
-                return nil
-            }
-
-            return event
         }
     }
 
@@ -235,7 +256,8 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
             NSEvent.removeMonitor(m)
             shortcutMonitor = nil
         }
-        pendingModifierKeyCode = nil
+        shortcutRecorder = nil
+        recordingPreview = nil
         if recordingTarget != nil {
             recordingTarget = nil
             onShortcutCaptureChanged(false)
@@ -355,27 +377,31 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
         reloadHistory()
     }
 
-    var filteredEntries: [HistoryEntry] {
+    private func rebuildHistoryItems() {
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty else { return entries }
-        return entries.filter { entry in
-            entry.text.localizedCaseInsensitiveContains(q)
-                || entry.timeString.localizedCaseInsensitiveContains(q)
-        }
-    }
-
-    var groupedEntries: [(day: String, items: [HistoryEntry])] {
-        var groups: [(day: String, items: [HistoryEntry])] = []
-        let now = Date()
-        for entry in filteredEntries {
-            let label = entry.dayName(relativeTo: now)
-            if let lastIdx = groups.indices.last, groups[lastIdx].day == label {
-                groups[lastIdx].items.append(entry)
-            } else {
-                groups.append((label, [entry]))
+        let filtered: [HistoryEntry]
+        if q.isEmpty {
+            filtered = entries
+        } else {
+            filtered = entries.filter { entry in
+                entry.text.localizedCaseInsensitiveContains(q)
+                    || entry.timeString.localizedCaseInsensitiveContains(q)
             }
         }
-        return groups
+        filteredEntries = filtered
+
+        let groups = HistoryEntry.groupByDay(filtered)
+        var flat: [HistoryListItem] = []
+        flat.reserveCapacity(filtered.count + groups.count)
+        for group in groups {
+            flat.append(.header(day: group.day))
+            let count = group.items.count
+            for idx in 0..<count {
+                let nextID = (idx + 1 < count) ? group.items[idx + 1].id : nil
+                flat.append(.entry(entry: group.items[idx], showDivider: idx + 1 < count, nextEntryID: nextID))
+            }
+        }
+        historyItems = flat
     }
 }
 
@@ -583,58 +609,56 @@ private struct HistoryView: View {
                         systemImage: "clock.arrow.circlepath",
                         description: Text("Hold or press \(hint) and speak. What you say shows up here, with its recording.")
                     )
-                } else if vm.groupedEntries.isEmpty {
+                } else if vm.historyItems.isEmpty {
                     ContentUnavailableView.search(text: vm.searchQuery)
                 } else {
                     ScrollViewReader { proxy in
-                        ScrollView(.vertical) {
-                            LazyVStack(alignment: .leading, spacing: 0) {
-                                ForEach(vm.groupedEntries, id: \.day) { group in
-                                    Text(group.day)
-                                        .font(.system(size: 12, weight: .semibold))
-                                        .foregroundStyle(.secondary)
-                                        .padding(.horizontal, 18)
-                                        .padding(.top, 14)
-                                        .padding(.bottom, 6)
+                        List(vm.historyItems) { item in
+                            switch item {
+                            case .header(let day):
+                                Text(day)
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 18)
+                                    .padding(.top, 14)
+                                    .padding(.bottom, 6)
+                                    .listRowInsets(EdgeInsets())
+                                    .listRowSeparator(.hidden)
+                                    .listRowBackground(Color.clear)
 
-                                    ForEach(Array(group.items.enumerated()), id: \.element.id) { index, entry in
-                                        let isRowSelected = (vm.selectedID == entry.id)
-                                        let nextIsSelected = (index + 1 < group.items.count) && (vm.selectedID == group.items[index + 1].id)
-                                        HistoryRowView(
-                                            entry: entry,
-                                            isSelected: isRowSelected,
-                                            isWindowKey: vm.isWindowKey,
-                                            isHovered: vm.hoveredID == entry.id,
-                                            isPlaying: vm.playingID == entry.id,
-                                            isCopied: vm.copiedID == entry.id,
-                                            onSelect: {
-                                                vm.selectedID = entry.id
-                                            },
-                                            onHover: { hovering in
-                                                if hovering {
-                                                    vm.hoveredID = entry.id
-                                                } else if vm.hoveredID == entry.id {
-                                                    vm.hoveredID = nil
-                                                }
-                                            },
-                                            onCopy: { vm.copyWithFeedback(entry) },
-                                            onPlay: { vm.togglePlay(entry) },
-                                            onSave: { vm.saveAudio(entry) },
-                                            onShowInFinder: { vm.showInFinder(entry) },
-                                            onDelete: { vm.requestDelete(entry) }
-                                        )
-                                        .id(entry.id)
+                            case .entry(let entry, let showDivider, let nextEntryID):
+                                let isRowSelected = (vm.selectedID == entry.id)
+                                let nextIsSelected = (nextEntryID != nil && vm.selectedID == nextEntryID)
+                                VStack(spacing: 0) {
+                                    HistoryRowView(
+                                        entry: entry,
+                                        isSelected: isRowSelected,
+                                        isWindowKey: vm.isWindowKey,
+                                        isPlaying: vm.playingID == entry.id,
+                                        isCopied: vm.copiedID == entry.id,
+                                        onSelect: { vm.selectedID = entry.id },
+                                        onCopy: { vm.copyWithFeedback(entry) },
+                                        onPlay: { vm.togglePlay(entry) },
+                                        onSave: { vm.saveAudio(entry) },
+                                        onShowInFinder: { vm.showInFinder(entry) },
+                                        onDelete: { vm.requestDelete(entry) }
+                                    )
+                                    .equatable()
 
-                                        if index < group.items.count - 1 {
-                                            Divider()
-                                                .padding(.horizontal, 18)
-                                                .opacity((isRowSelected || nextIsSelected) ? 0 : 0.45)
-                                        }
+                                    if showDivider {
+                                        Divider()
+                                            .padding(.horizontal, 18)
+                                            .opacity((isRowSelected || nextIsSelected) ? 0 : 0.45)
                                     }
                                 }
+                                .id(entry.id)
+                                .listRowInsets(EdgeInsets())
+                                .listRowSeparator(.hidden)
+                                .listRowBackground(Color.clear)
                             }
-                            .padding(.bottom, 14)
                         }
+                        .listStyle(.plain)
+                        .scrollContentBackground(.hidden)
                         .scrollIndicators(.automatic)
                         .focusable()
                         .focusEffectDisabled()
@@ -714,20 +738,33 @@ private struct HistoryView: View {
     }
 }
 
-private struct HistoryRowView: View {
+@MainActor
+private final class RowHoverState: ObservableObject {
+    @Published var isHovered = false
+}
+
+private struct HistoryRowView: View, Equatable {
     let entry: HistoryEntry
     let isSelected: Bool
     let isWindowKey: Bool
-    let isHovered: Bool
     let isPlaying: Bool
     let isCopied: Bool
     let onSelect: () -> Void
-    let onHover: (Bool) -> Void
     let onCopy: () -> Void
     let onPlay: () -> Void
     let onSave: () -> Void
     let onShowInFinder: () -> Void
     let onDelete: () -> Void
+
+    @StateObject private var hoverState = RowHoverState()
+
+    nonisolated static func == (lhs: HistoryRowView, rhs: HistoryRowView) -> Bool {
+        lhs.entry == rhs.entry
+            && lhs.isSelected == rhs.isSelected
+            && lhs.isWindowKey == rhs.isWindowKey
+            && lhs.isPlaying == rhs.isPlaying
+            && lhs.isCopied == rhs.isCopied
+    }
 
     private var isEmphasizedSelection: Bool {
         isSelected && isWindowKey
@@ -737,7 +774,7 @@ private struct HistoryRowView: View {
         if isSelected {
             return Color(nsColor: isWindowKey ? .selectedContentBackgroundColor : .unemphasizedSelectedContentBackgroundColor)
         }
-        return isHovered ? Color.primary.opacity(0.05) : Color.clear
+        return hoverState.isHovered ? Color.primary.opacity(0.05) : Color.clear
     }
 
     var body: some View {
@@ -803,7 +840,9 @@ private struct HistoryRowView: View {
             }
         )
         .onHover { hovering in
-            onHover(hovering)
+            if hoverState.isHovered != hovering {
+                hoverState.isHovered = hovering
+            }
         }
         .draggable(entry.text) {
             HStack(spacing: 6) {
@@ -922,6 +961,7 @@ private struct SettingsView: View {
                         label: vm.config.pushToTalk?.displayString ?? "Not set",
                         isUnset: vm.config.pushToTalk == nil,
                         isRecording: vm.recordingTarget == .pushToTalk,
+                        recordingLabel: vm.recordingPreview,
                         onToggleRecord: { vm.toggleShortcutRecording(for: .pushToTalk) },
                         onReset: vm.config.pushToTalk != .defaultPushToTalk ? {
                             vm.stopShortcutRecording()
@@ -948,6 +988,7 @@ private struct SettingsView: View {
                         label: vm.config.handsFree?.displayString ?? "Not set",
                         isUnset: vm.config.handsFree == nil,
                         isRecording: vm.recordingTarget == .handsFree,
+                        recordingLabel: vm.recordingPreview,
                         onToggleRecord: { vm.toggleShortcutRecording(for: .handsFree) },
                         onReset: vm.config.handsFree != .defaultHandsFree ? {
                             vm.stopShortcutRecording()
@@ -974,6 +1015,7 @@ private struct SettingsView: View {
                         label: vm.config.pasteLast.displayString,
                         isUnset: false,
                         isRecording: vm.recordingTarget == .pasteLast,
+                        recordingLabel: vm.recordingPreview,
                         onToggleRecord: { vm.toggleShortcutRecording(for: .pasteLast) },
                         onReset: vm.config.pasteLast != .defaultPasteLast ? {
                             vm.stopShortcutRecording()
@@ -1034,6 +1076,11 @@ private struct SettingsView: View {
             }
 
             Section {
+                Toggle("Show in menu bar", isOn: Binding(
+                    get: { vm.config.showMenuBarIcon },
+                    set: { val in vm.updateConfig { $0.showMenuBarIcon = val } }
+                ))
+
                 Toggle("Start at login", isOn: Binding(
                     get: { vm.launchAtLogin },
                     set: { vm.toggleLaunchAtLogin($0) }
@@ -1120,9 +1167,7 @@ private struct AboutView: View {
             Spacer(minLength: 12)
 
             VStack(spacing: 4) {
-                Text("MIT License")
-                    .font(.footnote)
-                    .foregroundStyle(.tertiary)
+                SubtleLicenseLink()
             }
             .padding(.bottom, 16)
         }
@@ -1146,15 +1191,22 @@ private struct AboutView: View {
                 Text("Checking for updates…").foregroundStyle(.secondary)
             }
         case .upToDate:
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 HStack(spacing: 5) {
                     Image(systemName: "checkmark.circle.fill")
                     Text("You're up to date")
                 }
                 .foregroundStyle(.green)
-                Button("Recheck") { vm.checkForUpdates() }
-                    .buttonStyle(.borderless)
-                    .foregroundStyle(.secondary)
+                Button {
+                    vm.checkForUpdates()
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 12, weight: .medium))
+                }
+                .buttonStyle(.borderless)
+                .foregroundStyle(.secondary)
+                .help("Recheck for updates")
+                .accessibilityLabel("Recheck for updates")
             }
         case .available(let release):
             Button("Update to v\(release.version)") {
@@ -1181,19 +1233,62 @@ private struct AboutView: View {
     }
 }
 
+private struct SubtlePressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .opacity(configuration.isPressed ? 0.55 : 1.0)
+    }
+}
+
+private struct SubtleLicenseLink: View {
+    @StateObject private var hoverState = RowHoverState()
+
+    var body: some View {
+        Button {
+            if let url = URL(string: "https://github.com/getyap/yap/blob/main/LICENSE") {
+                NSWorkspace.shared.open(url)
+            }
+        } label: {
+            Text("MIT License")
+                .font(.footnote)
+                .underline(hoverState.isHovered)
+                .foregroundStyle(hoverState.isHovered ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tertiary))
+        }
+        .buttonStyle(SubtlePressStyle())
+        .onHover { hovering in
+            if hoverState.isHovered != hovering {
+                hoverState.isHovered = hovering
+                if hovering {
+                    NSCursor.pointingHand.push()
+                } else {
+                    NSCursor.pop()
+                }
+            }
+        }
+        .onDisappear {
+            if hoverState.isHovered {
+                hoverState.isHovered = false
+                NSCursor.pop()
+            }
+        }
+        .help("View MIT License on GitHub")
+    }
+}
+
 /// Recessed macOS capsule shortcut recorder modeled after Maccy's `KeyboardShortcuts.Recorder`:
 /// whole capsule acts as one non-selectable button with an inline trailing reset/cancel button.
 private struct ShortcutRecorderPill: View {
     let label: String
     var isUnset: Bool = false
     let isRecording: Bool
+    var recordingLabel: String? = nil
     let onToggleRecord: () -> Void
     let onReset: (() -> Void)?
     var resetHelp: String = "Reset to default"
 
     var body: some View {
         Button(action: onToggleRecord) {
-            Text(isRecording ? "Press keys…" : label)
+            Text(isRecording ? (recordingLabel ?? "Press keys…") : label)
                 .font(.system(size: 12.5, weight: .regular))
                 .foregroundStyle((isRecording || isUnset) ? Color.secondary : Color.primary)
                 .lineLimit(1)

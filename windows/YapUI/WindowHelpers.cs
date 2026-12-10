@@ -28,9 +28,6 @@ internal static class WindowHelpers
     [DllImport("kernel32.dll")]
     private static extern bool SetProcessWorkingSetSize(IntPtr hProcess, IntPtr dwMinimumWorkingSetSize, IntPtr dwMaximumWorkingSetSize);
 
-    [DllImport("user32.dll")]
-    private static extern short GetAsyncKeyState(int vKey);
-
     private const int DwmwaCloak = 13;
     private const int SwRestore = 9;
 
@@ -128,27 +125,6 @@ internal static class WindowHelpers
         if (!File.Exists(pngPath)) return null;
         return new BitmapImage(new Uri(pngPath));
     }
-
-    public static bool IsKeyDown(int vk) => (GetAsyncKeyState(vk) & 0x8000) != 0;
-
-    public static uint CurrentModifierMask()
-    {
-        uint mask = 0;
-        if (IsKeyDown(0xA2) || IsKeyDown(0xA3) || IsKeyDown(0x11)) mask |= ShortcutBinding.ModCtrl;
-        if (IsKeyDown(0xA4) || IsKeyDown(0xA5) || IsKeyDown(0x12)) mask |= ShortcutBinding.ModAlt;
-        if (IsKeyDown(0xA0) || IsKeyDown(0xA1) || IsKeyDown(0x10)) mask |= ShortcutBinding.ModShift;
-        if (IsKeyDown(0x5B) || IsKeyDown(0x5C)) mask |= ShortcutBinding.ModWin;
-        return mask;
-    }
-
-    /// Resolves generic VK_CONTROL/VK_MENU/VK_SHIFT into specific left/right VK codes when possible.
-    public static ushort ResolveSpecificModifierVk(ushort vk) => vk switch
-    {
-        0x11 => IsKeyDown(0xA3) ? (ushort)0xA3 : (ushort)0xA2,
-        0x12 => IsKeyDown(0xA5) ? (ushort)0xA5 : (ushort)0xA4,
-        0x10 => IsKeyDown(0xA1) ? (ushort)0xA1 : (ushort)0xA0,
-        _ => vk
-    };
 
     [DllImport("user32.dll")]
     private static extern uint GetDpiForWindow(IntPtr hWnd);

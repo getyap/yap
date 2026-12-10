@@ -29,16 +29,29 @@ public struct ModifierFlags: OptionSet, Codable, Hashable, Sendable {
     public static let shift   = ModifierFlags(rawValue: 1 << 2)
     public static let command = ModifierFlags(rawValue: 1 << 3)
     public static let fn      = ModifierFlags(rawValue: 1 << 4)
+
+    public var count: Int { rawValue.nonzeroBitCount }
+
+    /// Human-readable symbols for a modifier set (e.g. `"⌃⌥"`, `"⌃⇧"`, `"⌃Fn"`).
+    public var displayString: String {
+        var out = ""
+        if contains(.control) { out += "⌃" }
+        if contains(.option)  { out += "⌥" }
+        if contains(.shift)   { out += "⇧" }
+        if contains(.command) { out += "⌘" }
+        if contains(.fn)      { out += "Fn" }
+        return out
+    }
 }
 
-/// A keyboard shortcut: either a modifier+key combo (e.g. Fn+Space, ⌃Space) or a single modifier key
-/// (e.g. Fn/Globe, Right ⌥).
+/// A keyboard shortcut: a modifier+key combo (e.g. Fn+Space, ⌃Space), a single modifier key
+/// (e.g. Fn/Globe, Right ⌥), or a multi-modifier chord (e.g. ⌃⌥, ⌃⇧).
 public struct ShortcutBinding: Codable, Hashable, Sendable {
-    /// macOS virtual key code (CGKeyCode).
+    /// macOS virtual key code (CGKeyCode), or `0` for a multi-modifier chord.
     public var keyCode: UInt16
-    /// Required modifiers for a regular key combo; empty when `isModifierOnly` is true.
+    /// Required modifiers for a regular key combo or multi-modifier chord; empty for a single modifier key.
     public var modifiers: ModifierFlags
-    /// True when the shortcut triggers on pressing/releasing a single modifier key itself (e.g. Right Option, Fn).
+    /// True when the shortcut triggers on modifier key(s) only (single modifier or multi-modifier chord).
     public var isModifierOnly: Bool
 
     public init(keyCode: UInt16, modifiers: ModifierFlags = [], isModifierOnly: Bool = false) {
@@ -47,15 +60,39 @@ public struct ShortcutBinding: Codable, Hashable, Sendable {
         self.isModifierOnly = isModifierOnly
     }
 
+    public static func modifierChord(_ modifiers: ModifierFlags) -> ShortcutBinding {
+        ShortcutBinding(keyCode: 0, modifiers: modifiers, isModifierOnly: true)
+    }
+
+    /// True when this binding is a multi-modifier-only chord (e.g. ⌃⌥, ⌃⇧).
+    public var isModifierChord: Bool {
+        isModifierOnly && !modifiers.isEmpty
+    }
+
+    /// Canonicalizes alternate Globe keyCode (179) to Fn (63) for solo modifier bindings.
+    public var normalized: ShortcutBinding {
+        if isModifierOnly && modifiers.isEmpty {
+            return ShortcutBinding(
+                keyCode: Self.normalizedModifierKeyCode(keyCode),
+                modifiers: [],
+                isModifierOnly: true
+            )
+        }
+        return self
+    }
+
     // Standard macOS virtual key codes:
     // Space = 49, V = 9, Escape = 53, Right Option = 61, Fn/Globe = 63
     public static let defaultPushToTalk = ShortcutBinding(keyCode: 63, modifiers: [], isModifierOnly: true)
     public static let defaultHandsFree  = ShortcutBinding(keyCode: 49, modifiers: [.fn], isModifierOnly: false)
     public static let defaultPasteLast  = ShortcutBinding(keyCode: 9, modifiers: [.control, .option], isModifierOnly: false)
 
-    /// Human-readable label like "Fn", "Fn+Space", "⌃Space", "⌃⌥V", or "Right ⌥".
+    /// Human-readable label like "Fn", "⌃⌥", "Fn+Space", "⌃Space", "⌃⌥V", or "Right ⌥".
     public var displayString: String {
         if isModifierOnly {
+            if !modifiers.isEmpty {
+                return modifiers.displayString
+            }
             return Self.modifierOnlyName(for: keyCode) ?? "Key \(keyCode)"
         }
         var out = ""
@@ -101,6 +138,42 @@ public struct ShortcutBinding: Codable, Hashable, Sendable {
     /// Normalizes alternate Globe/Fn hardware key code (179) to canonical Fn (63).
     public static func normalizedModifierKeyCode(_ keyCode: UInt16) -> UInt16 {
         keyCode == 179 ? 63 : keyCode
+    }
+
+    /// Returns whether a specific modifier keyCode is currently down given raw `CGEventFlags` / `NSEvent.ModifierFlags` bits.
+    /// Uses macOS device-dependent left/right modifier bits (`NX_DEVICE*KEYMASK`) when present so holding both
+    /// sides of a modifier (e.g. Left ⌥ + Right ⌥) does not mask the release of either side.
+    public static func isModifierKeyDown(keyCode: UInt16, rawFlags: UInt64, modifiers: ModifierFlags) -> Bool {
+        let norm = normalizedModifierKeyCode(keyCode)
+        switch norm {
+        case 59: // Left ⌃
+            return sideFlagIsDown(rawFlags: rawFlags, sideBit: 0x0000_0001, otherBit: 0x0000_2000, aggregateDown: modifiers.contains(.control))
+        case 62: // Right ⌃
+            return sideFlagIsDown(rawFlags: rawFlags, sideBit: 0x0000_2000, otherBit: 0x0000_0001, aggregateDown: modifiers.contains(.control))
+        case 56: // Left ⇧
+            return sideFlagIsDown(rawFlags: rawFlags, sideBit: 0x0000_0002, otherBit: 0x0000_0004, aggregateDown: modifiers.contains(.shift))
+        case 60: // Right ⇧
+            return sideFlagIsDown(rawFlags: rawFlags, sideBit: 0x0000_0004, otherBit: 0x0000_0002, aggregateDown: modifiers.contains(.shift))
+        case 55: // Left ⌘
+            return sideFlagIsDown(rawFlags: rawFlags, sideBit: 0x0000_0008, otherBit: 0x0000_0010, aggregateDown: modifiers.contains(.command))
+        case 54: // Right ⌘
+            return sideFlagIsDown(rawFlags: rawFlags, sideBit: 0x0000_0010, otherBit: 0x0000_0008, aggregateDown: modifiers.contains(.command))
+        case 58: // Left ⌥
+            return sideFlagIsDown(rawFlags: rawFlags, sideBit: 0x0000_0020, otherBit: 0x0000_0040, aggregateDown: modifiers.contains(.option))
+        case 61: // Right ⌥
+            return sideFlagIsDown(rawFlags: rawFlags, sideBit: 0x0000_0040, otherBit: 0x0000_0020, aggregateDown: modifiers.contains(.option))
+        case 63: // Fn / Globe
+            return modifiers.contains(.fn)
+        default:
+            return false
+        }
+    }
+
+    private static func sideFlagIsDown(rawFlags: UInt64, sideBit: UInt64, otherBit: UInt64, aggregateDown: Bool) -> Bool {
+        if (rawFlags & (sideBit | otherBit)) != 0 {
+            return (rawFlags & sideBit) != 0
+        }
+        return aggregateDown
     }
 
     public static func keyName(for keyCode: UInt16) -> String {

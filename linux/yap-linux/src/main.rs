@@ -690,6 +690,10 @@ async fn run_daemon() -> Result<()> {
             (Event::StopHold, Some(rec)) if rec.hands_free => {
                 active = Some(rec);
             }
+            // Pressing Push-to-Talk while already in Hands-Free finishes dictation (matching macOS/Windows).
+            (Event::StartHold, Some(rec)) if rec.hands_free => {
+                failed = finish_dictation(&mut ui, &mut muter, &mut paster, &mut last, &cfg, rec, &mut events, &mut quit).await;
+            }
             (Event::Toggle | Event::ToggleHandsFree | Event::StopHold | Event::StopHud, Some(rec)) => {
                 failed = finish_dictation(&mut ui, &mut muter, &mut paster, &mut last, &cfg, rec, &mut events, &mut quit).await;
             }

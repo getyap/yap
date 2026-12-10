@@ -100,10 +100,14 @@ Kirigami.Page {
                     : Kirigami.Theme.textColor
             }
 
-            QQC2.Button {
+            QQC2.ToolButton {
                 visible: about.updateStatus === "up_to_date"
-                flat: true
-                text: "Recheck"
+                icon.name: "view-refresh"
+                text: "Recheck for updates"
+                display: QQC2.AbstractButton.IconOnly
+                QQC2.ToolTip.text: text
+                QQC2.ToolTip.visible: hovered
+                QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                 onClicked: about.checkForUpdates()
             }
 
@@ -149,11 +153,22 @@ Kirigami.Page {
         }
 
         QQC2.Label {
+            id: licenseLink
             Layout.alignment: Qt.AlignHCenter
             Layout.topMargin: Kirigami.Units.largeSpacing
             text: "MIT License"
             font.pointSize: Kirigami.Theme.smallFont.pointSize
-            color: Kirigami.Theme.disabledTextColor
+            font.underline: licenseMouse.containsMouse
+            color: licenseMouse.containsMouse ? Kirigami.Theme.textColor : Kirigami.Theme.disabledTextColor
+            opacity: licenseMouse.pressed ? 0.55 : 1.0
+
+            MouseArea {
+                id: licenseMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: about.openUrl("https://github.com/getyap/yap/blob/main/LICENSE")
+            }
         }
     }
 }

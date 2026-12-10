@@ -22,7 +22,7 @@ use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY};
 
 use yap_core::config::AppConfig;
-use yap_core::history::HistoryEntry;
+use yap_core::history::{DayNameCache, HistoryEntry};
 
 use crate::app_state::{AppDispatcher, AppMsg};
 use crate::audio::AudioInputDevice;
@@ -44,6 +44,7 @@ pub struct IpcHistoryEntry {
     pub id: String,
     pub text: String,
     pub audio_path: String,
+    pub has_audio: bool,
     pub date_key: String,
     pub time_string: String,
     pub day_name: String,
@@ -286,15 +287,21 @@ fn map_devices(devices: &[AudioInputDevice]) -> Vec<IpcDevice> {
 }
 
 fn map_history(entries: &[HistoryEntry]) -> Vec<IpcHistoryEntry> {
+    let mut day_cache = DayNameCache::new();
     entries
         .iter()
-        .map(|e| IpcHistoryEntry {
-            id: e.id.clone(),
-            text: e.text.clone(),
-            audio_path: e.audio_path.to_string_lossy().into_owned(),
-            date_key: e.date_key().to_string(),
-            time_string: e.time_string(),
-            day_name: e.day_name(),
+        .map(|e| {
+            let date_key = e.date_key();
+            let day_name = day_cache.get(date_key).to_string();
+            IpcHistoryEntry {
+                id: e.id.clone(),
+                text: e.text.clone(),
+                audio_path: e.audio_path.to_string_lossy().into_owned(),
+                has_audio: e.has_audio,
+                date_key: date_key.to_string(),
+                time_string: e.time_string(),
+                day_name,
+            }
         })
         .collect()
 }

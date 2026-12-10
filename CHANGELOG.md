@@ -2,6 +2,22 @@
 
 All notable changes to Yap across macOS, Windows, and Linux are documented here.
 
+## v0.5.2
+
+### Shortcuts & Hotkeys (All Platforms)
+- **macOS:** Added full multi-modifier chord support (`⌃⌥`, `⌃⇧`, etc.) in both the Settings shortcut recorder (with live modifier preview and either release order) and global event tap; tracked side-specific modifier flags (`NX_DEVICE*`) so holding both sides of a modifier never masks a release; paired consumed key-downs with their releases; required an active hold before mid-hold modifier lock-in; cancelled recording on window focus loss; normalized legacy Globe (`179`) bindings on migration.
+- **Windows:** Replaced WinUI routed key capture with a focused-window `WH_KEYBOARD_LL` recorder so `Alt` system keys record reliably and AltGr's synthetic Left Ctrl (`scan 0x21D`) is filtered; fixed stale-only modifier reconciliation in the global hook; made modifier-only Hands-Free chords commit on first clean release so normal shortcuts like `Ctrl+Shift+T` pass through untouched; kept consumed key-ups paired with presses.
+- **Linux (KDE Wayland):** Normalized modifier-only chord labels (`Ctrl+Alt`, `Ctrl+Shift`, `Meta`), locked Push-to-Talk to press-time mode, required paired press+release for Paste Last, ensured dynamic `Esc` grab cleans up cleanly on shutdown, and made Push-to-Talk finish active Hands-Free dictation.
+
+### History Performance (All Platforms)
+- **macOS:** Eliminated severe large-history scrolling lag by caching `DateFormatter`s and per-day headers, caching flat grouped rows on `AppViewModel`, moving row hover to local view state (0 VM invalidations during scroll), switching from `ScrollView + LazyVStack` to native `NSTableView`-backed `List` cell recycling, and suppressing no-op 1s audio device updates (`467 ms` → `2.4 ms` grouping; `9.3 s` → `0 ms` over 20 scroll hovers).
+- **Windows:** Replaced non-virtualized `ScrollViewer + StackPanel` with a virtualized WinUI 3 `ListView` + `DataTemplateSelector`, precomputed `has_audio` in Rust's `read_dir` pass (eliminating per-row UI-thread `File.Exists` calls), updated Copy/Play icons in O(1) via `INotifyPropertyChanged`, and created `...` `MenuFlyout`s on demand.
+- **Linux:** Enabled Qt 6 `ListView` `reuseItems: true` (`521 ms` → `20 ms` across 150 scroll jumps), cached parsed search entries with batched `ListModel.append`, replaced full-directory scans in Copy/Play/Save with O(1) `HistoryStore::get_in` (`15.4 ms` → `0.01 ms`), and gated config reloads on file mtime.
+
+### UI Polish
+- **macOS:** Enabled native Command-drag menu bar icon removal (`NSStatusItem.behavior = .removalAllowed`) and added a **Show in menu bar** toggle under Settings → System synced via KVO.
+- **All platforms:** Replaced the `"Recheck"` text button next to `"You're up to date"` in About with a compact refresh icon button, and made `"MIT License"` a subtle clickable link to the repository `LICENSE`.
+
 ## v0.5.1
 
 ### macOS

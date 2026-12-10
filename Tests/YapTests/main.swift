@@ -230,6 +230,123 @@ runTest("solo modifier Fn normalization") {
     expect(ShortcutBinding.isModifierKeyCode(179), "179 recognized as modifier key")
     expect(ShortcutBinding(keyCode: 63, isModifierOnly: true).displayString == "Fn", "Fn displays cleanly")
     expect(ShortcutBinding(keyCode: 179, isModifierOnly: true).displayString == "Fn", "179 displays as Fn")
+    expect(ShortcutBinding.modifierChord([.control, .option]).displayString == "⌃⌥", "multi-modifier chord displays cleanly")
+    expect(ShortcutBinding.modifierChord([.control, .fn]).displayString == "⌃Fn", "Fn chord displays without trailing plus")
+
+    // Legacy Globe (179) toggle config migrates without colliding with default Fn (63) PTT.
+    let tmpFile = FileManager.default.temporaryDirectory
+        .appendingPathComponent(UUID().uuidString)
+        .appendingPathComponent("config.json")
+    defer { try? FileManager.default.removeItem(at: tmpFile.deletingLastPathComponent()) }
+    try FileManager.default.createDirectory(at: tmpFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+    let legacyGlobeJSON = """
+    {"pushToTalk":{"isModifierOnly":true,"keyCode":179,"modifiers":0},"shortcutMode":"toggle"}
+    """
+    try Data(legacyGlobeJSON.utf8).write(to: tmpFile)
+    let loaded = ConfigStore.load(from: tmpFile)
+    expect(loaded.handsFree == .defaultPushToTalk, "legacy Globe 179 normalizes to Fn 63")
+    expect(loaded.pushToTalk == ShortcutBinding(keyCode: 61, modifiers: [], isModifierOnly: true), "legacy Globe toggle picks Right Option PTT instead of colliding with Fn")
+    expect(loaded.showMenuBarIcon == true, "showMenuBarIcon defaults to true")
+}
+
+runTest("macOS shortcut recorder multi-modifier chords and solo sides") {
+    let lCtrl: UInt64 = 0x0000_0001
+    let lOpt: UInt64 = 0x0000_0020
+    let rOpt: UInt64 = 0x0000_0040
+    let lShift: UInt64 = 0x0000_0002
+    let rShift: UInt64 = 0x0000_0004
+
+    // Ctrl+Option chord, releasing Ctrl first then Option.
+    var rec = ShortcutRecorder(allowModifierOnly: true)
+    expect(rec.handleFlagsChanged(keyCode: 59, modifiers: [.control], rawFlags: lCtrl) == .updated, "press Left Ctrl")
+    expect(rec.previewLabel == "⌃…", "preview shows Ctrl")
+    expect(rec.handleFlagsChanged(keyCode: 58, modifiers: [.control, .option], rawFlags: lCtrl | lOpt) == .updated, "press Left Opt")
+    expect(rec.previewLabel == "⌃⌥…", "preview shows Ctrl+Opt")
+    expect(rec.handleFlagsChanged(keyCode: 59, modifiers: [.option], rawFlags: lOpt) == .none, "releasing first modifier waits for full release")
+    expect(rec.handleFlagsChanged(keyCode: 58, modifiers: [], rawFlags: 0) == .recorded(.modifierChord([.control, .option])), "records Ctrl+Opt chord")
+
+    // Ctrl+Option chord, releasing Option first then Ctrl.
+    expect(rec.handleFlagsChanged(keyCode: 59, modifiers: [.control], rawFlags: lCtrl) == .updated, "press Ctrl again")
+    expect(rec.handleFlagsChanged(keyCode: 58, modifiers: [.control, .option], rawFlags: lCtrl | lOpt) == .updated, "press Opt again")
+    expect(rec.handleFlagsChanged(keyCode: 58, modifiers: [.control], rawFlags: lCtrl) == .none, "releasing second modifier first still waits")
+    expect(rec.handleFlagsChanged(keyCode: 59, modifiers: [], rawFlags: 0) == .recorded(.modifierChord([.control, .option])), "records Ctrl+Opt in reverse release order")
+
+    // Solo Right Option preserves side.
+    expect(rec.handleFlagsChanged(keyCode: 61, modifiers: [.option], rawFlags: rOpt) == .updated, "press Right Opt")
+    expect(rec.handleFlagsChanged(keyCode: 61, modifiers: [], rawFlags: 0) == .recorded(ShortcutBinding(keyCode: 61, modifiers: [], isModifierOnly: true)), "preserves Right Opt side")
+
+    // Left Shift + Right Shift does not record a bogus single-modifier chord.
+    expect(rec.handleFlagsChanged(keyCode: 56, modifiers: [.shift], rawFlags: lShift) == .updated, "press Left Shift")
+    expect(rec.handleFlagsChanged(keyCode: 60, modifiers: [.shift], rawFlags: lShift | rShift) == .none, "press Right Shift")
+    expect(rec.handleFlagsChanged(keyCode: 56, modifiers: [.shift], rawFlags: rShift) == .none, "release Left Shift")
+    expect(rec.handleFlagsChanged(keyCode: 60, modifiers: [], rawFlags: 0) == .updated, "double-shift clears without recording")
+
+    // PasteLast rejects modifier-only chord and accepts Ctrl+Opt+V.
+    var pasteRec = ShortcutRecorder(allowModifierOnly: false)
+    _ = pasteRec.handleFlagsChanged(keyCode: 59, modifiers: [.control], rawFlags: lCtrl)
+    _ = pasteRec.handleFlagsChanged(keyCode: 58, modifiers: [.control, .option], rawFlags: lCtrl | lOpt)
+    expect(pasteRec.handleFlagsChanged(keyCode: 58, modifiers: [.control], rawFlags: lCtrl) == .none, "pasteLast waits")
+    expect(pasteRec.handleFlagsChanged(keyCode: 59, modifiers: [], rawFlags: 0) == .updated, "pasteLast ignores modifier-only chord")
+    expect(pasteRec.handleKeyDown(keyCode: 9, modifiers: [.control, .option]) == .recorded(ShortcutBinding(keyCode: 9, modifiers: [.control, .option])), "pasteLast records Ctrl+Opt+V")
+    expect(pasteRec.handleKeyDown(keyCode: 53, modifiers: []) == .cancelled, "Esc cancels recording")
+}
+
+runTest("macOS shortcut engine chords, side-specific release, and paired consumption") {
+    let lCtrl: UInt64 = 0x0000_0001
+    let lOpt: UInt64 = 0x0000_0020
+    let rOpt: UInt64 = 0x0000_0040
+
+    // 1. Multi-modifier PTT (⌃⌥) + PasteLast (⌃⌥V) coexistence & chord-abort.
+    var cfg = AppConfig.default
+    cfg.pushToTalk = .modifierChord([.control, .option])
+    cfg.handsFree = .modifierChord([.control, .shift])
+    cfg.pasteLast = ShortcutBinding(keyCode: 9, modifiers: [.control, .option])
+    var engine = ShortcutEngine(config: cfg)
+
+    expect(engine.handle(.init(kind: .flagsChanged, keyCode: 59, modifiers: [.control], rawFlags: lCtrl, timestamp: 1.0)).event == nil, "Ctrl alone does not start Ctrl+Opt PTT")
+    expect(engine.handle(.init(kind: .flagsChanged, keyCode: 58, modifiers: [.control, .option], rawFlags: lCtrl | lOpt, timestamp: 1.05)).event == .startHold, "Ctrl+Opt starts hold")
+    expect(engine.handle(.init(kind: .flagsChanged, keyCode: 59, modifiers: [.option], rawFlags: lOpt, timestamp: 1.5)).event == .stopHold, "releasing Ctrl stops hold")
+    expect(engine.handle(.init(kind: .flagsChanged, keyCode: 58, modifiers: [], rawFlags: 0, timestamp: 1.55)).event == nil, "releasing remaining Opt is quiet")
+
+    // Pressing Ctrl+Opt+V quickly aborts the accidental PTT hold and triggers PasteLast cleanly.
+    _ = engine.handle(.init(kind: .flagsChanged, keyCode: 59, modifiers: [.control], rawFlags: lCtrl, timestamp: 2.0))
+    expect(engine.handle(.init(kind: .flagsChanged, keyCode: 58, modifiers: [.control, .option], rawFlags: lCtrl | lOpt, timestamp: 2.05)).event == .startHold, "Ctrl+Opt starts hold before V")
+    let vDown = engine.handle(.init(kind: .keyDown, keyCode: 9, modifiers: [.control, .option], rawFlags: lCtrl | lOpt, timestamp: 2.15))
+    expect(vDown.event == .dismiss && vDown.swallow, "Ctrl+Opt+V aborts hold and swallows V down")
+    // Release modifier before V -> PasteLast fires, and subsequent V keyUp is STILL swallowed!
+    expect(engine.handle(.init(kind: .flagsChanged, keyCode: 59, modifiers: [.option], rawFlags: lOpt, timestamp: 2.2)).event == .pasteLast, "releasing modifier fires PasteLast")
+    let vUp = engine.handle(.init(kind: .keyUp, keyCode: 9, modifiers: [.option], rawFlags: lOpt, timestamp: 2.25))
+    expect(vUp.swallow && vUp.event == nil, "V keyUp stays paired and swallowed")
+    _ = engine.handle(.init(kind: .flagsChanged, keyCode: 58, modifiers: [], rawFlags: 0, timestamp: 2.3))
+
+    // 2. Multi-modifier Hands-Free (⌃⇧) fires on clean release, NOT when pressing ⌃⇧T.
+    _ = engine.handle(.init(kind: .flagsChanged, keyCode: 59, modifiers: [.control], rawFlags: lCtrl, timestamp: 3.0))
+    _ = engine.handle(.init(kind: .flagsChanged, keyCode: 56, modifiers: [.control, .shift], rawFlags: lCtrl | 0x2, timestamp: 3.05))
+    expect(engine.handle(.init(kind: .keyDown, keyCode: 17, modifiers: [.control, .shift], rawFlags: lCtrl | 0x2, timestamp: 3.1)).event == nil, "Ctrl+Shift+T does not toggle HF")
+    _ = engine.handle(.init(kind: .keyUp, keyCode: 17, modifiers: [.control, .shift], rawFlags: lCtrl | 0x2, timestamp: 3.15))
+    expect(engine.handle(.init(kind: .flagsChanged, keyCode: 56, modifiers: [.control], rawFlags: lCtrl, timestamp: 3.2)).event == nil, "releasing Shift after T does not toggle HF")
+    _ = engine.handle(.init(kind: .flagsChanged, keyCode: 59, modifiers: [], rawFlags: 0, timestamp: 3.25))
+
+    // Clean Ctrl+Shift tap toggles Hands-Free on first modifier release.
+    _ = engine.handle(.init(kind: .flagsChanged, keyCode: 59, modifiers: [.control], rawFlags: lCtrl, timestamp: 4.0))
+    _ = engine.handle(.init(kind: .flagsChanged, keyCode: 56, modifiers: [.control, .shift], rawFlags: lCtrl | 0x2, timestamp: 4.05))
+    expect(engine.handle(.init(kind: .flagsChanged, keyCode: 56, modifiers: [.control], rawFlags: lCtrl, timestamp: 4.1)).event == .toggleHandsFree, "clean Ctrl+Shift release toggles HF")
+    _ = engine.handle(.init(kind: .flagsChanged, keyCode: 59, modifiers: [], rawFlags: 0, timestamp: 4.15))
+
+    // 3. Side-specific Right Option release while Left Option is held.
+    var sideCfg = AppConfig.default
+    sideCfg.pushToTalk = ShortcutBinding(keyCode: 61, modifiers: [], isModifierOnly: true) // Right ⌥
+    sideCfg.handsFree = ShortcutBinding(keyCode: 49, modifiers: [.fn], isModifierOnly: false) // Fn+Space
+    var sideEngine = ShortcutEngine(config: sideCfg)
+    expect(sideEngine.handle(.init(kind: .flagsChanged, keyCode: 61, modifiers: [.option], rawFlags: rOpt, timestamp: 1.0)).event == .startHold, "Right Opt starts hold")
+    // Press Left Opt later (> 0.8s so no chord abort), then release Right Opt while Left Opt stays held.
+    expect(sideEngine.handle(.init(kind: .flagsChanged, keyCode: 58, modifiers: [.option], rawFlags: rOpt | lOpt, timestamp: 2.0)).event == nil, "Left Opt after abort window keeps hold")
+    expect(sideEngine.handle(.init(kind: .flagsChanged, keyCode: 61, modifiers: [.option], rawFlags: lOpt, timestamp: 2.2)).event == .stopHold, "releasing Right Opt stops hold even while Left Opt held")
+    _ = sideEngine.handle(.init(kind: .flagsChanged, keyCode: 58, modifiers: [], rawFlags: 0, timestamp: 2.3))
+
+    // 4. Holding bare Space + pressing Fn without active PTT does NOT lock into Fn+Space Hands-Free.
+    expect(sideEngine.handle(.init(kind: .keyDown, keyCode: 49, modifiers: [], timestamp: 3.0)).event == nil, "bare Space down")
+    expect(sideEngine.handle(.init(kind: .flagsChanged, keyCode: 63, modifiers: [.fn], timestamp: 3.05)).event == nil, "adding Fn to bare Space without active PTT must not trigger HF")
 }
 
 runTest("cursor context smart spacing and capitalization") {

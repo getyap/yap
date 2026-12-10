@@ -25,6 +25,43 @@ public struct HistoryEntry: Identifiable, Equatable, Hashable, Sendable {
         return id[start..<end].replacingOccurrences(of: "-", with: ":")
     }
 
+    private final class DayFormatterCache: @unchecked Sendable {
+        static let shared = DayFormatterCache()
+        private let lock = NSLock()
+        private var sameYear: DateFormatter?
+        private var otherYear: DateFormatter?
+
+        func format(_ dayStart: Date, sameYear isSameYear: Bool, calendar: Calendar) -> String {
+            lock.lock()
+            defer { lock.unlock() }
+            if isSameYear {
+                let fmt = sameYear ?? {
+                    let f = DateFormatter()
+                    f.dateFormat = "EEEE, d MMMM"
+                    sameYear = f
+                    return f
+                }()
+                fmt.calendar = calendar
+                fmt.locale = .current
+                return fmt.string(from: dayStart)
+            } else {
+                let fmt = otherYear ?? {
+                    let f = DateFormatter()
+                    f.dateFormat = "EEEE, d MMMM yyyy"
+                    otherYear = f
+                    return f
+                }()
+                fmt.calendar = calendar
+                fmt.locale = .current
+                return fmt.string(from: dayStart)
+            }
+        }
+    }
+
+    private static func formatDay(_ dayStart: Date, sameYear: Bool, calendar: Calendar) -> String {
+        DayFormatterCache.shared.format(dayStart, sameYear: sameYear, calendar: calendar)
+    }
+
     /// Human section header: "Today", "Yesterday", or "Monday, 5 October" (with year if different).
     public func dayName(relativeTo now: Date = Date(), calendar: Calendar = .current) -> String {
         Self.dayName(forDateKey: dateKey, relativeTo: now, calendar: calendar)
@@ -43,12 +80,38 @@ public struct HistoryEntry: Identifiable, Equatable, Hashable, Sendable {
         if daysAgo == 0 { return "Today" }
         if daysAgo == 1 { return "Yesterday" }
 
-        let formatter = DateFormatter()
-        formatter.calendar = calendar
-        formatter.locale = .current
         let sameYear = calendar.component(.year, from: dayStart) == calendar.component(.year, from: todayStart)
-        formatter.dateFormat = sameYear ? "EEEE, d MMMM" : "EEEE, d MMMM yyyy"
-        return formatter.string(from: dayStart)
+        return formatDay(dayStart, sameYear: sameYear, calendar: calendar)
+    }
+
+    /// Groups entries by day in a single O(N) pass, caching formatted day names per unique `dateKey`
+    /// so large histories never repeatedly parse dates or allocate `DateFormatter`s.
+    public static func groupByDay(
+        _ entries: [HistoryEntry],
+        relativeTo now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> [(day: String, items: [HistoryEntry])] {
+        var groups: [(day: String, items: [HistoryEntry])] = []
+        var labelCache: [String: String] = [:]
+        labelCache.reserveCapacity(64)
+
+        for entry in entries {
+            let key = entry.dateKey
+            let label: String
+            if let cached = labelCache[key] {
+                label = cached
+            } else {
+                let computed = dayName(forDateKey: key, relativeTo: now, calendar: calendar)
+                labelCache[key] = computed
+                label = computed
+            }
+            if let lastIdx = groups.indices.last, groups[lastIdx].day == label {
+                groups[lastIdx].items.append(entry)
+            } else {
+                groups.append((label, [entry]))
+            }
+        }
+        return groups
     }
 }
 

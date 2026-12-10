@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.Diagnostics;
 using Microsoft.UI.Composition.SystemBackdrops;
 using Microsoft.UI.Text;
@@ -16,17 +17,25 @@ public sealed partial class MainWindow : Window
     private StateSnapshot _state = new();
     private bool _suppressEvents;
     private ShortcutTarget? _capturingTarget;
-    private ushort? _pendingModifierVk;
-    private uint _peakModifierMask;
+    private ShortcutCapture? _shortcutCapture;
     private string? _copiedId;
+    private string? _lastPlayingId;
     private string _searchQuery = "";
     private string? _lastHistorySignature;
     private string? _lastDevicesSignature;
+    private readonly ObservableCollection<HistoryRowItem> _historyRows = [];
+    private readonly Dictionary<string, HistoryRowItem> _entryRowsById = [];
 
     public MainWindow(IpcClient ipc, string initialTab)
     {
         _ipc = ipc;
         InitializeComponent();
+        HistoryListView.ItemsSource = _historyRows;
+        Activated += (_, e) =>
+        {
+            if (e.WindowActivationState == WindowActivationState.Deactivated)
+                StopShortcutCapture();
+        };
 
         SystemBackdrop = new MicaBackdrop { Kind = MicaKind.Base };
         ExtendsContentIntoTitleBar = true;
@@ -177,12 +186,17 @@ public sealed partial class MainWindow : Window
             _suppressEvents = false;
         }
 
-        // Only rebuild History rows when entries, playback state, or search actually changed;
-        // unconditionally clearing HistoryListPanel would tear down an open "..." MenuFlyout.
-        if (ComputeHistorySignature() != _lastHistorySignature)
+        // Only rebuild virtualized History list when entries or search query actually changed.
+        // Playback state changes update only the 1-2 affected rows in O(1) without rebuilding.
+        if (ComputeHistoryDataSignature() != _lastHistorySignature)
         {
             RebuildHistoryList();
         }
+        else if (_lastPlayingId != state.PlayingId)
+        {
+            UpdatePlayingRowState(_lastPlayingId, state.PlayingId);
+        }
+        _lastPlayingId = state.PlayingId;
     }
 
     private void NavSelectorBar_SelectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
@@ -211,13 +225,14 @@ public sealed partial class MainWindow : Window
         RebuildHistoryList();
     }
 
-    private string ComputeHistorySignature() =>
-        $"{_state.PlayingId ?? ""}|{_copiedId ?? ""}|{_searchQuery}|{string.Join("|", _state.History.Select(e => $"{e.Id}:{e.Text.Length}:{e.AudioPath}"))}";
+    private string ComputeHistoryDataSignature() =>
+        $"{_searchQuery}|{string.Join("|", _state.History.Select(e => $"{e.Id}:{e.Text.Length}:{(e.HasAudio ? 1 : 0)}"))}";
 
     private void RebuildHistoryList()
     {
-        _lastHistorySignature = ComputeHistorySignature();
-        HistoryListPanel.Children.Clear();
+        _lastHistorySignature = ComputeHistoryDataSignature();
+        _historyRows.Clear();
+        _entryRowsById.Clear();
 
         var filtered = string.IsNullOrEmpty(_searchQuery)
             ? _state.History
@@ -239,102 +254,59 @@ public sealed partial class MainWindow : Window
             if (entry.DayName != lastDay)
             {
                 lastDay = entry.DayName;
-                var header = new TextBlock
-                {
-                    Text = string.IsNullOrEmpty(entry.DayName) ? entry.DateKey : entry.DayName,
-                    Margin = new Thickness(4, HistoryListPanel.Children.Count == 0 ? 2 : 12, 0, 4),
-                    FontSize = 12,
-                    FontWeight = FontWeights.SemiBold,
-                    Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
-                };
-                HistoryListPanel.Children.Add(header);
+                var title = string.IsNullOrEmpty(entry.DayName) ? entry.DateKey : entry.DayName;
+                _historyRows.Add(HistoryRowItem.Header(title, _historyRows.Count == 0));
             }
 
-            HistoryListPanel.Children.Add(BuildHistoryRow(entry));
+            var row = HistoryRowItem.FromEntry(
+                entry,
+                isCopied: _copiedId == entry.Id,
+                isPlaying: _state.PlayingId == entry.Id);
+            _historyRows.Add(row);
+            _entryRowsById[entry.Id] = row;
         }
     }
 
-    private UIElement BuildHistoryRow(IpcHistoryEntry entry)
+    private void UpdatePlayingRowState(string? oldId, string? newId)
     {
-        var card = new Border
-        {
-            Background = (Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"],
-            BorderBrush = (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"],
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(8),
-            Padding = new Thickness(12, 10, 8, 10)
-        };
+        if (oldId is not null && _entryRowsById.TryGetValue(oldId, out var oldRow))
+            oldRow.IsPlaying = false;
+        if (newId is not null && _entryRowsById.TryGetValue(newId, out var newRow))
+            newRow.IsPlaying = true;
+    }
 
-        var grid = new Grid { ColumnSpacing = 10 };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(42) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+    private void SetCopiedRowState(string? newId)
+    {
+        if (_copiedId is not null && _entryRowsById.TryGetValue(_copiedId, out var oldRow))
+            oldRow.IsCopied = false;
+        _copiedId = newId;
+        if (newId is not null && _entryRowsById.TryGetValue(newId, out var newRow))
+            newRow.IsCopied = true;
+    }
 
-        var timeText = new TextBlock
-        {
-            Text = entry.TimeString,
-            FontSize = 12,
-            VerticalAlignment = VerticalAlignment.Top,
-            Margin = new Thickness(0, 2, 0, 0),
-            Foreground = (Brush)Application.Current.Resources["TextFillColorTertiaryBrush"]
-        };
-        Grid.SetColumn(timeText, 0);
+    private async void HistoryCopyBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement { Tag: HistoryRowItem { Entry: { } entry } }) return;
+        await _ipc.SendCopyTextAsync(entry.Text);
+        SetCopiedRowState(entry.Id);
+        await Task.Delay(1200);
+        if (_copiedId == entry.Id)
+            SetCopiedRowState(null);
+    }
 
-        var bodyText = new TextBlock
-        {
-            Text = entry.Text,
-            TextWrapping = TextWrapping.Wrap,
-            MaxLines = 3,
-            TextTrimming = TextTrimming.CharacterEllipsis,
-            VerticalAlignment = VerticalAlignment.Center,
-            FontSize = 13.5
-        };
-        Grid.SetColumn(bodyText, 1);
+    private async void HistoryPlayBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement { Tag: HistoryRowItem { Entry: { } entry } }) return;
+        if (_state.PlayingId == entry.Id)
+            await _ipc.SendStopAudioAsync();
+        else if (entry.HasAudio)
+            await _ipc.SendPlayAudioAsync(entry.AudioPath);
+    }
 
-        var actions = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 2,
-            VerticalAlignment = VerticalAlignment.Center
-        };
+    private void HistoryMoreBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement { Tag: HistoryRowItem { Entry: { } entry } } anchor) return;
 
-        // Copy button
-        bool isCopied = _copiedId == entry.Id;
-        var copyBtn = MakeRowIconButton(
-            isCopied ? "\uE73E" : "\uE8C8",
-            isCopied ? "Copied" : "Copy");
-        copyBtn.Click += async (_, _) =>
-        {
-            await _ipc.SendCopyTextAsync(entry.Text);
-            _copiedId = entry.Id;
-            RebuildHistoryList();
-            await Task.Delay(1200);
-            if (_copiedId == entry.Id)
-            {
-                _copiedId = null;
-                RebuildHistoryList();
-            }
-        };
-        actions.Children.Add(copyBtn);
-
-        // Play / Stop audio button (only enabled if WAV exists)
-        bool hasAudio = !string.IsNullOrEmpty(entry.AudioPath) && File.Exists(entry.AudioPath);
-        bool isPlaying = _state.PlayingId == entry.Id;
-        var playBtn = MakeRowIconButton(
-            isPlaying ? "\uE71A" : "\uE768",
-            isPlaying ? "Stop" : "Play clip");
-        playBtn.IsEnabled = hasAudio;
-        playBtn.Click += async (_, _) =>
-        {
-            if (isPlaying)
-                await _ipc.SendStopAudioAsync();
-            else if (hasAudio)
-                await _ipc.SendPlayAudioAsync(entry.AudioPath);
-        };
-        actions.Children.Add(playBtn);
-
-        // Overflow menu (Copy, Reveal in Explorer, Delete)
-        var moreBtn = MakeRowIconButton("\uE712", "More");
         var flyout = new MenuFlyout();
 
         var copyItem = new MenuFlyoutItem { Text = "Copy text", Icon = new FontIcon { Glyph = "\uE8C8" } };
@@ -345,11 +317,11 @@ public sealed partial class MainWindow : Window
         {
             Text = "Reveal in Explorer",
             Icon = new FontIcon { Glyph = "\uE838" },
-            IsEnabled = hasAudio
+            IsEnabled = entry.HasAudio
         };
         revealItem.Click += (_, _) =>
         {
-            if (hasAudio)
+            if (entry.HasAudio)
             {
                 try { Process.Start("explorer.exe", $"/select,\"{entry.AudioPath}\""); } catch { }
             }
@@ -361,29 +333,7 @@ public sealed partial class MainWindow : Window
         deleteItem.Click += async (_, _) => await ConfirmAndDeleteAsync(entry);
         flyout.Items.Add(deleteItem);
 
-        moreBtn.Flyout = flyout;
-        actions.Children.Add(moreBtn);
-
-        Grid.SetColumn(actions, 2);
-
-        grid.Children.Add(timeText);
-        grid.Children.Add(bodyText);
-        grid.Children.Add(actions);
-        card.Child = grid;
-        return card;
-    }
-
-    private static Button MakeRowIconButton(string glyph, string tooltip)
-    {
-        var btn = new Button
-        {
-            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
-            BorderThickness = new Thickness(0),
-            Padding = new Thickness(7, 6, 7, 6),
-            Content = new FontIcon { Glyph = glyph, FontSize = 13 }
-        };
-        ToolTipService.SetToolTip(btn, tooltip);
-        return btn;
+        flyout.ShowAt(anchor);
     }
 
     private async Task ConfirmAndDeleteAsync(IpcHistoryEntry entry)
@@ -435,8 +385,9 @@ public sealed partial class MainWindow : Window
 
     private void UpdateShortcutButtons()
     {
-        string capturingLabel = _peakModifierMask != 0
-            ? $"{ShortcutBinding.ModifierMaskDisplay(_peakModifierMask)}…"
+        uint modifiers = _shortcutCapture?.Modifiers ?? 0;
+        string capturingLabel = modifiers != 0
+            ? $"{ShortcutBinding.ModifierMaskDisplay(modifiers)}…"
             : "Press shortcut…";
 
         PttShortcutBtn.Content = _capturingTarget == ShortcutTarget.PushToTalk
@@ -465,9 +416,24 @@ public sealed partial class MainWindow : Window
             StopShortcutCapture();
             return;
         }
+        StopShortcutCapture();
+
+        var capture = new ShortcutCapture(
+            WinRT.Interop.WindowNative.GetWindowHandle(this),
+            allowModifierOnly: target != ShortcutTarget.PasteLast);
+        if (!capture.Start(() => DispatcherQueue.TryEnqueue(() => OnShortcutCaptureChanged(capture))))
+        {
+            capture.Dispose();
+            ShortcutCaptureHint.Text = "Couldn’t start shortcut capture.";
+            ShortcutCaptureHint.Visibility = Visibility.Visible;
+            return;
+        }
+
+        _shortcutCapture = capture;
         _capturingTarget = target;
-        _pendingModifierVk = null;
-        _peakModifierMask = 0;
+        ShortcutCaptureHint.Text = target == ShortcutTarget.PasteLast
+            ? "Press a key or key combination. Press Esc to cancel."
+            : "Press a key or combination, or press and release modifiers. Press Esc to cancel.";
         UpdateShortcutButtons();
         _ = _ipc.SendShortcutCaptureAsync(true);
     }
@@ -475,93 +441,31 @@ public sealed partial class MainWindow : Window
     private void StopShortcutCapture()
     {
         if (_capturingTarget is null) return;
+        _shortcutCapture?.Dispose();
+        _shortcutCapture = null;
         _capturingTarget = null;
-        _pendingModifierVk = null;
-        _peakModifierMask = 0;
         UpdateShortcutButtons();
         _ = _ipc.SendShortcutCaptureAsync(false);
     }
 
-    private void RootGrid_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
+    private void OnShortcutCaptureChanged(ShortcutCapture capture)
     {
-        if (_capturingTarget is null) return;
-        e.Handled = true;
-
-        ushort vk = (ushort)e.Key;
-        if (vk == 0x1B) // Esc cancels capture
+        if (!ReferenceEquals(_shortcutCapture, capture)) return;
+        if (!capture.Finished)
         {
+            UpdateShortcutButtons();
+            return;
+        }
+
+        if (capture.Binding is { } binding)
+            CommitCapturedShortcut(binding);
+        else
             StopShortcutCapture();
-            return;
-        }
-
-        if (ShortcutBinding.IsModifierVk(vk))
-        {
-            // Track both the specific Left/Right modifier (for solo bindings like Right Ctrl)
-            // and the union of all modifiers held together (for modifier chords like Ctrl+Shift).
-            if (_pendingModifierVk is null)
-            {
-                _pendingModifierVk = WindowHelpers.ResolveSpecificModifierVk(vk);
-            }
-            _peakModifierMask |= WindowHelpers.CurrentModifierMask() | ShortcutBinding.ModifierFlagForVk(vk);
-            UpdateShortcutButtons();
-            return;
-        }
-
-        uint mods = WindowHelpers.CurrentModifierMask();
-        var binding = new ShortcutBinding
-        {
-            VkCode = vk,
-            Modifiers = mods,
-            IsModifierOnly = false
-        };
-        CommitCapturedShortcut(binding);
-    }
-
-    private void RootGrid_PreviewKeyUp(object sender, KeyRoutedEventArgs e)
-    {
-        if (_capturingTarget is null || (_pendingModifierVk is null && _peakModifierMask == 0)) return;
-        ushort vk = (ushort)e.Key;
-        if (!ShortcutBinding.IsModifierVk(vk)) return;
-
-        e.Handled = true;
-        // PasteLast requires a non-modifier combo; PushToTalk and HandsFree support solo modifiers & modifier chords.
-        if (_capturingTarget == ShortcutTarget.PasteLast)
-        {
-            _pendingModifierVk = null;
-            _peakModifierMask = 0;
-            UpdateShortcutButtons();
-            return;
-        }
-
-        uint peakMask = _peakModifierMask;
-        int modCount = System.Numerics.BitOperations.PopCount(peakMask);
-        if (modCount >= 2)
-        {
-            // Multi-modifier chord (e.g. Ctrl+Shift, Ctrl+Alt, Alt+Shift)
-            CommitCapturedShortcut(new ShortcutBinding
-            {
-                VkCode = 0,
-                Modifiers = peakMask,
-                IsModifierOnly = true
-            });
-            return;
-        }
-
-        if (_pendingModifierVk is ushort modVk)
-        {
-            CommitCapturedShortcut(new ShortcutBinding
-            {
-                VkCode = modVk,
-                Modifiers = 0,
-                IsModifierOnly = true
-            });
-        }
     }
 
     private void CommitCapturedShortcut(ShortcutBinding binding)
     {
         var target = _capturingTarget;
-        StopShortcutCapture();
         if (target is null) return;
 
         var cfg = _state.Config.Clone();
@@ -572,8 +476,8 @@ public sealed partial class MainWindow : Window
             case ShortcutTarget.PasteLast: cfg.PasteLast = binding; break;
         }
         _state.Config = cfg;
-        UpdateShortcutButtons();
         _ = _ipc.SendConfigAsync(cfg);
+        StopShortcutCapture();
     }
 
     private void PttShortcutBtn_Click(object sender, RoutedEventArgs e) => BeginShortcutCapture(ShortcutTarget.PushToTalk);
@@ -723,4 +627,5 @@ public sealed partial class MainWindow : Window
     private void WebsiteBtn_Click(object sender, RoutedEventArgs e) => OpenUrl("https://yap.mohiwalla.com");
     private void GitHubBtn_Click(object sender, RoutedEventArgs e) => OpenUrl("https://github.com/getyap/yap");
     private void ReleasesBtn_Click(object sender, RoutedEventArgs e) => OpenUrl("https://github.com/getyap/yap/releases");
+    private void LicenseBtn_Click(object sender, RoutedEventArgs e) => OpenUrl("https://github.com/getyap/yap/blob/main/LICENSE");
 }

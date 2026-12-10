@@ -10,7 +10,7 @@ use std::time::SystemTime;
 
 use cxx_qt::CxxQtType;
 use cxx_qt_lib::{QString, QUrl};
-use yap_core::history::HistoryStore;
+use yap_core::history::{DayNameCache, HistoryStore};
 
 use crate::backend::{DesktopEnv, audio, desktop};
 use crate::config::{self, ShortcutMode, VERSION};
@@ -152,6 +152,7 @@ pub struct HistoryRust {
     confirm_delete: bool,
     player: Option<Child>,
     read: Option<SystemTime>,
+    config_read: Option<SystemTime>,
 }
 
 impl Default for HistoryRust {
@@ -163,6 +164,7 @@ impl Default for HistoryRust {
             confirm_delete: cfg.confirm_delete,
             player: None,
             read: None,
+            config_read: None,
         }
     }
 }
@@ -175,9 +177,17 @@ impl qobject::History {
                 self.as_mut().set_playing(QString::default());
             }
         }
-        let cfg = config::load();
-        if self.confirm_delete != cfg.confirm_delete {
-            self.as_mut().set_confirm_delete(cfg.confirm_delete);
+        if let Ok(cfg_path) = config::config_path() {
+            let cfg_mtime = std::fs::metadata(&cfg_path)
+                .and_then(|m| m.modified())
+                .ok();
+            if self.config_read.is_none() || cfg_mtime != self.config_read {
+                self.as_mut().rust_mut().config_read = cfg_mtime;
+                let cfg = config::load();
+                if self.confirm_delete != cfg.confirm_delete {
+                    self.as_mut().set_confirm_delete(cfg.confirm_delete);
+                }
+            }
         }
 
         let hist_dir = match config::history_dir() {
@@ -192,13 +202,15 @@ impl qobject::History {
         }
         self.as_mut().rust_mut().read = changed;
 
+        let mut day_cache = DayNameCache::new();
         let list: Vec<_> = HistoryStore::list_in(&hist_dir)
             .iter()
             .map(|e| {
+                let date = e.date_key();
                 serde_json::json!({
                     "id": e.id,
-                    "date": e.date_key(),
-                    "day": e.day_name(),
+                    "date": date,
+                    "day": day_cache.get(date),
                     "time": e.time_string(),
                     "text": e.text,
                 })
@@ -308,7 +320,7 @@ impl qobject::History {
 fn find_history_entry(id: &QString) -> Option<yap_core::history::HistoryEntry> {
     let id = id.to_string();
     let dir = config::history_dir().ok()?;
-    HistoryStore::list_in(&dir).into_iter().find(|e| e.id == id)
+    HistoryStore::get_in(&id, &dir)
 }
 
 impl Drop for HistoryRust {

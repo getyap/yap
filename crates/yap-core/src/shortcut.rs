@@ -1,6 +1,10 @@
+use std::collections::HashSet;
 use std::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+
+use crate::config::AppConfig;
 
 /// App-level events driven by global shortcuts, tray menu, CLI, and HUD.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -334,6 +338,504 @@ impl ShortcutStateMachine {
     }
 }
 
+/// Window during which pressing another key while holding a solo-modifier or
+/// modifier-chord PTT shortcut cancels the accidental hold so normal shortcuts
+/// (e.g. Right Ctrl+C or Ctrl+Shift+T) never misfire.
+pub const CHORD_ABORT_WINDOW: Duration = Duration::from_millis(450);
+
+pub const VK_ESCAPE: u16 = 0x1B;
+pub const VK_SHIFT: u16 = 0x10;
+pub const VK_CONTROL: u16 = 0x11;
+pub const VK_MENU: u16 = 0x12;
+pub const VK_LSHIFT: u16 = 0xA0;
+pub const VK_RSHIFT: u16 = 0xA1;
+pub const VK_LCONTROL: u16 = 0xA2;
+pub const VK_RCONTROL: u16 = 0xA3;
+pub const VK_LMENU: u16 = 0xA4;
+pub const VK_RMENU: u16 = 0xA5;
+pub const VK_LWIN: u16 = 0x5B;
+pub const VK_RWIN: u16 = 0x5C;
+
+const ALL_MODIFIER_VKS: [u16; 8] = [
+    VK_LCONTROL,
+    VK_RCONTROL,
+    VK_LMENU,
+    VK_RMENU,
+    VK_LSHIFT,
+    VK_RSHIFT,
+    VK_LWIN,
+    VK_RWIN,
+];
+
+/// Normalizes a low-level Windows key event into a side-specific VK, returning `None`
+/// for AltGr's synthetic Left Ctrl prefix (`scan_code == 0x21D`).
+#[inline]
+pub fn normalize_windows_vk(raw_vk: u16, scan_code: u32, is_extended: bool) -> Option<u16> {
+    if (raw_vk == VK_LCONTROL || raw_vk == VK_CONTROL) && scan_code == 0x21D {
+        return None;
+    }
+    Some(match raw_vk {
+        VK_CONTROL => {
+            if is_extended {
+                VK_RCONTROL
+            } else {
+                VK_LCONTROL
+            }
+        }
+        VK_MENU => {
+            if is_extended {
+                VK_RMENU
+            } else {
+                VK_LMENU
+            }
+        }
+        VK_SHIFT => {
+            if scan_code == 0x36 {
+                VK_RSHIFT
+            } else {
+                VK_LSHIFT
+            }
+        }
+        _ => raw_vk,
+    })
+}
+
+/// Pure keyboard shortcut engine shared by the Windows `WH_KEYBOARD_LL` hook and unit tests.
+pub struct ShortcutCore {
+    push_to_talk: Option<ShortcutBinding>,
+    hands_free: Option<ShortcutBinding>,
+    paste_last: ShortcutBinding,
+    hud_visible: bool,
+    paused: bool,
+
+    state_machine: ShortcutStateMachine,
+    ptt_active: bool,
+    solo_hold_started_at: Option<Instant>,
+    hands_free_combo_down: bool,
+    hands_free_solo_pending: bool,
+    paste_last_down: bool,
+
+    pressed_vks: HashSet<u16>,
+    held_non_mod_keys: HashSet<u16>,
+    /// Non-modifier VKs whose keyDown was swallowed, kept paired through repeats and keyUp.
+    swallowed_non_mod_keys: HashSet<u16>,
+}
+
+impl ShortcutCore {
+    pub fn new(config: &AppConfig) -> Self {
+        Self {
+            push_to_talk: config.push_to_talk,
+            hands_free: config.hands_free,
+            paste_last: config.paste_last,
+            hud_visible: false,
+            paused: false,
+            state_machine: ShortcutStateMachine::new(),
+            ptt_active: false,
+            solo_hold_started_at: None,
+            hands_free_combo_down: false,
+            hands_free_solo_pending: false,
+            paste_last_down: false,
+            pressed_vks: HashSet::new(),
+            held_non_mod_keys: HashSet::new(),
+            swallowed_non_mod_keys: HashSet::new(),
+        }
+    }
+
+    pub fn update_config(&mut self, config: &AppConfig) {
+        self.push_to_talk = config.push_to_talk;
+        self.hands_free = config.hands_free;
+        self.paste_last = config.paste_last;
+    }
+
+    pub fn set_hud_visible(&mut self, visible: bool) {
+        self.hud_visible = visible;
+        if !visible {
+            self.state_machine.esc_down = false;
+        }
+    }
+
+    pub fn set_paused(&mut self, paused: bool) {
+        self.paused = paused;
+        if paused {
+            self.reset_tracking();
+        }
+    }
+
+    pub fn reset_tracking(&mut self) {
+        self.ptt_active = false;
+        self.solo_hold_started_at = None;
+        self.hands_free_combo_down = false;
+        self.hands_free_solo_pending = false;
+        self.paste_last_down = false;
+        self.pressed_vks.clear();
+        self.held_non_mod_keys.clear();
+        self.swallowed_non_mod_keys.clear();
+        self.state_machine = ShortcutStateMachine::new();
+    }
+
+    /// Discards stale modifier keys whose key-up was missed (e.g. across UAC or lock screen).
+    /// Never inserts unseen modifiers so AltGr's synthetic Left Ctrl is never reintroduced.
+    fn reconcile_other_modifiers(&mut self, current_vk: u16, is_key_down_fn: impl Fn(u16) -> bool) {
+        for &mod_vk in &ALL_MODIFIER_VKS {
+            if mod_vk == current_vk {
+                continue;
+            }
+            if self.pressed_vks.contains(&mod_vk) && !is_key_down_fn(mod_vk) {
+                self.pressed_vks.remove(&mod_vk);
+            }
+        }
+    }
+
+    fn current_modifiers(&self) -> ModifierFlags {
+        let mut flags = ModifierFlags::NONE;
+        if self.pressed_vks.contains(&VK_LCONTROL) || self.pressed_vks.contains(&VK_RCONTROL) {
+            flags.insert(ModifierFlags::CTRL);
+        }
+        if self.pressed_vks.contains(&VK_LMENU) || self.pressed_vks.contains(&VK_RMENU) {
+            flags.insert(ModifierFlags::ALT);
+        }
+        if self.pressed_vks.contains(&VK_LSHIFT) || self.pressed_vks.contains(&VK_RSHIFT) {
+            flags.insert(ModifierFlags::SHIFT);
+        }
+        if self.pressed_vks.contains(&VK_LWIN) || self.pressed_vks.contains(&VK_RWIN) {
+            flags.insert(ModifierFlags::WIN);
+        }
+        flags
+    }
+
+    fn has_other_modifier_vk_down(&self, vk: u16) -> bool {
+        ALL_MODIFIER_VKS
+            .iter()
+            .any(|&m| m != vk && self.pressed_vks.contains(&m))
+    }
+
+    /// Processes one low-level key event. Returns `(Option<YapEvent>, should_swallow)`.
+    pub fn handle_key(
+        &mut self,
+        vk: u16,
+        is_down: bool,
+        now: Instant,
+        is_key_down_fn: impl Fn(u16) -> bool,
+    ) -> (Option<YapEvent>, bool) {
+        if self.paused {
+            return (None, false);
+        }
+
+        self.reconcile_other_modifiers(vk, is_key_down_fn);
+
+        let is_mod = ShortcutBinding::is_modifier_vk(vk);
+        let is_repeat = if is_down {
+            !self.pressed_vks.insert(vk)
+        } else {
+            self.pressed_vks.remove(&vk);
+            false
+        };
+
+        if !is_mod {
+            if is_down {
+                self.held_non_mod_keys.insert(vk);
+            } else {
+                self.held_non_mod_keys.remove(&vk);
+            }
+        }
+
+        if is_mod && is_down && is_repeat {
+            return (None, false);
+        }
+
+        let mods = self.current_modifiers();
+        let ptt = self.push_to_talk;
+        let hf = self.hands_free;
+        let paste = self.paste_last;
+
+        let mut emit_event: Option<YapEvent> = None;
+        let mut swallow = false;
+
+        // 1. Esc dismiss while HUD is visible (or matching release of swallowed Esc).
+        if vk == VK_ESCAPE {
+            if is_down && self.hud_visible && (mods.is_empty() || self.ptt_active) {
+                if self.ptt_active {
+                    self.ptt_active = false;
+                    self.solo_hold_started_at = None;
+                    self.state_machine.hold_down = false;
+                }
+                emit_event = self
+                    .state_machine
+                    .handle(ShortcutSignal::Pressed, ShortcutAction::Dismiss);
+                swallow = true;
+            } else if !is_down
+                && (self.swallowed_non_mod_keys.contains(&VK_ESCAPE)
+                    || (self.hud_visible && mods.is_empty()))
+            {
+                emit_event = self
+                    .state_machine
+                    .handle(ShortcutSignal::Released, ShortcutAction::Dismiss);
+                swallow = true;
+            }
+        }
+
+        // 2. Hands-Free shortcut (checked before Push-to-Talk for seamless lock-in).
+        if !swallow {
+            if let Some(hf) = hf {
+                if hf.is_modifier_chord() {
+                    // Multi-modifier chord (e.g. Ctrl+Shift):
+                    // Arms when exact required modifier set is held with no regular keys down.
+                    // Fires ToggleHandsFree on the first clean release of a required modifier so
+                    // normal chords like Ctrl+Shift+T reach the focused app without toggling dictation.
+                    if is_mod {
+                        if is_down {
+                            if mods == hf.modifiers && self.held_non_mod_keys.is_empty() {
+                                self.hands_free_solo_pending = true;
+                            } else if !is_superset(hf.modifiers, mods) {
+                                self.hands_free_solo_pending = false;
+                            }
+                        } else if self.hands_free_solo_pending && !is_superset(mods, hf.modifiers) {
+                            self.hands_free_solo_pending = false;
+                            self.ptt_active = false;
+                            self.solo_hold_started_at = None;
+                            emit_event = self
+                                .state_machine
+                                .handle(ShortcutSignal::Pressed, ShortcutAction::HandsFree);
+                        }
+                    } else if is_down {
+                        self.hands_free_solo_pending = false;
+                    }
+                } else if hf.is_modifier_only {
+                    if is_mod && vk == hf.vk_code {
+                        let extra_mods = self.has_other_modifier_vk_down(vk);
+                        if is_down {
+                            if !extra_mods
+                                && !self.hands_free_solo_pending
+                                && self.held_non_mod_keys.is_empty()
+                            {
+                                self.hands_free_solo_pending = true;
+                            } else if extra_mods {
+                                self.hands_free_solo_pending = false;
+                            }
+                        } else if self.hands_free_solo_pending {
+                            self.hands_free_solo_pending = false;
+                            self.ptt_active = false;
+                            self.solo_hold_started_at = None;
+                            emit_event = self
+                                .state_machine
+                                .handle(ShortcutSignal::Pressed, ShortcutAction::HandsFree);
+                        }
+                    } else if is_down {
+                        self.hands_free_solo_pending = false;
+                    }
+                } else if !is_mod && is_down && vk == hf.vk_code && mods == hf.modifiers {
+                    swallow = true;
+                    if !is_repeat {
+                        self.hands_free_combo_down = true;
+                        self.ptt_active = false;
+                        self.solo_hold_started_at = None;
+                        emit_event = self
+                            .state_machine
+                            .handle(ShortcutSignal::Pressed, ShortcutAction::HandsFree);
+                    }
+                } else if is_mod
+                    && is_down
+                    && self.ptt_active
+                    && self.held_non_mod_keys.contains(&hf.vk_code)
+                    && mods == hf.modifiers
+                {
+                    if !self.hands_free_combo_down {
+                        self.hands_free_combo_down = true;
+                        self.ptt_active = false;
+                        self.solo_hold_started_at = None;
+                        emit_event = self
+                            .state_machine
+                            .handle(ShortcutSignal::Pressed, ShortcutAction::HandsFree);
+                    }
+                } else if !is_mod && is_down && is_repeat && vk == hf.vk_code {
+                    if self.hands_free_combo_down {
+                        swallow = true;
+                    }
+                } else if !is_mod && !is_down && vk == hf.vk_code && self.hands_free_combo_down {
+                    self.hands_free_combo_down = false;
+                    swallow = true;
+                }
+            }
+        }
+
+        // 3. Push-to-Talk (hold) shortcut.
+        if !swallow && emit_event.is_none() {
+            if let Some(ptt) = ptt {
+                let part_of_hands_free = hf
+                    .map(|h| !h.modifiers.is_empty() && is_superset(h.modifiers, mods))
+                    .unwrap_or(false);
+
+                if ptt.is_modifier_chord() {
+                    if is_mod {
+                        if is_down {
+                            if mods == ptt.modifiers
+                                && !self.ptt_active
+                                && self.held_non_mod_keys.is_empty()
+                            {
+                                self.ptt_active = true;
+                                self.solo_hold_started_at = Some(now);
+                                emit_event = self
+                                    .state_machine
+                                    .handle(ShortcutSignal::Pressed, ShortcutAction::PushToTalk);
+                            } else if self.ptt_active
+                                && !is_superset(ptt.modifiers, mods)
+                                && !part_of_hands_free
+                                && self.within_abort_window(now)
+                            {
+                                self.ptt_active = false;
+                                self.solo_hold_started_at = None;
+                                let _ = self.state_machine.handle(
+                                    ShortcutSignal::Released,
+                                    ShortcutAction::PushToTalk,
+                                );
+                                emit_event = Some(YapEvent::Dismiss);
+                            }
+                        } else if self.ptt_active && !is_superset(mods, ptt.modifiers) {
+                            self.ptt_active = false;
+                            self.solo_hold_started_at = None;
+                            emit_event = self
+                                .state_machine
+                                .handle(ShortcutSignal::Released, ShortcutAction::PushToTalk);
+                        }
+                    } else if is_down && self.ptt_active && self.within_abort_window(now) {
+                        self.ptt_active = false;
+                        self.solo_hold_started_at = None;
+                        let _ = self
+                            .state_machine
+                            .handle(ShortcutSignal::Released, ShortcutAction::PushToTalk);
+                        emit_event = Some(YapEvent::Dismiss);
+                    }
+                } else if ptt.is_modifier_only {
+                    if is_mod && vk == ptt.vk_code {
+                        let extra_mods = self.has_other_modifier_vk_down(vk);
+                        if is_down {
+                            if !extra_mods
+                                && !self.ptt_active
+                                && self.held_non_mod_keys.is_empty()
+                            {
+                                self.ptt_active = true;
+                                self.solo_hold_started_at = Some(now);
+                                emit_event = self
+                                    .state_machine
+                                    .handle(ShortcutSignal::Pressed, ShortcutAction::PushToTalk);
+                            } else if extra_mods && self.ptt_active && !part_of_hands_free {
+                                self.ptt_active = false;
+                                self.solo_hold_started_at = None;
+                                let _ = self.state_machine.handle(
+                                    ShortcutSignal::Released,
+                                    ShortcutAction::PushToTalk,
+                                );
+                                emit_event = Some(YapEvent::Dismiss);
+                            }
+                        } else if self.ptt_active {
+                            self.ptt_active = false;
+                            self.solo_hold_started_at = None;
+                            emit_event = self
+                                .state_machine
+                                .handle(ShortcutSignal::Released, ShortcutAction::PushToTalk);
+                        }
+                    } else if is_mod && is_down {
+                        if self.ptt_active && !part_of_hands_free && self.within_abort_window(now) {
+                            self.ptt_active = false;
+                            self.solo_hold_started_at = None;
+                            let _ = self
+                                .state_machine
+                                .handle(ShortcutSignal::Released, ShortcutAction::PushToTalk);
+                            emit_event = Some(YapEvent::Dismiss);
+                        }
+                    } else if !is_mod && is_down && self.ptt_active && self.within_abort_window(now)
+                    {
+                        self.ptt_active = false;
+                        self.solo_hold_started_at = None;
+                        let _ = self
+                            .state_machine
+                            .handle(ShortcutSignal::Released, ShortcutAction::PushToTalk);
+                        emit_event = Some(YapEvent::Dismiss);
+                    }
+                } else if !is_mod && is_down && vk == ptt.vk_code && mods == ptt.modifiers {
+                    swallow = true;
+                    if !is_repeat {
+                        self.ptt_active = true;
+                        emit_event = self
+                            .state_machine
+                            .handle(ShortcutSignal::Pressed, ShortcutAction::PushToTalk);
+                    }
+                } else if !is_mod && is_down && is_repeat && vk == ptt.vk_code {
+                    if self.ptt_active {
+                        swallow = true;
+                    }
+                } else if !is_mod && !is_down && vk == ptt.vk_code && self.ptt_active {
+                    self.ptt_active = false;
+                    emit_event = self
+                        .state_machine
+                        .handle(ShortcutSignal::Released, ShortcutAction::PushToTalk);
+                    swallow = true;
+                } else if is_mod && !is_down && self.ptt_active && !is_superset(mods, ptt.modifiers)
+                {
+                    self.ptt_active = false;
+                    emit_event = self
+                        .state_machine
+                        .handle(ShortcutSignal::Released, ShortcutAction::PushToTalk);
+                }
+            }
+        }
+
+        // 4. Paste-Last shortcut (fires on release).
+        if !swallow && !paste.is_modifier_only {
+            if !is_mod && is_down && vk == paste.vk_code && mods == paste.modifiers {
+                swallow = true;
+                if !is_repeat {
+                    self.paste_last_down = true;
+                    let _ = self
+                        .state_machine
+                        .handle(ShortcutSignal::Pressed, ShortcutAction::PasteLast);
+                }
+            } else if !is_mod && !is_down && vk == paste.vk_code && self.paste_last_down {
+                self.paste_last_down = false;
+                emit_event = self
+                    .state_machine
+                    .handle(ShortcutSignal::Released, ShortcutAction::PasteLast);
+                swallow = true;
+            } else if is_mod
+                && !is_down
+                && self.paste_last_down
+                && !is_superset(mods, paste.modifiers)
+            {
+                self.paste_last_down = false;
+                emit_event = self
+                    .state_machine
+                    .handle(ShortcutSignal::Released, ShortcutAction::PasteLast);
+            }
+        }
+
+        // Keep swallowed non-modifier keyDown / autorepeat / keyUp strictly paired.
+        if !is_mod {
+            if is_down {
+                if swallow {
+                    self.swallowed_non_mod_keys.insert(vk);
+                } else if is_repeat && self.swallowed_non_mod_keys.contains(&vk) {
+                    swallow = true;
+                }
+            } else if self.swallowed_non_mod_keys.remove(&vk) {
+                swallow = true;
+            }
+        }
+
+        (emit_event, swallow)
+    }
+
+    fn within_abort_window(&self, now: Instant) -> bool {
+        self.solo_hold_started_at
+            .map(|t| now.saturating_duration_since(t) <= CHORD_ABORT_WINDOW)
+            .unwrap_or(false)
+    }
+}
+
+#[inline]
+fn is_superset(superset: ModifierFlags, subset: ModifierFlags) -> bool {
+    (superset.bits() & subset.bits()) == subset.bits()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -508,5 +1010,173 @@ mod tests {
         flags.remove(ModifierFlags::CTRL);
         assert!(!flags.contains(ModifierFlags::CTRL));
         assert!(flags.contains(ModifierFlags::ALT));
+    }
+
+    fn press(core: &mut ShortcutCore, vk: u16, now: Instant) -> (Option<YapEvent>, bool) {
+        let held = core.pressed_vks.clone();
+        core.handle_key(vk, true, now, |k| held.contains(&k))
+    }
+
+    fn release(core: &mut ShortcutCore, vk: u16, now: Instant) -> (Option<YapEvent>, bool) {
+        let held = core.pressed_vks.clone();
+        core.handle_key(vk, false, now, |k| held.contains(&k))
+    }
+
+    #[test]
+    fn ctrl_shift_hands_free_toggles_on_clean_tap_and_ignores_ctrl_shift_t() {
+        let mut cfg = AppConfig::default();
+        cfg.hands_free = Some(ShortcutBinding::modifier_chord(
+            ModifierFlags::CTRL | ModifierFlags::SHIFT,
+        ));
+        let mut core = ShortcutCore::new(&cfg);
+        let t0 = Instant::now();
+
+        assert_eq!(press(&mut core, VK_LCONTROL, t0), (None, false));
+        assert_eq!(press(&mut core, VK_LSHIFT, t0), (None, false));
+        assert_eq!(
+            release(&mut core, VK_LSHIFT, t0),
+            (Some(YapEvent::ToggleHandsFree), false)
+        );
+        assert_eq!(release(&mut core, VK_LCONTROL, t0), (None, false));
+
+        // Ctrl+Shift+T must NOT trigger Hands-Free.
+        assert_eq!(press(&mut core, VK_LCONTROL, t0), (None, false));
+        assert_eq!(press(&mut core, VK_LSHIFT, t0), (None, false));
+        assert_eq!(press(&mut core, 0x54, t0), (None, false));
+        assert_eq!(release(&mut core, 0x54, t0), (None, false));
+        assert_eq!(release(&mut core, VK_LSHIFT, t0), (None, false));
+        assert_eq!(release(&mut core, VK_LCONTROL, t0), (None, false));
+
+        // Adding Alt (Ctrl+Shift+Alt) must NOT trigger Ctrl+Shift.
+        assert_eq!(press(&mut core, VK_LCONTROL, t0), (None, false));
+        assert_eq!(press(&mut core, VK_LSHIFT, t0), (None, false));
+        assert_eq!(press(&mut core, VK_LMENU, t0), (None, false));
+        assert_eq!(release(&mut core, VK_LMENU, t0), (None, false));
+        assert_eq!(release(&mut core, VK_LSHIFT, t0), (None, false));
+        assert_eq!(release(&mut core, VK_LCONTROL, t0), (None, false));
+    }
+
+    #[test]
+    fn right_ctrl_ptt_locks_into_ctrl_shift_on_clean_release_and_aborts_on_t() {
+        let mut cfg = AppConfig::default();
+        cfg.push_to_talk = Some(ShortcutBinding::default_push_to_talk()); // Right Ctrl
+        cfg.hands_free = Some(ShortcutBinding::modifier_chord(
+            ModifierFlags::CTRL | ModifierFlags::SHIFT,
+        ));
+        let mut core = ShortcutCore::new(&cfg);
+        let t0 = Instant::now();
+
+        // Clean Right Ctrl -> +Shift -> release Shift locks into Hands-Free without StopHold.
+        assert_eq!(
+            press(&mut core, VK_RCONTROL, t0),
+            (Some(YapEvent::StartHold), false)
+        );
+        assert_eq!(
+            press(&mut core, VK_LSHIFT, t0 + Duration::from_millis(150)),
+            (None, false)
+        );
+        assert_eq!(
+            release(&mut core, VK_LSHIFT, t0 + Duration::from_millis(200)),
+            (Some(YapEvent::ToggleHandsFree), false)
+        );
+        assert_eq!(
+            release(&mut core, VK_RCONTROL, t0 + Duration::from_millis(250)),
+            (None, false)
+        );
+
+        // Right Ctrl + Shift + T aborts the accidental PTT hold and does NOT toggle Hands-Free.
+        let t1 = t0 + Duration::from_secs(2);
+        assert_eq!(
+            press(&mut core, VK_RCONTROL, t1),
+            (Some(YapEvent::StartHold), false)
+        );
+        assert_eq!(
+            press(&mut core, VK_LSHIFT, t1 + Duration::from_millis(50)),
+            (None, false)
+        );
+        assert_eq!(
+            press(&mut core, 0x54, t1 + Duration::from_millis(100)),
+            (Some(YapEvent::Dismiss), false)
+        );
+        assert_eq!(
+            release(&mut core, 0x54, t1 + Duration::from_millis(150)),
+            (None, false)
+        );
+        assert_eq!(
+            release(&mut core, VK_LSHIFT, t1 + Duration::from_millis(200)),
+            (None, false)
+        );
+        assert_eq!(
+            release(&mut core, VK_RCONTROL, t1 + Duration::from_millis(250)),
+            (None, false)
+        );
+    }
+
+    #[test]
+    fn altgr_synthetic_ctrl_is_filtered_and_not_reintroduced_by_reconciliation() {
+        assert_eq!(normalize_windows_vk(VK_LCONTROL, 0x21D, false), None);
+        assert_eq!(normalize_windows_vk(VK_CONTROL, 0x21D, false), None);
+        assert_eq!(
+            normalize_windows_vk(VK_MENU, 0x38, true),
+            Some(VK_RMENU)
+        );
+
+        let mut cfg = AppConfig::default();
+        cfg.push_to_talk = Some(ShortcutBinding::new(VK_RMENU, ModifierFlags::NONE, true));
+        cfg.hands_free = Some(ShortcutBinding::modifier_chord(
+            ModifierFlags::CTRL | ModifierFlags::ALT,
+        ));
+        let mut core = ShortcutCore::new(&cfg);
+        let t0 = Instant::now();
+
+        // OS async key state reports VK_LCONTROL down (Windows AltGr quirk), but our hook never saw
+        // a real Ctrl press -> reconciliation must NOT inject VK_LCONTROL.
+        let res = core.handle_key(VK_RMENU, true, t0, |k| k == VK_LCONTROL || k == VK_RMENU);
+        assert_eq!(res, (Some(YapEvent::StartHold), false));
+        let rel = core.handle_key(
+            VK_RMENU,
+            false,
+            t0 + Duration::from_millis(300),
+            |_| false,
+        );
+        assert_eq!(rel, (Some(YapEvent::StopHold), false));
+    }
+
+    #[test]
+    fn swallowed_combo_key_up_stays_paired_when_modifier_released_first() {
+        let mut cfg = AppConfig::default();
+        cfg.push_to_talk = Some(ShortcutBinding::new(0x20, ModifierFlags::CTRL, false)); // Ctrl+Space
+        cfg.hands_free = None;
+        let mut core = ShortcutCore::new(&cfg);
+        let t0 = Instant::now();
+
+        assert_eq!(press(&mut core, VK_LCONTROL, t0), (None, false));
+        assert_eq!(
+            press(&mut core, 0x20, t0),
+            (Some(YapEvent::StartHold), true)
+        );
+        // Release Ctrl before Space -> stops hold, and Space keyUp must STILL be swallowed.
+        assert_eq!(
+            release(&mut core, VK_LCONTROL, t0 + Duration::from_millis(300)),
+            (Some(YapEvent::StopHold), false)
+        );
+        assert_eq!(
+            release(&mut core, 0x20, t0 + Duration::from_millis(350)),
+            (None, true)
+        );
+    }
+
+    #[test]
+    fn adding_modifier_to_bare_key_without_active_ptt_does_not_lock_hands_free() {
+        let mut cfg = AppConfig::default();
+        cfg.push_to_talk = Some(ShortcutBinding::default_push_to_talk());
+        cfg.hands_free = Some(ShortcutBinding::default_hands_free()); // Ctrl+Space
+        let mut core = ShortcutCore::new(&cfg);
+        let t0 = Instant::now();
+
+        assert_eq!(press(&mut core, 0x20, t0), (None, false));
+        assert_eq!(press(&mut core, VK_LCONTROL, t0), (None, false));
+        assert_eq!(release(&mut core, VK_LCONTROL, t0), (None, false));
+        assert_eq!(release(&mut core, 0x20, t0), (None, false));
     }
 }

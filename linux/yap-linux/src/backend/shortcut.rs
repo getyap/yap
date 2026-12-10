@@ -151,12 +151,14 @@ enum ShortcutSignal {
 struct ShortcutState {
     esc_down: bool,
     hands_free_down: bool,
+    paste_last_down: bool,
     push_to_talk_down: Option<bool>,
 }
 
 /// Active shortcut registration handle. Call `unregister()` on exit.
 pub struct Shortcut {
     accel: KGlobalAccelProxy<'static>,
+    tasks: Vec<tokio::task::JoinHandle<()>>,
 }
 
 impl Shortcut {
@@ -188,7 +190,7 @@ impl Shortcut {
         bindings.send_replace(bound);
 
         let mut rebound = accel.receive_your_shortcuts_changed().await?;
-        tokio::spawn(async move {
+        let rebind_task = tokio::spawn(async move {
             while let Some(signal) = rebound.next().await {
                 if let Ok(args) = signal.args() {
                     if args.action_id.first().is_some_and(|c| c == COMPONENT) {
@@ -204,9 +206,16 @@ impl Shortcut {
         accel
             .set_shortcut_keys(&DISMISS_ID, &[(vec![ESC],)], IS_DEFAULT)
             .await?;
-        accel.set_inactive(&DISMISS_ID).await?;
+        let initial_shown = *hud_visible.borrow_and_update();
+        if initial_shown {
+            accel
+                .set_shortcut_keys(&DISMISS_ID, &[(vec![ESC],)], SET_PRESENT)
+                .await?;
+        } else {
+            accel.set_inactive(&DISMISS_ID).await?;
+        }
 
-        tokio::spawn({
+        let esc_task = tokio::spawn({
             let accel = accel.clone();
             async move {
                 while hud_visible.changed().await.is_ok() {
@@ -226,6 +235,7 @@ impl Shortcut {
                         ));
                     }
                 }
+                let _ = accel.set_inactive(&DISMISS_ID).await;
             }
         });
 
@@ -233,7 +243,7 @@ impl Shortcut {
         let component = ComponentProxy::builder(&conn).path(path)?.build().await?;
         let mut signals = component.inner().receive_all_signals().await?;
 
-        tokio::spawn(async move {
+        let signal_task = tokio::spawn(async move {
             let mut state = ShortcutState::default();
             while let Some(message) = signals.next().await {
                 let signal = match message.header().member().map(|m| m.as_str()) {
@@ -258,10 +268,16 @@ impl Shortcut {
             }
         });
 
-        Ok(Self { accel })
+        Ok(Self {
+            accel,
+            tasks: vec![rebind_task, esc_task, signal_task],
+        })
     }
 
     pub async fn unregister(&self) {
+        for task in &self.tasks {
+            task.abort();
+        }
         for id in ACTIONS.map(|(id, _)| id).into_iter().chain([DISMISS_ID]) {
             let _ = self.accel.set_inactive(&id).await;
         }
@@ -280,10 +296,9 @@ fn push_to_talk_pressed(toggle: bool, down: &mut Option<bool>) -> Option<Event> 
     })
 }
 
-fn push_to_talk_released(toggle_now: bool, down: &mut Option<bool>) -> Option<Event> {
+fn push_to_talk_released(down: &mut Option<bool>) -> Option<Event> {
     match down.take() {
         Some(false) => Some(Event::StopHold),
-        Some(true) if !toggle_now => Some(Event::StopHold),
         _ => None,
     }
 }
@@ -299,7 +314,7 @@ fn handle_signal(
             push_to_talk_pressed(toggle, &mut state.push_to_talk_down)
         }
         (ShortcutSignal::Released, PUSH_TO_TALK) => {
-            push_to_talk_released(toggle, &mut state.push_to_talk_down)
+            push_to_talk_released(&mut state.push_to_talk_down)
         }
         (ShortcutSignal::Pressed, HANDS_FREE) if !state.hands_free_down => {
             state.hands_free_down = true;
@@ -317,7 +332,14 @@ fn handle_signal(
             state.esc_down = false;
             None
         }
-        (ShortcutSignal::Released, PASTE_LAST) => Some(Event::PasteLast),
+        (ShortcutSignal::Pressed, PASTE_LAST) => {
+            state.paste_last_down = true;
+            None
+        }
+        (ShortcutSignal::Released, PASTE_LAST) if state.paste_last_down => {
+            state.paste_last_down = false;
+            Some(Event::PasteLast)
+        }
         _ => None,
     }
 }
@@ -335,11 +357,24 @@ async fn is_kde(conn: &zbus::Connection) -> bool {
     }
 }
 
-/// Converts Qt key codes into D-Bus menu shortcut format, e.g. `[["Control", "space"]]`.
+/// Converts Qt key codes into D-Bus menu shortcut format, e.g. `[["Control", "space"]]`
+/// or `[["Control", "Alt"]]` for modifier-only chords.
 pub fn menu_shortcut(keys: &[i32]) -> Vec<Vec<String>> {
     let named: Option<Vec<Vec<String>>> = keys
         .iter()
         .map(|&key| {
+            let base = key & 0x01ff_ffff;
+            let mut mods = key & !0x01ff_ffff;
+            let base_mod_bit = match base {
+                0x0100_0020 => Some(0x0200_0000), // Qt::Key_Shift
+                0x0100_0021 => Some(0x0400_0000), // Qt::Key_Control
+                0x0100_0022 | 0x0100_0053 | 0x0100_0054 => Some(0x1000_0000), // Qt::Key_Meta / Super_L / Super_R
+                0x0100_0023 | 0x0100_1103 => Some(0x0800_0000), // Qt::Key_Alt / AltGr
+                _ => None,
+            };
+            if let Some(bit) = base_mod_bit {
+                mods |= bit;
+            }
             let mut tokens: Vec<String> = [
                 (0x0400_0000, "Control"),
                 (0x0800_0000, "Alt"),
@@ -347,10 +382,16 @@ pub fn menu_shortcut(keys: &[i32]) -> Vec<Vec<String>> {
                 (0x1000_0000, "Super"),
             ]
             .into_iter()
-            .filter(|(bit, _)| key & bit != 0)
+            .filter(|(bit, _)| mods & bit != 0)
             .map(|(_, name)| name.to_owned())
             .collect();
-            tokens.push(key_name(key & 0x01ff_ffff)?);
+            if base == 0 || base_mod_bit.is_some() {
+                if tokens.is_empty() {
+                    return None;
+                }
+            } else {
+                tokens.push(key_name(base)?);
+            }
             Some(tokens)
         })
         .collect();
@@ -469,6 +510,51 @@ mod tests {
         );
         assert_eq!(
             handle_signal(ShortcutSignal::Released, PUSH_TO_TALK, true, &mut state),
+            None
+        );
+        // Switching from toggle -> hold mid-press still honors the mode at press time.
+        assert_eq!(
+            handle_signal(ShortcutSignal::Pressed, PUSH_TO_TALK, true, &mut state),
+            Some(Event::ToggleHandsFree)
+        );
+        assert_eq!(
+            handle_signal(ShortcutSignal::Released, PUSH_TO_TALK, false, &mut state),
+            None
+        );
+    }
+
+    #[test]
+    fn modifier_chords_display_labels_and_paste_last_requires_press_release() {
+        assert_eq!(
+            label(&[0x0400_0000 | 0x0100_0023]).as_deref(),
+            Some("Ctrl+Alt")
+        );
+        assert_eq!(
+            label(&[0x0400_0000 | 0x0800_0000]).as_deref(),
+            Some("Ctrl+Alt")
+        );
+        assert_eq!(
+            label(&[0x0400_0000 | 0x0100_0020]).as_deref(),
+            Some("Ctrl+Shift")
+        );
+        assert_eq!(label(&[0x0100_0022]).as_deref(), Some("Meta"));
+
+        let mut state = ShortcutState::default();
+        // Stray release without press does not paste.
+        assert_eq!(
+            handle_signal(ShortcutSignal::Released, PASTE_LAST, false, &mut state),
+            None
+        );
+        assert_eq!(
+            handle_signal(ShortcutSignal::Pressed, PASTE_LAST, false, &mut state),
+            None
+        );
+        assert_eq!(
+            handle_signal(ShortcutSignal::Released, PASTE_LAST, false, &mut state),
+            Some(Event::PasteLast)
+        );
+        assert_eq!(
+            handle_signal(ShortcutSignal::Released, PASTE_LAST, false, &mut state),
             None
         );
     }

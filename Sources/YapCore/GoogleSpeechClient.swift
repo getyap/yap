@@ -300,7 +300,7 @@ public final class GoogleSpeechSession: @unchecked Sendable {
     private static func applyCommonHeaders(_ req: inout URLRequest) {
         req.setValue(GoogleSpeechProtocol.origin, forHTTPHeaderField: "Origin")
         req.setValue(GoogleSpeechProtocol.referer, forHTTPHeaderField: "Referer")
-        req.setValue("yap/0.5.1", forHTTPHeaderField: "User-Agent")
+        req.setValue("yap/0.5.2", forHTTPHeaderField: "User-Agent")
     }
 
     private static func checkHTTP(_ response: URLResponse, data: Data = Data()) throws -> HTTPURLResponse {

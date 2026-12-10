@@ -16,15 +16,6 @@ enum LocalModelStatus: Equatable {
 final class LocalModelManager: ObservableObject {
     @Published private(set) var status: [TranscriptionModelID: LocalModelStatus] = [:]
 
-    /// When false, the loaded model is released after `idleUnloadDelay` without dictation.
-    var keepLoaded = false {
-        didSet {
-            guard keepLoaded != oldValue else { return }
-            let keep = keepLoaded
-            Task { await engine.setKeepLoaded(keep) }
-        }
-    }
-
     private var downloadTasks: [TranscriptionModelID: Task<Void, Never>] = [:]
     private var downloadTokens: [TranscriptionModelID: UUID] = [:]
     private let engine = ParakeetEngine(idleUnloadDelay: 10 * 60)
@@ -218,25 +209,15 @@ private final class DownloadProgressTracker: @unchecked Sendable {
 }
 
 /// Holds one loaded Parakeet model, loads it on demand, and frees it after idle time.
+/// Reloading takes ~0.2 s and starts when recording starts, so unloading costs no visible latency.
 actor ParakeetEngine {
     private var manager: AsrManager?
     private var loadTask: Task<AsrManager, Error>?
     private var idleTask: Task<Void, Never>?
-    private var keepLoaded = false
     private let idleUnloadDelay: TimeInterval
 
     init(idleUnloadDelay: TimeInterval) {
         self.idleUnloadDelay = idleUnloadDelay
-    }
-
-    func setKeepLoaded(_ keep: Bool) {
-        keepLoaded = keep
-        if keep {
-            idleTask?.cancel()
-            idleTask = nil
-        } else if manager != nil {
-            scheduleIdleUnload()
-        }
     }
 
     func prewarm(directory: URL) async {
@@ -299,7 +280,6 @@ actor ParakeetEngine {
 
     private func scheduleIdleUnload() {
         idleTask?.cancel()
-        guard !keepLoaded else { return }
         let delay = idleUnloadDelay
         idleTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
@@ -309,7 +289,6 @@ actor ParakeetEngine {
     }
 
     private func unloadIfIdle() async {
-        guard !keepLoaded else { return }
         await unload()
     }
 }

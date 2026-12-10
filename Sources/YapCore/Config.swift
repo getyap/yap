@@ -25,8 +25,6 @@ public struct AppConfig: Codable, Equatable, Sendable {
     public var transcriptionModel: TranscriptionModelID
     /// On-device model to use when Yap Cloud is unreachable (when `offlineFallbackEnabled`).
     public var fallbackModel: TranscriptionModelID
-    /// Keep a downloaded on-device model in memory instead of unloading it after idle time.
-    public var keepModelLoaded: Bool
 
     public static let `default` = AppConfig()
 
@@ -42,8 +40,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
         smartContextFormatting: Bool = true,
         showMenuBarIcon: Bool = true,
         transcriptionModel: TranscriptionModelID = .cloud,
-        fallbackModel: TranscriptionModelID = .appleSpeech,
-        keepModelLoaded: Bool = false
+        fallbackModel: TranscriptionModelID = .appleSpeech
     ) {
         self.pushToTalk = pushToTalk
         self.handsFree = handsFree
@@ -57,7 +54,6 @@ public struct AppConfig: Codable, Equatable, Sendable {
         self.showMenuBarIcon = showMenuBarIcon
         self.transcriptionModel = transcriptionModel
         self.fallbackModel = fallbackModel
-        self.keepModelLoaded = keepModelLoaded
     }
 
     enum CodingKeys: String, CodingKey {
@@ -73,7 +69,6 @@ public struct AppConfig: Codable, Equatable, Sendable {
         case showMenuBarIcon
         case transcriptionModel
         case fallbackModel
-        case keepModelLoaded
         // Legacy key from v0.1/v0.2 configs for seamless migration
         case shortcutMode
     }
@@ -91,7 +86,6 @@ public struct AppConfig: Codable, Equatable, Sendable {
         // `try?` so a model ID from a newer Yap (or a typo) falls back instead of resetting the whole config.
         transcriptionModel = (try? c.decodeIfPresent(TranscriptionModelID.self, forKey: .transcriptionModel)) ?? .cloud
         fallbackModel = (try? c.decodeIfPresent(TranscriptionModelID.self, forKey: .fallbackModel)) ?? .appleSpeech
-        keepModelLoaded = try c.decodeIfPresent(Bool.self, forKey: .keepModelLoaded) ?? false
 
         if c.contains(.handsFree) {
             pushToTalk = try c.decodeIfPresent(ShortcutBinding.self, forKey: .pushToTalk)?.normalized
@@ -131,7 +125,6 @@ public struct AppConfig: Codable, Equatable, Sendable {
         try c.encode(showMenuBarIcon, forKey: .showMenuBarIcon)
         try c.encode(transcriptionModel, forKey: .transcriptionModel)
         try c.encode(fallbackModel, forKey: .fallbackModel)
-        try c.encode(keepModelLoaded, forKey: .keepModelLoaded)
     }
 }
 

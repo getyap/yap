@@ -73,8 +73,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
         audioDevices = AudioDeviceManager(selectedUID: config.selectedMicUID)
 
-        localModels.keepLoaded = config.keepModelLoaded
-
         viewModel = AppViewModel(
             config: config,
             appIcon: appLogo,
@@ -566,7 +564,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let menuBarChanged = (config.showMenuBarIcon != newConfig.showMenuBarIcon)
         let leftLocalModel = config.transcriptionModel == .parakeetUltra && newConfig.transcriptionModel != .parakeetUltra
         config = newConfig
-        localModels.keepLoaded = newConfig.keepModelLoaded
         if leftLocalModel {
             localModels.unload()
         }

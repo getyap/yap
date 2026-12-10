@@ -457,7 +457,6 @@ runTest("configs from before the Models tab keep Yap Cloud and their fallback ch
     expect(config.transcriptionModel == .cloud, "legacy config defaults to Yap Cloud")
     expect(config.fallbackModel == .appleSpeech, "legacy fallback model is Apple Speech")
     expect(config.offlineFallbackEnabled == false, "legacy fallback toggle carries over")
-    expect(config.keepModelLoaded == false, "models unload when idle by default")
 }
 
 runTest("an unknown model ID falls back to Yap Cloud without resetting other settings") {
@@ -471,7 +470,6 @@ runTest("model settings round-trip through config.json") {
     var config = AppConfig()
     config.transcriptionModel = .parakeetUltra
     config.fallbackModel = .parakeetUltra
-    config.keepModelLoaded = true
     let decoded = try JSONDecoder().decode(AppConfig.self, from: JSONEncoder().encode(config))
     expect(decoded == config, "round-trip preserves model settings")
 }

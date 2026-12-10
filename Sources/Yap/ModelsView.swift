@@ -80,27 +80,12 @@ struct ModelsView: View {
                     }
                 }
                 .disabled(vm.config.transcriptionModel != .cloud)
-
-                Toggle("Keep model loaded", isOn: Binding(
-                    get: { vm.config.keepModelLoaded },
-                    set: { val in vm.updateConfig { $0.keepModelLoaded = val } }
-                ))
             } header: {
-                Text("Options")
+                Text("Offline")
             } footer: {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(vm.config.transcriptionModel == .cloud
-                         ? "Yap frees a downloaded model's memory after 10 minutes without dictation. Keep it loaded to skip the short warm-up after a break."
-                         : "The offline fallback applies to Yap Cloud. On-device models already work offline. Yap frees a downloaded model's memory after 10 minutes without dictation.")
-                    if let credit = ModelCatalog.parakeetUltra.credit, let url = ModelCatalog.parakeetUltra.creditURL {
-                        Link(destination: url) {
-                            Text(credit)
-                                .multilineTextAlignment(.leading)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .foregroundStyle(.tertiary)
-                    }
-                }
+                Text(vm.config.transcriptionModel == .cloud
+                     ? "Used when Yap Cloud can't be reached."
+                     : "Only applies to Yap Cloud. On-device models already work offline.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.leading)
@@ -169,7 +154,8 @@ private struct ModelRow: View {
                 Text(subtitle)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
                 if case .downloading(let progress, _) = status {
                     // Under the text, not beside it, so the row keeps its layout while downloading.
                     ProgressView(value: progress)
@@ -235,14 +221,30 @@ private struct ModelRow: View {
                 .buttonBorderShape(.capsule)
                 .controlSize(.small)
         case .downloaded:
-            if isSelected {
-                Text("In use")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            } else {
-                Button("Use", action: onSelect)
-                    .buttonBorderShape(.capsule)
-                    .controlSize(.small)
+            // The checkmark shows what's in use; downloaded files get a manage menu.
+            if onShowInFinder != nil || onDelete != nil {
+                Menu {
+                    if let onShowInFinder {
+                        Button("Show in Finder", action: onShowInFinder)
+                    }
+                    if let url = info.creditURL {
+                        // Credit for the CC BY 4.0 weights, one click from the model.
+                        Button("About \(info.name)") { NSWorkspace.shared.open(url) }
+                    }
+                    if let onDelete {
+                        Divider()
+                        Button("Delete Download…", role: .destructive, action: onDelete)
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.system(size: 15))
+                        .foregroundStyle(.secondary)
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("Manage \(info.name)")
+                .accessibilityLabel("Manage \(info.name)")
             }
         }
     }

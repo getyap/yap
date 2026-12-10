@@ -153,10 +153,14 @@ private struct ModelRow: View {
                 HStack(spacing: 6) {
                     Text(info.name)
                         .fontWeight(.medium)
+                        .lineLimit(1)
+                        .fixedSize()
                     if info.isRecommended {
                         Text("Recommended")
                             .font(.caption2.weight(.medium))
                             .foregroundStyle(Color.accentColor)
+                            .lineLimit(1)
+                            .fixedSize()
                             .padding(.horizontal, 6)
                             .padding(.vertical, 1)
                             .background(Color.accentColor.opacity(0.12), in: Capsule())
@@ -165,6 +169,14 @@ private struct ModelRow: View {
                 Text(subtitle)
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                if case .downloading(let progress, _) = status {
+                    // Under the text, not beside it, so the row keeps its layout while downloading.
+                    ProgressView(value: progress)
+                        .progressViewStyle(.linear)
+                        .controlSize(.small)
+                        .padding(.top, 4)
+                }
                 if case .failed(let message) = status {
                     Text(message)
                         .font(.caption)
@@ -199,13 +211,13 @@ private struct ModelRow: View {
         switch status {
         case .downloading(let progress, let preparing):
             HStack(spacing: 6) {
-                ProgressView(value: progress)
-                    .progressViewStyle(.linear)
-                    .frame(width: 70)
                 Text(preparing ? "Preparing…" : "\(Int((progress * 100).rounded(.down)))%")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
-                    .frame(minWidth: 30, alignment: .trailing)
+                    .lineLimit(1)
+                    .fixedSize()
+                    // Same width for "42%" and "Preparing…" so the progress bar doesn't jump.
+                    .frame(minWidth: 76, alignment: .trailing)
                 Button(action: onCancel) {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundStyle(.secondary)

@@ -44,6 +44,7 @@ struct HistoryTableView: NSViewRepresentable {
         tableView.style = .plain
         tableView.rowSizeStyle = .custom
         tableView.setDraggingSourceOperationMask(.copy, forLocal: false)
+        tableView.draggingDestinationFeedbackStyle = .none
 
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("HistoryColumn"))
         column.resizingMask = .autoresizingMask
@@ -62,6 +63,7 @@ struct HistoryTableView: NSViewRepresentable {
 
         scrollView.documentView = tableView
         scrollView.postsFrameChangedNotifications = true
+        scrollView.contentView.postsBoundsChangedNotifications = true
         context.coordinator.attach(scrollView: scrollView, tableView: tableView)
         context.coordinator.update(from: self, initial: true)
         return scrollView
@@ -78,12 +80,11 @@ struct HistoryTableView: NSViewRepresentable {
         private static let headerIdentifier = NSUserInterfaceItemIdentifier("HistoryHeaderCell")
         private static let entryIdentifier = NSUserInterfaceItemIdentifier("HistoryEntryCell")
 
-        private static let bodyFont = NSFont.systemFont(ofSize: NSFont.systemFontSize)
-        private static let maxPreviewLines: Int = 4
         private static let headerHeight: CGFloat = 34
-        private static let minEntryHeight: CGFloat = 36
+        /// Single-line row: 8pt top + one 16pt line + 8pt bottom, matching the v0.5.2 SwiftUI row.
+        private static let minEntryHeight: CGFloat = 32
         /// Outer horizontal margins (16) + inner card padding (20) + time (48) + gaps (24) + action buttons (68).
-        private static let horizontalChrome: CGFloat = 176
+        private static let horizontalChrome: CGFloat = HistoryEntryCellView.horizontalChrome
 
         var parent: HistoryTableView
         private weak var scrollView: NSScrollView?
@@ -98,13 +99,14 @@ struct HistoryTableView: NSViewRepresentable {
         private var isWindowKey: Bool = true
         private var playingID: String?
         private var copiedID: String?
+        /// Row under the cursor, tracked once for the whole table so scrolling can't leave stale highlights.
+        private var hoveredRow: Int = -1
 
-        private let lineHeight: CGFloat
+        /// Off-screen copy of the row's body field, so cached heights match what the cell actually draws.
+        private let measuringField = HistoryEntryCellView.makeBodyField()
 
         init(parent: HistoryTableView) {
             self.parent = parent
-            let lm = NSLayoutManager()
-            self.lineHeight = ceil(lm.defaultLineHeight(for: Self.bodyFont))
             super.init()
         }
 
@@ -117,10 +119,53 @@ struct HistoryTableView: NSViewRepresentable {
                 name: NSView.frameDidChangeNotification,
                 object: scrollView.contentView
             )
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(handleContentViewBoundsChanged),
+                name: NSView.boundsDidChangeNotification,
+                object: scrollView.contentView
+            )
         }
 
         @objc private func handleContentViewFrameChanged() {
             handleWidthChangeIfNeeded()
+        }
+
+        @objc private func handleContentViewBoundsChanged() {
+            // Content moved under a stationary cursor: re-evaluate which row is hovered.
+            updateHoverFromMouseLocation()
+        }
+
+        // MARK: - Hover
+
+        func updateHoverFromMouseLocation() {
+            guard let scrollView, let tableView, let window = tableView.window else {
+                setHoveredRow(-1)
+                return
+            }
+            let windowPoint = window.mouseLocationOutsideOfEventStream
+            let inClip = scrollView.contentView.convert(windowPoint, from: nil)
+            guard scrollView.contentView.bounds.contains(inClip) else {
+                setHoveredRow(-1)
+                return
+            }
+            let row = tableView.row(at: tableView.convert(windowPoint, from: nil))
+            if row >= 0, row < items.count, case .entry = items[row] {
+                setHoveredRow(row)
+            } else {
+                setHoveredRow(-1)
+            }
+        }
+
+        func setHoveredRow(_ row: Int) {
+            guard row != hoveredRow else { return }
+            let previous = hoveredRow
+            hoveredRow = row
+            guard let tableView else { return }
+            for r in [previous, row] where r >= 0 && r < tableView.numberOfRows {
+                (tableView.view(atColumn: 0, row: r, makeIfNecessary: false) as? HistoryEntryCellView)?
+                    .setHovered(r == hoveredRow)
+            }
         }
 
         func update(from newParent: HistoryTableView, initial: Bool) {
@@ -152,6 +197,7 @@ struct HistoryTableView: NSViewRepresentable {
                 if let anchor {
                     restoreScrollAnchor(anchor)
                 }
+                updateHoverFromMouseLocation()
                 return
             }
 
@@ -180,23 +226,21 @@ struct HistoryTableView: NSViewRepresentable {
             cachedHeights.removeAll(keepingCapacity: true)
             cachedHeights.reserveCapacity(items.count)
 
-            let maxTextHeight = lineHeight * CGFloat(Self.maxPreviewLines)
-            let attrs: [NSAttributedString.Key: Any] = [.font: Self.bodyFont]
-            let constraint = NSSize(width: textWidth, height: maxTextHeight)
+            guard let cell = measuringField.cell else { return }
+            let bounds = NSRect(x: 0, y: 0, width: textWidth, height: .greatestFiniteMagnitude)
+            measuringField.stringValue = Array(repeating: "Xg", count: HistoryEntryCellView.maxPreviewLines)
+                .joined(separator: "\n")
+            let maxTextHeight = ceil(cell.cellSize(forBounds: bounds).height)
 
             for item in items {
                 switch item {
                 case .header:
                     cachedHeights.append(Self.headerHeight)
-                case .entry(let entry, let showDivider, _):
-                    let rect = (entry.text as NSString).boundingRect(
-                        with: constraint,
-                        options: [.usesLineFragmentOrigin, .usesFontLeading],
-                        attributes: attrs
-                    )
-                    let clampedText = min(ceil(rect.height), maxTextHeight)
-                    let rowHeight = max(Self.minEntryHeight, clampedText + 16) + (showDivider ? 1 : 0)
-                    cachedHeights.append(rowHeight)
+                case .entry(let entry, _, _):
+                    measuringField.stringValue = entry.text
+                    let textHeight = min(ceil(cell.cellSize(forBounds: bounds).height), maxTextHeight)
+                    // +16 vertical card padding, +1 for the divider slot every entry row reserves.
+                    cachedHeights.append(max(Self.minEntryHeight, textHeight + 16) + 1)
                 }
             }
         }
@@ -384,7 +428,34 @@ struct HistoryTableView: NSViewRepresentable {
                     isCopied: copiedID == entry.id,
                     showDivider: showDivider && !isSelected && !nextSelected
                 )
+                cell.setHovered(row == hoveredRow)
                 return cell
+            }
+        }
+
+        func tableView(
+            _ tableView: NSTableView,
+            draggingSession session: NSDraggingSession,
+            willBeginAt screenPoint: NSPoint,
+            forRowIndexes rowIndexes: IndexSet
+        ) {
+            guard let row = rowIndexes.first, row < items.count,
+                  case .entry(let entry, _, _) = items[row],
+                  let window = tableView.window
+            else { return }
+            setHoveredRow(-1)
+            let image = HistoryDragPreview.image(for: entry.text, appearance: tableView.effectiveAppearance)
+            let cursor = tableView.convert(window.convertPoint(fromScreen: screenPoint), from: nil)
+            // Table is flipped: place the compact preview just below-right of the cursor.
+            let frame = NSRect(x: cursor.x - 12, y: cursor.y - 10, width: image.size.width, height: image.size.height)
+            session.draggingFormation = .none
+            session.enumerateDraggingItems(
+                options: .clearNonenumeratedImages,
+                for: tableView,
+                classes: [NSPasteboardItem.self],
+                searchOptions: [:]
+            ) { item, _, _ in
+                item.setDraggingFrame(frame, contents: image)
             }
         }
 
@@ -499,7 +570,37 @@ struct HistoryTableView: NSViewRepresentable {
 final class HistoryNSTableView: NSTableView {
     weak var coordinator: HistoryTableView.Coordinator?
 
+    private var hoverTrackingArea: NSTrackingArea?
+
     override var acceptsFirstResponder: Bool { true }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverTrackingArea { removeTrackingArea(hoverTrackingArea) }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseMoved, .mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        hoverTrackingArea = area
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        coordinator?.updateHoverFromMouseLocation()
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        coordinator?.updateHoverFromMouseLocation()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        coordinator?.setHoveredRow(-1)
+    }
 
     override func keyDown(with event: NSEvent) {
         guard let coordinator else {
@@ -581,10 +682,24 @@ private final class HistoryHeaderCellView: NSTableCellView {
 // MARK: - Reusable Entry Cell
 
 @MainActor
-private final class HistoryEntryCellView: NSTableCellView {
+final class HistoryEntryCellView: NSTableCellView {
+    static let maxPreviewLines = 4
+    /// Card margins (8+8) + card padding (10+10) + time (48) + gaps (12+12) + actions (3×20 + 2×4).
+    static let horizontalChrome: CGFloat = 176
+
+    static func makeBodyField() -> NSTextField {
+        let field = NSTextField(wrappingLabelWithString: "")
+        field.font = NSFont.systemFont(ofSize: NSFont.systemFontSize)
+        field.lineBreakMode = .byWordWrapping
+        field.maximumNumberOfLines = 0
+        field.cell?.wraps = true
+        field.cell?.truncatesLastVisibleLine = true
+        return field
+    }
+
     private let cardView = NSView()
     private let timeField = NSTextField(labelWithString: "")
-    private let bodyField = NSTextField(wrappingLabelWithString: "")
+    private let bodyField = HistoryEntryCellView.makeBodyField()
     private let copyButton = NSButton()
     private let playButton = NSButton()
     private let moreButton = NSButton()
@@ -594,7 +709,6 @@ private final class HistoryEntryCellView: NSTableCellView {
     private var isSelectedRow = false
     private var isWindowKeyRow = true
     private var isHoveredRow = false
-    private var hoverTrackingArea: NSTrackingArea?
 
     var onCopy: ((HistoryEntry) -> Void)?
     var onPlay: ((HistoryEntry) -> Void)?
@@ -615,11 +729,11 @@ private final class HistoryEntryCellView: NSTableCellView {
         timeField.translatesAutoresizingMaskIntoConstraints = false
         cardView.addSubview(timeField)
 
-        bodyField.font = NSFont.systemFont(ofSize: NSFont.systemFontSize)
-        bodyField.maximumNumberOfLines = 4
-        bodyField.lineBreakMode = .byTruncatingTail
-        bodyField.cell?.truncatesLastVisibleLine = true
+        bodyField.maximumNumberOfLines = Self.maxPreviewLines
         bodyField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        bodyField.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
+        bodyField.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        bodyField.setContentHuggingPriority(.defaultLow, for: .vertical)
         bodyField.translatesAutoresizingMaskIntoConstraints = false
         cardView.addSubview(bodyField)
 
@@ -632,6 +746,8 @@ private final class HistoryEntryCellView: NSTableCellView {
         actionsStack.orientation = .horizontal
         actionsStack.spacing = 4
         actionsStack.alignment = .centerY
+        actionsStack.setContentHuggingPriority(.required, for: .horizontal)
+        actionsStack.setContentCompressionResistancePriority(.required, for: .horizontal)
         actionsStack.translatesAutoresizingMaskIntoConstraints = false
         cardView.addSubview(actionsStack)
 
@@ -652,7 +768,7 @@ private final class HistoryEntryCellView: NSTableCellView {
             bodyField.leadingAnchor.constraint(equalTo: timeField.trailingAnchor, constant: 12),
             bodyField.topAnchor.constraint(equalTo: cardView.topAnchor, constant: 8),
             bodyField.trailingAnchor.constraint(equalTo: actionsStack.leadingAnchor, constant: -12),
-            bodyField.bottomAnchor.constraint(lessThanOrEqualTo: cardView.bottomAnchor, constant: -8),
+            bodyField.bottomAnchor.constraint(equalTo: cardView.bottomAnchor, constant: -8).withPriority(.defaultHigh),
 
             actionsStack.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -10),
             actionsStack.topAnchor.constraint(equalTo: cardView.topAnchor, constant: 7),
@@ -678,6 +794,7 @@ private final class HistoryEntryCellView: NSTableCellView {
         button.isBordered = false
         button.bezelStyle = .regularSquare
         button.imagePosition = .imageOnly
+        button.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: NSFont.systemFontSize, weight: .regular)
         button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
         button.target = self
         button.action = action
@@ -690,33 +807,10 @@ private final class HistoryEntryCellView: NSTableCellView {
         currentEntry = nil
     }
 
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let existing = hoverTrackingArea {
-            removeTrackingArea(existing)
-        }
-        let area = NSTrackingArea(
-            rect: .zero,
-            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        hoverTrackingArea = area
-    }
-
-    override func mouseEntered(with event: NSEvent) {
-        if !isHoveredRow {
-            isHoveredRow = true
-            updateColors()
-        }
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        if isHoveredRow {
-            isHoveredRow = false
-            updateColors()
-        }
+    func setHovered(_ hovered: Bool) {
+        guard hovered != isHoveredRow else { return }
+        isHoveredRow = hovered
+        updateColors()
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -789,5 +883,85 @@ private final class HistoryEntryCellView: NSTableCellView {
 
     @objc private func handleMore() {
         if let entry = currentEntry { onMore?(entry, moreButton) }
+    }
+}
+
+private extension NSLayoutConstraint {
+    func withPriority(_ priority: NSLayoutConstraint.Priority) -> NSLayoutConstraint {
+        self.priority = priority
+        return self
+    }
+}
+
+// MARK: - Drag Preview
+
+/// Compact drag image matching the v0.5.2 SwiftUI preview: quote icon + up to two lines of text
+/// on a rounded window-background card with a hairline border (instead of a snapshot of the whole row).
+@MainActor
+enum HistoryDragPreview {
+    private static let maxWidth: CGFloat = 260
+    private static let hPad: CGFloat = 10
+    private static let vPad: CGFloat = 6
+    private static let gap: CGFloat = 6
+
+    static func image(for text: String, appearance: NSAppearance) -> NSImage {
+        let font = NSFont.preferredFont(forTextStyle: .callout)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = .byWordWrapping
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: NSColor.labelColor,
+            .paragraphStyle: paragraph
+        ]
+
+        let iconConfig = NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
+            .applying(NSImage.SymbolConfiguration(paletteColors: [.secondaryLabelColor]))
+        let icon = NSImage(systemSymbolName: "text.quote", accessibilityDescription: nil)?
+            .withSymbolConfiguration(iconConfig)
+        let iconSize = icon?.size ?? .zero
+
+        let lineHeight = ceil(NSLayoutManager().defaultLineHeight(for: font))
+        let maxTextWidth = maxWidth - hPad * 2 - iconSize.width - gap
+        let options: NSString.DrawingOptions = [.usesLineFragmentOrigin, .truncatesLastVisibleLine]
+        let measured = (text as NSString).boundingRect(
+            with: NSSize(width: maxTextWidth, height: lineHeight * 2),
+            options: options,
+            attributes: attrs
+        )
+        let textSize = NSSize(width: min(maxTextWidth, ceil(measured.width)), height: min(lineHeight * 2, ceil(measured.height)))
+        let contentHeight = max(textSize.height, iconSize.height)
+        let size = NSSize(
+            width: ceil(hPad * 2 + iconSize.width + gap + textSize.width),
+            height: ceil(vPad * 2 + contentHeight)
+        )
+
+        return NSImage(size: size, flipped: true) { rect in
+            appearance.performAsCurrentDrawingAppearance {
+                let card = NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: 8, yRadius: 8)
+                NSColor.windowBackgroundColor.setFill()
+                card.fill()
+                NSColor.labelColor.withAlphaComponent(0.16).setStroke()
+                card.lineWidth = 1
+                card.stroke()
+
+                if let icon {
+                    let iconRect = NSRect(
+                        x: hPad,
+                        y: vPad + (contentHeight - iconSize.height) / 2,
+                        width: iconSize.width,
+                        height: iconSize.height
+                    )
+                    icon.draw(in: iconRect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+                }
+                let textRect = NSRect(
+                    x: hPad + iconSize.width + gap,
+                    y: vPad + (contentHeight - textSize.height) / 2,
+                    width: textSize.width,
+                    height: textSize.height
+                )
+                (text as NSString).draw(with: textRect, options: options, attributes: attrs)
+            }
+            return true
+        }
     }
 }

@@ -925,8 +925,17 @@ private struct AboutView: View {
                     .padding(.top, 2)
             }
 
-            updateControls
-                .padding(.top, 4)
+            // A hidden copy of the prominent button reserves its exact height so switching
+            // between button, spinner, and status text never shifts the rows below.
+            ZStack {
+                Button("Check for Updates") {}
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .hidden()
+                    .accessibilityHidden(true)
+                updateControls
+            }
+            .padding(.top, 4)
 
             HStack(spacing: 12) {
                 Button("Website") {

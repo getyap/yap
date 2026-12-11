@@ -451,5 +451,65 @@ do {
     #endif
 }
 
+runTest("configs from before the Models tab keep Yap Cloud and their fallback choice") {
+    let legacy = Data(#"{"confirmDelete":true,"offlineFallbackEnabled":false,"handsFree":null,"pushToTalk":null}"#.utf8)
+    let config = try JSONDecoder().decode(AppConfig.self, from: legacy)
+    expect(config.transcriptionModel == .cloud, "legacy config defaults to Yap Cloud")
+    expect(config.fallbackModel == .appleSpeech, "legacy fallback model is Apple Speech")
+    expect(config.offlineFallbackEnabled == false, "legacy fallback toggle carries over")
+}
+
+runTest("an unknown model ID falls back to Yap Cloud without resetting other settings") {
+    let future = Data(#"{"transcriptionModel":"whisper-9000","soundEffectsEnabled":true}"#.utf8)
+    let config = try JSONDecoder().decode(AppConfig.self, from: future)
+    expect(config.transcriptionModel == .cloud, "unknown model decodes to cloud")
+    expect(config.soundEffectsEnabled == true, "other settings survive")
+}
+
+runTest("model settings round-trip through config.json") {
+    var config = AppConfig()
+    config.transcriptionModel = .parakeetUltra
+    config.fallbackModel = .parakeetUltra
+    let decoded = try JSONDecoder().decode(AppConfig.self, from: JSONEncoder().encode(config))
+    expect(decoded == config, "round-trip preserves model settings")
+}
+
+runTest("transcription plan keeps chosen on-device models off the network") {
+    var config = AppConfig()
+    let none: Set<TranscriptionModelID> = []
+    let ultra: Set<TranscriptionModelID> = [.parakeetUltra]
+
+    expect(TranscriptionPlan.make(config: config, downloaded: none) == .init(primary: .cloud, fallback: .appleSpeech),
+           "cloud falls back to Apple Speech by default")
+
+    config.fallbackModel = .parakeetUltra
+    expect(TranscriptionPlan.make(config: config, downloaded: ultra) == .init(primary: .cloud, fallback: .parakeetUltra),
+           "cloud falls back to a downloaded Parakeet")
+    expect(TranscriptionPlan.make(config: config, downloaded: none) == .init(primary: .cloud, fallback: .appleSpeech),
+           "missing fallback model degrades to Apple Speech")
+
+    config.offlineFallbackEnabled = false
+    expect(TranscriptionPlan.make(config: config, downloaded: ultra) == .init(primary: .cloud, fallback: nil),
+           "fallback off means no fallback")
+
+    config.transcriptionModel = .parakeetUltra
+    let local = TranscriptionPlan.make(config: config, downloaded: ultra)
+    expect(local == .init(primary: .parakeetUltra, fallback: .appleSpeech), "Parakeet falls back on-device only")
+    expect(!local.usesCloud, "no hosted session for an on-device model")
+
+    let missing = TranscriptionPlan.make(config: config, downloaded: none)
+    expect(missing == .init(primary: .appleSpeech, fallback: nil), "deleted Parakeet uses Apple Speech, never the cloud")
+
+    config.transcriptionModel = .appleSpeech
+    expect(TranscriptionPlan.make(config: config, downloaded: none) == .init(primary: .appleSpeech, fallback: nil),
+           "Apple Speech has no fallback")
+}
+
+runTest("model catalog sizes read like Finder") {
+    expect(ModelCatalog.sizeLabel(bytes: 632_000_000) == "632 MB", "MB label")
+    expect(ModelCatalog.sizeLabel(bytes: 1_600_000_000) == "1.6 GB", "GB label")
+    expect(ModelCatalog.info(for: .parakeetUltra).isRecommended, "Parakeet Ultra is the recommended local model")
+}
+
 print("Done: \(runner.passed) checks passed, \(runner.failed) failed.")
 exit(runner.failed == 0 ? 0 : 1)

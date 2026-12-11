@@ -26,6 +26,8 @@ rm -rf "$APP_DIR"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 
 cp "$BIN_PATH" "$APP_DIR/Contents/MacOS/$BIN_NAME"
+# Drop local symbols (~40% of the binary once FluidAudio is linked); crash logs keep global symbols.
+strip -x "$APP_DIR/Contents/MacOS/$BIN_NAME"
 # Stamp the real macOS SDK version into LC_BUILD_VERSION so macOS 26+ enables Liquid Glass UI
 # instead of falling back to legacy macOS 14 compatibility chrome.
 if command -v vtool >/dev/null 2>&1; then
@@ -88,7 +90,7 @@ cat > "$APP_DIR/Contents/Info.plist" <<EOF
   <key>NSMicrophoneUsageDescription</key>
   <string>Yap records audio from your microphone while you hold the dictation shortcut.</string>
   <key>NSSpeechRecognitionUsageDescription</key>
-  <string>Yap uses Apple's on-device Speech Recognition as an automatic offline fallback when you are disconnected from the internet.</string>
+  <string>Yap uses Apple's on-device Speech Recognition when you pick Apple Speech in Models, or as the offline fallback when Yap Cloud is unreachable.</string>
   <key>NSHighResolutionCapable</key>
   <true/>
 </dict>

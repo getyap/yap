@@ -8,14 +8,16 @@ import UniformTypeIdentifiers
 
 enum MainTab: Int, CaseIterable, Identifiable {
     case history = 0
-    case settings = 1
-    case about = 2
+    case models = 1
+    case settings = 2
+    case about = 3
 
     var id: Int { rawValue }
 
     var title: String {
         switch self {
         case .history: return "History"
+        case .models: return "Models"
         case .settings: return "Settings"
         case .about: return "About"
         }
@@ -24,6 +26,7 @@ enum MainTab: Int, CaseIterable, Identifiable {
     var icon: String {
         switch self {
         case .history: return "clock.arrow.circlepath"
+        case .models: return "square.stack.3d.up"
         case .settings: return "gearshape"
         case .about: return "info.circle"
         }
@@ -32,6 +35,7 @@ enum MainTab: Int, CaseIterable, Identifiable {
     var defaultContentSize: NSSize {
         switch self {
         case .history: return NSSize(width: 440, height: 500)
+        case .models: return NSSize(width: 440, height: 500)
         case .settings: return NSSize(width: 440, height: 500)
         case .about: return NSSize(width: 440, height: 352)
         }
@@ -92,6 +96,8 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     @Published var isWindowKey: Bool = true
     @Published var pendingDelete: HistoryEntry?
     @Published var dontAskAgain = false
+    /// Downloaded model awaiting "Move to Trash" confirmation in the Models tab.
+    @Published var pendingModelDelete: TranscriptionModelID?
 
     @Published var config: AppConfig
     @Published var inputDevices: [AudioInputDevice] = []
@@ -114,10 +120,12 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     private let onTabChanged: (MainTab) -> Void
     private let onRefreshDevices: () -> Void
     let appIcon: NSImage?
+    let localModels: LocalModelManager
 
     init(
         config: AppConfig,
         appIcon: NSImage? = nil,
+        localModels: LocalModelManager,
         onConfigChanged: @escaping (AppConfig) -> Void,
         onShortcutCaptureChanged: @escaping (Bool) -> Void,
         onTabChanged: @escaping (MainTab) -> Void = { _ in },
@@ -125,6 +133,7 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     ) {
         self.config = config
         self.appIcon = appIcon
+        self.localModels = localModels
         self.onConfigChanged = onConfigChanged
         self.onShortcutCaptureChanged = onShortcutCaptureChanged
         self.onTabChanged = onTabChanged
@@ -186,6 +195,48 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
         mutate(&config)
         try? ConfigStore.save(config)
         onConfigChanged(config)
+    }
+
+    // MARK: - Models
+
+    /// Picks the model that transcribes dictation. A model that isn't downloaded yet starts
+    /// downloading and is selected once it's ready.
+    func selectModel(_ id: TranscriptionModelID) {
+        switch localModels.status(of: id) {
+        case .downloaded:
+            if id == .appleSpeech {
+                Task { _ = await OfflineSpeechTranscriber.ensureAuthorization() }
+            }
+            updateConfig { $0.transcriptionModel = id }
+        case .notDownloaded, .failed:
+            downloadModel(id, selectWhenReady: true)
+        case .downloading:
+            break
+        }
+    }
+
+    func downloadModel(_ id: TranscriptionModelID, selectWhenReady: Bool = false) {
+        localModels.download(id) { [weak self] ok in
+            guard ok, selectWhenReady else { return }
+            self?.updateConfig { $0.transcriptionModel = id }
+        }
+    }
+
+    func deleteModel(_ id: TranscriptionModelID) {
+        localModels.delete(id)
+        if config.transcriptionModel == id || config.fallbackModel == id {
+            updateConfig {
+                if $0.transcriptionModel == id { $0.transcriptionModel = .cloud }
+                if $0.fallbackModel == id { $0.fallbackModel = .appleSpeech }
+            }
+        }
+    }
+
+    func showModelInFinder(_ id: TranscriptionModelID) {
+        let dir = LocalModelManager.directory(for: id)
+        if FileManager.default.fileExists(atPath: dir.path) {
+            NSWorkspace.shared.activateFileViewerSelecting([dir])
+        }
     }
 
     // MARK: - Updates
@@ -470,6 +521,13 @@ final class MainTabViewController: NSTabViewController {
         historyItem.label = MainTab.history.title
         historyItem.image = NSImage(systemSymbolName: MainTab.history.icon, accessibilityDescription: MainTab.history.title)
 
+        let modelsHC = NSHostingController(rootView: ModelsView(vm: vm, models: vm.localModels))
+        modelsHC.sizingOptions = []
+        modelsHC.title = MainTab.models.title
+        let modelsItem = NSTabViewItem(viewController: modelsHC)
+        modelsItem.label = MainTab.models.title
+        modelsItem.image = NSImage(systemSymbolName: MainTab.models.icon, accessibilityDescription: MainTab.models.title)
+
         let settingsHC = NSHostingController(rootView: SettingsView(vm: vm))
         settingsHC.sizingOptions = []
         settingsHC.title = MainTab.settings.title
@@ -485,6 +543,7 @@ final class MainTabViewController: NSTabViewController {
         aboutItem.image = NSImage(systemSymbolName: MainTab.about.icon, accessibilityDescription: MainTab.about.title)
 
         addTabViewItem(historyItem)
+        addTabViewItem(modelsItem)
         addTabViewItem(settingsItem)
         addTabViewItem(aboutItem)
         self.title = vm.selectedTab.title
@@ -535,7 +594,7 @@ final class MainTabViewController: NSTabViewController {
     private func targetContentSize(for tab: MainTab) -> NSSize {
         switch tab {
         case .history: return historyContentSize
-        case .settings, .about: return tab.defaultContentSize
+        case .models, .settings, .about: return tab.defaultContentSize
         }
     }
 
@@ -895,11 +954,6 @@ private struct SettingsView: View {
                 Toggle("Smart spacing & capitalization", isOn: Binding(
                     get: { vm.config.smartContextFormatting },
                     set: { val in vm.updateConfig { $0.smartContextFormatting = val } }
-                ))
-
-                Toggle("Offline fallback (Apple Speech)", isOn: Binding(
-                    get: { vm.config.offlineFallbackEnabled },
-                    set: { val in vm.updateConfig { $0.offlineFallbackEnabled = val } }
                 ))
             }
 

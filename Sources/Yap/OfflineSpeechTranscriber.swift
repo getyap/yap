@@ -2,8 +2,8 @@ import AVFoundation
 import Foundation
 import Speech
 
-/// Zero-dependency on-device fallback transcriber powered by Apple's built-in Speech framework.
-/// Only invoked when Google WebChannel streaming is unreachable (offline / network failure).
+/// Zero-dependency on-device transcriber powered by Apple's built-in Speech framework.
+/// Used when picked in the Models tab, or as the fallback when Yap Cloud is unreachable.
 enum OfflineSpeechTranscriber {
     enum FallbackError: LocalizedError {
         case unavailable
@@ -115,7 +115,7 @@ enum OfflineSpeechTranscriber {
         }
     }
 
-    private static func ensureAuthorization() async -> SFSpeechRecognizerAuthorizationStatus {
+    static func ensureAuthorization() async -> SFSpeechRecognizerAuthorizationStatus {
         let current = SFSpeechRecognizer.authorizationStatus()
         if current != .notDetermined {
             return current

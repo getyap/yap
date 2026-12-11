@@ -2,6 +2,13 @@
 
 All notable changes to Yap across macOS, Windows, and Linux are documented here.
 
+## v0.6.0
+
+### macOS
+- **Models tab with on-device transcription:** Pick Yap Cloud (free, the default) or download Parakeet Ultra (632 MB, 25 European languages) and dictate with audio that never leaves your Mac. It runs on the Neural Engine, transcribes a minute of speech in under 0.2 s, and frees its memory after 10 minutes idle. Downloaded models get the same "…" menu as History rows (Show in Finder, About, Delete).
+- **Choose your offline fallback:** When Yap Cloud can't be reached, Yap uses the model you pick under Models → Offline (Apple Speech by default, or Parakeet Ultra once downloaded). This replaces the old Settings toggle.
+- **Settings… and Check for Updates… open on the right tab** the first time the window opens, instead of always showing History.
+
 ## v0.5.4
 
 ### macOS

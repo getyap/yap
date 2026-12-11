@@ -20,13 +20,13 @@ Hold <kbd>Fn</kbd> on macOS, <kbd>Right Ctrl</kbd> on Windows, or <kbd>Ctrl+Spac
 
 ## Benchmarks vs Wispr Flow
 
-Measured live on the same Apple M4 MacBook (16 GB unified memory, macOS 27.3) using `du -sk`, macOS `footprint` (Activity Monitor physical memory metric), and `ps -M` after 15 s steady-state idle:
+Measured live on the same Apple M4 MacBook (16 GB unified memory, macOS 27.3) using `du -sk`, macOS `footprint` (Activity Monitor physical memory metric), and `ps -M` after 15 s steady-state idle, using Yap Cloud (an on-device model adds its download, 632 MB for Parakeet Ultra):
 
 | Metric | Wispr Flow | Yap | Delta |
 | --- | ---: | ---: | ---: |
 | **Stack** | Electron + Chromium + Swift | Native Swift / AppKit | No Chromium |
-| **App bundle (`/Applications`)** | 616.3 MB (1,145 files) | **3.5 MB** (7 files) | **177× smaller** |
-| **Total disk (App + Support + Cache)** | 872.5 MB (1,729 files) | **6.7 MB** (33 files) | **130× smaller** |
+| **App bundle (`/Applications`)** | 616.3 MB (1,145 files) | **5.5 MB** (9 files) | **112× smaller** |
+| **Total disk (App + Support + Cache)** | 872.5 MB (1,729 files) | **8.7 MB** (35 files) | **100× smaller** |
 | **Physical RAM (steady state)** | 871 MB | **24 MB** | **36× less RAM** |
 | **Resident RAM (RSS, all processes)** | 1,391 MB | **83 MB** | **16.8× less RSS** |
 | **Cold launch to ready** | 1,782 ms | **158 ms** | **11.3× faster** |

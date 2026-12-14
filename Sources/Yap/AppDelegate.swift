@@ -19,7 +19,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     private var config: AppConfig = ConfigStore.load()
     private var state: AppState = .idle
+    private let microphone = MicrophoneStartup<AudioRecorder>(queue: AudioRecorder.hardwareQueue)
     private var pendingStartHandsFree: Bool?
+    private var pendingSession: GoogleSpeechSession?
+    private var startID = UUID()
     private var statusItem: NSStatusItem?
     private var statusItemVisibilityObservation: NSKeyValueObservation?
     private var menu: NSMenu!
@@ -228,6 +231,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        cancelPendingStart()
         delayedMuteTask?.cancel()
         mediaMuter.restore()
         accessibilityPollTimer?.invalidate()
@@ -392,7 +396,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         case .transcribing:
             isRecording = false; isBusy = true
         case .idle, .failed:
-            isRecording = false; isBusy = false
+            isRecording = pendingStartHandsFree != nil; isBusy = false
         }
 
         let recTitle = isRecording ? "Stop Recording" : "Start Recording"
@@ -757,7 +761,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
         case .stopHold:
             if pendingStartHandsFree == false {
-                pendingStartHandsFree = nil
+                cancelPendingStart()
                 return
             }
             if case .recording(let handsFree) = state, !handsFree {
@@ -765,9 +769,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             }
 
         case .toggleHandsFree:
-            if pendingStartHandsFree != nil {
-                // Fast tap of Fn+Space before async mic permission check completed -> lock into hands-free.
-                pendingStartHandsFree = true
+            if let handsFree = pendingStartHandsFree {
+                if handsFree { cancelPendingStart() }
+                else { pendingStartHandsFree = true }
                 return
             }
             switch state {
@@ -785,6 +789,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             }
 
         case .toggle:
+            if pendingStartHandsFree != nil { cancelPendingStart(); return }
             switch state {
             case .recording:
                 stopRecordingAndTranscribe()
@@ -795,12 +800,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             }
 
         case .stop:
+            cancelPendingStart()
             if case .recording = state {
                 stopRecordingAndTranscribe()
             }
 
         case .dismiss:
-            pendingStartHandsFree = nil
+            cancelPendingStart()
             switch state {
             case .recording:
                 cancelRecording()
@@ -812,6 +818,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             }
 
         case .retry:
+            guard pendingStartHandsFree == nil else { return }
             guard case .failed = state, let samples = failedSamples else { return }
             failedSamples = nil
             let plan = currentTranscriptionPlan()
@@ -832,31 +839,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
     }
 
+    private func cancelPendingStart() {
+        guard pendingStartHandsFree != nil else { return }
+        startID = UUID()
+        pendingStartHandsFree = nil
+        microphone.cancel()
+        pendingSession?.cancel()
+        pendingSession = nil
+    }
+
     private func startRecording(handsFree: Bool) {
+        guard pendingStartHandsFree == nil else { return }
         pendingStartHandsFree = handsFree
-        Task { @MainActor [weak self] in
-            guard let self else { return }
+        startID = UUID()
+        Task { @MainActor [weak self, startID] in
             let granted = await AudioRecorder.checkPermission()
+            guard let self, self.startID == startID else { return }
             self.viewModel.refreshPermissions()
             guard granted else {
-                self.pendingStartHandsFree = nil
+                self.cancelPendingStart()
                 self.openMainWindow()
                 return
             }
-            guard let effectiveHandsFree = self.pendingStartHandsFree else { return }
-            self.pendingStartHandsFree = nil
-
-            guard self.activeRecording == nil else { return }
-            switch self.state {
-            case .idle, .failed:
-                self.beginCapture(handsFree: effectiveHandsFree)
-            case .recording, .transcribing:
-                break
-            }
+            self.beginCapture()
         }
     }
 
-    private func beginCapture(handsFree: Bool) {
+    private func beginCapture() {
         failedSamples = nil
         let plan = currentTranscriptionPlan()
         let session = plan.usesCloud ? GoogleSpeechSession() : nil
@@ -865,18 +874,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             localModels.prewarm(plan.primary)
         }
         let targetDeviceID = audioDevices.activeDevice()?.deviceID
-        do {
-            let recorder = try AudioRecorder.start(
+        pendingSession = session
+        microphone.start(open: { [weak self, startID] cancelled in
+            try AudioRecorder.start(
                 deviceID: targetDeviceID,
-                onChunk: { chunk in
-                    session?.sendAudio(chunk)
-                },
+                cancelled: cancelled,
+                onChunk: { session?.sendAudio($0) },
                 onLevel: { [weak self] level in
                     Task { @MainActor [weak self] in
-                        self?.hud.setLevel(level)
+                        guard let self, self.startID == startID, self.activeRecording != nil else { return }
+                        self.hud.setLevel(level)
                     }
                 }
             )
+        }, discard: { _ = try? $0.stop() }) { [weak self] result in
+            guard let self, let handsFree = self.pendingStartHandsFree else { return }
+            pendingStartHandsFree = nil
+            pendingSession = nil
+            guard case .success(let recorder) = result else {
+                session?.cancel()
+                if case .failure(let error) = result {
+                    fputs("yap: couldn't start recording: \(error)\n", stderr)
+                }
+                setState(.failed(.error))
+                return
+            }
             activeRecording = (recorder, session, plan)
             setState(.recording(handsFree: handsFree))
 
@@ -896,11 +918,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                     mediaMuter.muteForDictation()
                 }
             }
-        } catch {
-            session?.cancel()
-            mediaMuter.restore()
-            fputs("yap: couldn't start recording: \(error.localizedDescription)\n", stderr)
-            setState(.failed(.error))
         }
     }
 

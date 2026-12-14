@@ -29,7 +29,16 @@ final class AudioRecorder: @unchecked Sendable {
 
     private static let minSamples = 512 // ~32 ms at 16 kHz
 
+    static let hardwareQueue: OperationQueue = {
+        let queue = OperationQueue()
+        queue.name = "Yap microphone"
+        queue.qualityOfService = .userInitiated
+        queue.maxConcurrentOperationCount = 1
+        return queue
+    }()
+
     private let engine = AVAudioEngine()
+    private lazy var inputNode = engine.inputNode
     private let lock = NSLock()
     private var samples: [Int16] = []
     private var isStopped = false
@@ -51,11 +60,13 @@ final class AudioRecorder: @unchecked Sendable {
 
     static func start(
         deviceID: AudioDeviceID? = nil,
+        cancelled: () -> Bool,
         onChunk: @escaping @Sendable (Data) -> Void,
         onLevel: @escaping @Sendable (Float) -> Void
     ) throws -> AudioRecorder {
         let recorder = AudioRecorder()
-        let inputNode = recorder.engine.inputNode
+        let inputNode = recorder.inputNode
+        guard !cancelled() else { throw CancellationError() }
 
         // Pin a specific CoreAudio input device if requested (avoids switching Bluetooth headphones to HFP).
         if var devID = deviceID, devID != AudioDeviceID(kAudioObjectUnknown), let audioUnit = inputNode.audioUnit {
@@ -139,6 +150,7 @@ final class AudioRecorder: @unchecked Sendable {
         }
 
         recorder.engine.prepare()
+        guard !cancelled() else { throw CancellationError() }
         try recorder.engine.start()
         return recorder
     }
@@ -146,14 +158,14 @@ final class AudioRecorder: @unchecked Sendable {
     func stop() throws -> [Int16] {
         lock.lock()
         isStopped = true
-        lock.unlock()
-
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
-
-        lock.lock()
         let collected = samples
         lock.unlock()
+
+        // Close the tap before the next open, without waiting on hardware from AppKit.
+        Self.hardwareQueue.addOperation { [self] in
+            inputNode.removeTap(onBus: 0)
+            engine.stop()
+        }
 
         guard collected.count >= Self.minSamples else {
             throw RecorderError.recordingEmpty

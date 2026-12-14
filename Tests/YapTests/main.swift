@@ -367,8 +367,7 @@ runTest("cursor context smart spacing and capitalization") {
 let args = Array(CommandLine.arguments.dropFirst())
 if args.count == 2 && args[0] == "--live" {
     let pcmPath = args[1]
-    let sem = DispatchSemaphore(value: 0)
-    Task.detached {
+    await Task.detached {
         do {
             let pcm = try Data(contentsOf: URL(fileURLWithPath: pcmPath))
             let samples: [Int16] = pcm.withUnsafeBytes { raw in
@@ -395,9 +394,7 @@ if args.count == 2 && args[0] == "--live" {
         } catch {
             runner.fail("  ✗ live Google WebChannel test failed: \(error)")
         }
-        sem.signal()
-    }
-    sem.wait()
+    }.value
 }
 
 // MARK: - Fuzzy history search
@@ -511,5 +508,54 @@ runTest("model catalog sizes read like Finder") {
     expect(ModelCatalog.info(for: .parakeetUltra).isRecommended, "Parakeet Ultra is the recommended local model")
 }
 
+@MainActor
+func testMicrophoneStartup() async {
+    let queue = OperationQueue()
+    queue.maxConcurrentOperationCount = 1
+    let startup = MicrophoneStartup<Int>(queue: queue)
+    let release = DispatchSemaphore(value: 0)
+    let discarded = DispatchSemaphore(value: 0)
+    let entered = DispatchSemaphore(value: 0)
+    var timedOut = false
+    startup.start(timeout: .milliseconds(150), open: { cancelled in
+        entered.signal()
+        _ = release.wait(timeout: .now() + 3)
+        expect(cancelled(), "stalled open observes cancellation")
+        return 1
+    }, discard: { value in
+        expect(value == 1, "only the expired recorder is discarded")
+        discarded.signal()
+    }) { result in
+        if case .failure(MicrophoneStartup<Int>.Failure.timedOut) = result { timedOut = true }
+        else { runner.fail("expired recorder reached the UI") }
+    }
+    for _ in 0..<100 where !timedOut { try? await Task.sleep(for: .milliseconds(10)) }
+    expect(entered.wait(timeout: .now()) == .success, "hardware operation started")
+    expect(timedOut, "main actor handles timeout while hardware is still blocked")
+    release.signal()
+
+    var opened: Int?
+    startup.start(open: { _ in 2 }, discard: { _ in runner.fail("discarded retry") }) {
+        opened = try? $0.get()
+    }
+    for _ in 0..<100 where opened == nil { try? await Task.sleep(for: .milliseconds(10)) }
+    expect(opened == 2, "retry succeeds after driver recovers")
+    func isSignalled(_ signal: DispatchSemaphore) -> Bool { signal.wait(timeout: .now()) == .success }
+    var cleaned = false
+    for _ in 0..<100 {
+        if isSignalled(discarded) { cleaned = true; break }
+        try? await Task.sleep(for: .milliseconds(10))
+    }
+    expect(cleaned, "late recorder cleaned up")
+
+    queue.isSuspended = true
+    startup.start(open: { _ in runner.fail("cancelled press opened microphone"); return 3 },
+                  discard: { _ in }) { _ in runner.fail("cancelled press completed") }
+    startup.cancel()
+    queue.isSuspended = false
+    await withCheckedContinuation { done in queue.addOperation { done.resume() } }
+}
+
+await testMicrophoneStartup()
 print("Done: \(runner.passed) checks passed, \(runner.failed) failed.")
 exit(runner.failed == 0 ? 0 : 1)

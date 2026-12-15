@@ -110,27 +110,31 @@ struct CleanupDecoder: Decodable {
 public enum CleanupText {
     public enum Action { case keep, delete, original, cue }
 
-    // Parakeet can group "um" with the old time or label the entire cue
-    // as filler. Hide hesitations around explicit numeric cues from inference
-    // only. Keep source slices so an unconfirmed correction remains verbatim.
+    // Present one explicit cue between numbers to the tagger. Keep source
+    // slices so rejected edits retain every hesitation and repeated cue.
     static func modelWords(_ line: String) -> [Substring] {
         let words = line.split(whereSeparator: { $0.isWhitespace })
-        func hesitation(_ word: Substring) -> Bool {
-            word.lowercased().wholeMatch(of: /(?:um+|uh+|erm+),?/) != nil
-        }
         var skip = Set<Int>()
-        for i in words.indices where words[i].lowercased().wholeMatch(of: /(?:no|sorry|actually),?/) != nil {
-            var left = i
-            var right = i + 1
-            while left > 0 && hesitation(words[left - 1]) { left -= 1 }
-            while right < words.count && hesitation(words[right]) { right += 1 }
-            guard left > 0, right < words.count, left < i || right > i + 1,
-                  words[right].first?.isNumber == true else { continue }
-            let marker = words[left - 1].lowercased().wholeMatch(of: /[ap]\.?m\.?[,.?]?/) != nil
-            let number = left - (marker ? 2 : 1)
-            guard number >= 0, words[number].first?.isNumber == true else { continue }
-            skip.formUnion(left..<i)
-            skip.formUnion((i + 1)..<right)
+        for number in words.indices where words[number].first?.isNumber == true {
+            var start = number + 1
+            if start < words.count, words[start].lowercased().wholeMatch(of: /[ap]\.?m\.?[,.?]?/) != nil { start += 1 }
+            var i = start
+            var firstCue: Range<Int>?
+            while i < words.count {
+                let word = words[i].lowercased()
+                if word.wholeMatch(of: /(?:um+|uh+|erm+),?/) != nil { i += 1; continue }
+                let cue = i
+                if i + 1 < words.count,
+                   (word + " " + words[i + 1].lowercased()).wholeMatch(of: /(?:i mean|make that|no,? wait),?/) != nil {
+                    i += 2
+                } else if word.wholeMatch(of: /(?:no|sorry|actually),?/) != nil {
+                    i += 1
+                } else { break }
+                if firstCue == nil { firstCue = cue..<i }
+            }
+            guard let firstCue, i < words.count, words[i].first?.isNumber == true else { continue }
+            skip.formUnion(start..<firstCue.lowerBound)
+            skip.formUnion(firstCue.upperBound..<i)
         }
         return skip.isEmpty ? words : words.indices.compactMap { skip.contains($0) ? nil : words[$0] }
     }
@@ -173,17 +177,25 @@ public enum CleanupText {
         var result = ""
         var cursor = line.startIndex
         var i = 0
-        while i < words.count {
+        edits: while i < words.count {
             guard remove[i] else { i += 1; continue }
             let start = i
             while i < words.count && remove[i] { i += 1 }
             let span = words[start..<i]
             let cue = span.map { $0.lowercased().trimmingCharacters(in: .punctuationCharacters) }.joined(separator: " ")
             // Dropping just the cue would leave both alternatives side by side.
-            if start > 0 && ["i mean", "sorry", "actually", "or rather", "make that"].contains(cue) { return line }
+            if ["i mean", "sorry", "actually", "or rather", "make that"].contains(cue) { continue }
             // All other edits retain the normal protections.
             let protected = ["like", "not", "never", "nothing", "neither", "nor", "without", "none", "cannot"]
-            if !numericCorrection(words, actions, start..<i) {
+            // A filler directly before the old value can share its deletion span.
+            var number = start
+            while number < i, actions[number] == .delete {
+                let token = words[number].lowercased()
+                guard token.wholeMatch(of: /(?:um+|uh+|erm+),?/) != nil ||
+                    (token == "like" && number > 0 && words[number - 1].lowercased() == "at") else { break }
+                number += 1
+            }
+            if !numericCorrection(words, actions, number..<i) {
                 for (offset, word) in span.enumerated() {
                     let key = word.lowercased().trimmingCharacters(in: .punctuationCharacters)
                     guard !protected.contains(key), !key.hasSuffix("n't"), !key.hasSuffix("n’t"),
@@ -191,7 +203,7 @@ public enum CleanupText {
                           !word.contains("--"), !word.contains(where: { ".!?".contains($0) }),
                           !word.contains(where: { !$0.isASCII && $0.isLetter }),
                           key != "no" || (span.count > 1 && offset == span.count - 1 && i < words.count)
-                    else { return line }
+                    else { continue edits }
                 }
             }
             let left = start == 0 ? words[start].startIndex : words[start - 1].endIndex

@@ -571,6 +571,8 @@ runTest("cleanup preserves protected speech and avoids partial corrections") {
     expect(CleanupText.render("  Um, we  can, uh, ship.", remove: [true, false, false, true, false])
            == "  We  can ship.", "preserve spacing outside edits")
     expect(CleanupText.render("Um, uh", remove: [true, true]) == "Um, uh", "never erase the entire line")
+    expect(CleanupText.render("Um, keep 8080 here", remove: [true, false, true, false])
+           == "Keep 8080 here", "a protected number should not restore a separate filler")
     let partial = "Friday, I mean Saturday."
     expect(CleanupText.render(partial, remove: [false, true, true, false]) == partial, "keep cue without repair")
     for token in ["not", "don't", "never", "no", "3", "foo.bar", "--force", "a@b", "src/main", "like", "Monday."] {
@@ -600,6 +602,15 @@ runTest("only explicit numeric corrections may override protected tokens") {
 if let path = ProcessInfo.processInfo.environment["YAP_CLEANUP_TEST_DIR"] {
     runTest("real Core ML cleanup for each recognizer") {
         let tagger = try CleanupTagger(directory: URL(fileURLWithPath: path))
+        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("cleanup.tsv")
+        for row in try String(contentsOf: fixture, encoding: .utf8).split(separator: "\n") {
+            let pair = row.split(separator: "\t")
+            for source in TranscriptionModelID.allCases {
+                let actual = try tagger.clean(String(pair[0]), source: source)
+                expect(actual == pair[1], "\(source) input \(pair[0]) got \(actual)")
+            }
+        }
         let prefix = String(repeating: "This is a test of the system. ", count: 76)
         let long = prefix + "Let's meet on Tuesday, sorry, Wednesday."
         let result = try tagger.clean(long, source: .parakeetUltra)

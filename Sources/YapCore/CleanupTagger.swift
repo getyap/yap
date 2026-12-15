@@ -102,7 +102,15 @@ public final class CleanupTagger {
             let words = CleanupText.modelWords(line)
             guard words.count > 1 else { return line }
             let prefix = try ["[CLS]", "<asr:\(family)>", "<style:prose>"].map(tokenizer.special)
-            let encoded = try words.map(tokenizer.encode)
+            // Restore sentence case when a skipped hesitation began a sentence.
+            let encoded = try words.enumerated().map { i, word in
+                if i > 0, words[i - 1].last == ".",
+                   line[words[i - 1].endIndex..<word.startIndex].contains(where: { !$0.isWhitespace }),
+                   let initial = word.first, initial.isLowercase {
+                    return try tokenizer.encode((initial.uppercased() + word.dropFirst())[...])
+                }
+                return try tokenizer.encode(word)
+            }
             // Overlap by 16 words. Use the prediction with the most context on
             // both sides and decode the entire line once, including window seams.
             var emissions = Array(repeating: [Double](), count: words.count)

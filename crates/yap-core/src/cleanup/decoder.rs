@@ -154,46 +154,49 @@ fn key(word: &str) -> String {
         .to_lowercase()
 }
 
-// Match CleanupText.modelWords. Only omit hesitations from model input.
+static FILLER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(?:um+|uh+|erm+),?$").unwrap());
+
+// Match CleanupText.modelWords. Keep one explicit cue between numbers for inference.
 // Source slices still point into the intact line for lossless fallback.
 pub(super) fn model_words(line: &str) -> Vec<&str> {
-    static FILLER: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?i)^(?:um+|uh+|erm+),?$").unwrap());
     static CUE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?i)^(?:no|sorry|actually),?$").unwrap());
+    static PAIR: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)^(?:i mean|make that|no,? wait),?$").unwrap());
     static MARKER: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?i)^[ap]\.?m\.?[,.?]?$").unwrap());
     let mut words: Vec<_> = line.split_whitespace().collect();
     let mut skip = vec![false; words.len()];
-    for i in 0..words.len() {
-        if !CUE.is_match(words[i]) {
+    for number in 0..words.len() {
+        if !words[number].starts_with(char::is_numeric) {
             continue;
         }
-        let mut left = i;
-        let mut right = i + 1;
-        while left > 0 && FILLER.is_match(words[left - 1]) {
-            left -= 1;
+        let mut start = number + 1;
+        if words.get(start).is_some_and(|w| MARKER.is_match(w)) {
+            start += 1;
         }
-        while right < words.len() && FILLER.is_match(words[right]) {
-            right += 1;
+        let mut i = start;
+        let mut first_cue = None;
+        while i < words.len() {
+            if FILLER.is_match(words[i]) {
+                i += 1;
+                continue;
+            }
+            let cue = i;
+            if i + 1 < words.len() && PAIR.is_match(&words[i..=i + 1].join(" ")) {
+                i += 2;
+            } else if CUE.is_match(words[i]) {
+                i += 1;
+            } else {
+                break;
+            }
+            first_cue.get_or_insert(cue..i);
         }
-        if left == 0
-            || right == words.len()
-            || (left == i && right == i + 1)
-            || !words[right].starts_with(char::is_numeric)
-        {
-            continue;
+        let Some(cue) = first_cue else { continue };
+        if i < words.len() && words[i].starts_with(char::is_numeric) {
+            skip[start..cue.start].fill(true);
+            skip[cue.end..i].fill(true);
         }
-        let width = if MARKER.is_match(words[left - 1]) {
-            2
-        } else {
-            1
-        };
-        if left < width || !words[left - width].starts_with(char::is_numeric) {
-            continue;
-        }
-        skip[left..i].fill(true);
-        skip[i + 1..right].fill(true);
     }
     let mut flags = skip.into_iter();
     words.retain(|_| !flags.next().unwrap_or(false));
@@ -242,7 +245,7 @@ pub(super) fn render(line: &str, words: &[&str], actions: &[Action]) -> String {
     let mut result = String::new();
     let mut cursor = 0;
     let mut i = 0;
-    while i < words.len() {
+    'edits: while i < words.len() {
         if actions[i] == Action::Keep {
             i += 1;
             continue;
@@ -253,15 +256,23 @@ pub(super) fn render(line: &str, words: &[&str], actions: &[Action]) -> String {
         }
         let span = &words[start..i];
         let cue = span.iter().map(|w| key(w)).collect::<Vec<_>>().join(" ");
-        if start > 0
-            && matches!(
-                cue.as_str(),
-                "i mean" | "sorry" | "actually" | "or rather" | "make that"
-            )
-        {
-            return line.into();
+        if matches!(
+            cue.as_str(),
+            "i mean" | "sorry" | "actually" | "or rather" | "make that"
+        ) {
+            continue;
         }
-        if !numeric_correction(words, actions, start, i) {
+        let mut number = start;
+        while number < i && actions[number] == Action::Delete {
+            let like = words[number].eq_ignore_ascii_case("like")
+                && number > 0
+                && words[number - 1].eq_ignore_ascii_case("at");
+            if !like && !FILLER.is_match(words[number]) {
+                break;
+            }
+            number += 1;
+        }
+        if !numeric_correction(words, actions, number, i) {
             for (idx, word) in span.iter().enumerate() {
                 let k = key(word);
                 if matches!(
@@ -285,7 +296,7 @@ pub(super) fn render(line: &str, words: &[&str], actions: &[Action]) -> String {
                     })
                     || (k == "no" && !(span.len() > 1 && idx + 1 == span.len() && i < words.len()))
                 {
-                    return line.into();
+                    continue 'edits;
                 }
             }
         }

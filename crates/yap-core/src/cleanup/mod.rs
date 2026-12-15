@@ -110,14 +110,27 @@ impl Model {
                 continue;
             }
             let mut encoded = Vec::with_capacity(words.len());
-            for word in &words {
+            for (i, &word) in words.iter().enumerate() {
                 ensure!(
                     word.len() <= 256 && Instant::now() < deadline,
                     "cleanup budget exceeded"
                 );
+                // Restore sentence case when a skipped hesitation began a sentence.
+                let mut capitalized;
+                let mut input = word;
+                if i > 0 && words[i - 1].ends_with('.') {
+                    let offset = |w: &str| w.as_ptr() as usize - line.as_ptr() as usize;
+                    let gap = &line[offset(words[i - 1]) + words[i - 1].len()..offset(word)];
+                    if !gap.trim().is_empty() && word.starts_with(|c: char| c.is_ascii_lowercase())
+                    {
+                        capitalized = word.to_owned();
+                        capitalized[..1].make_ascii_uppercase();
+                        input = &capitalized;
+                    }
+                }
                 let tokens = self
                     .tokenizer
-                    .encode(*word, false)
+                    .encode(input, false)
                     .map_err(|e| anyhow!("{e}"))?;
                 ensure!(!tokens.is_empty(), "empty cleanup token");
                 encoded.push(tokens);
@@ -227,6 +240,12 @@ mod tests {
             let words: Vec<_> = line.split_whitespace().collect();
             assert_eq!(decoder::render(&line, &words, &[Keep, Delete, Keep]), line);
         }
+        let line = "Um, keep 8080 here";
+        let words: Vec<_> = line.split_whitespace().collect();
+        assert_eq!(
+            decoder::render(line, &words, &[Delete, Keep, Delete, Keep]),
+            "Keep 8080 here"
+        );
         assert!(Model::load(b"corrupt").is_err());
     }
 
@@ -279,6 +298,10 @@ mod tests {
             clean(path.clone(), input.into()).await,
             "Let's meet on Wednesday.\nWe can ship."
         );
+        for row in include_str!("../../../../Tests/cleanup.tsv").lines() {
+            let (input, expected) = row.split_once('\t').unwrap();
+            assert_eq!(clean(path.clone(), input.into()).await, expected, "{input}");
+        }
         let time = "Hey, can we meet tomorrow at 5 pm? No, 6 pm.";
         assert_eq!(
             clean(path.clone(), time.into()).await,

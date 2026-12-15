@@ -7,6 +7,61 @@ struct ModelsView: View {
     @ObservedObject var vm: AppViewModel
     @ObservedObject var models: LocalModelManager
 
+    private var cleanupSection: some View {
+        Section {
+            HStack {
+                if models.cleanupInstalled {
+                    Toggle("Clean up dictation", isOn: Binding(
+                        get: { vm.config.cleanupEnabled },
+                        set: { enabled in
+                            vm.updateConfig { $0.cleanupEnabled = enabled }
+                            if !enabled { Task { await models.cleanup.unload() } }
+                        }
+                    ))
+                    .disabled(models.cleanupTask != nil)
+                    Menu {
+                        Link("About Hex CleanupTagger", destination: URL(string: "https://github.com/anomalyco/hex/releases/tag/model-cleanup-tagger-3")!)
+                        Button("Move to Trash…", role: .destructive) { vm.confirmCleanupDelete = true }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .accessibilityLabel("Cleanup model options")
+                } else {
+                    Text("Clean up dictation")
+                    Spacer()
+                    if let task = models.cleanupTask {
+                        ProgressView().controlSize(.small)
+                        Button("Cancel") { task.cancel() }
+                    } else {
+                        Button("Download & Enable") {
+                            models.downloadCleanup { vm.updateConfig { $0.cleanupEnabled = true } }
+                        }
+                    }
+                }
+            }
+        } header: {
+            Text("Transcript")
+        } footer: {
+            VStack(alignment: .leading) {
+                if let error = models.cleanupError { Text(error).foregroundStyle(.red) }
+                Text("Remove fillers and keep spoken corrections in English. Runs on this Mac with any model." + (models.cleanupInstalled ? "" : " 30 MB download."))
+            }
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .confirmationDialog("Remove the cleanup model?", isPresented: $vm.confirmCleanupDelete) {
+            Button("Move to Trash", role: .destructive) {
+                vm.updateConfig { $0.cleanupEnabled = false }
+                models.deleteCleanup()
+            }
+        }
+    }
+
     private var fallbackBinding: Binding<String> {
         Binding(
             get: { vm.config.offlineFallbackEnabled ? vm.config.fallbackModel.rawValue : "__off__" },
@@ -70,6 +125,8 @@ struct ModelsView: View {
                     .multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
+
+            cleanupSection
 
             Section {
                 Picker("When offline, use", selection: fallbackBinding) {

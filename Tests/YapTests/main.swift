@@ -557,5 +557,46 @@ func testMicrophoneStartup() async {
 }
 
 await testMicrophoneStartup()
+runTest("cleanup is opt-in for new and existing installations") {
+    var config = try JSONDecoder().decode(AppConfig.self, from: Data("{}".utf8))
+    expect(!AppConfig.default.cleanupEnabled && !config.cleanupEnabled, "cleanup defaults off")
+    config.cleanupEnabled = true
+    let saved = try JSONEncoder().encode(config)
+    expect(try JSONDecoder().decode(AppConfig.self, from: saved).cleanupEnabled, "cleanup preference persists")
+}
+
+runTest("cleanup preserves protected speech and avoids partial corrections") {
+    expect(CleanupText.render("Meet on Tuesday, sorry, Wednesday.", remove: [false, false, true, true, false])
+           == "Meet on Wednesday.", "use the replacement")
+    expect(CleanupText.render("  Um, we  can, uh, ship.", remove: [true, false, false, true, false])
+           == "  We  can ship.", "preserve spacing outside edits")
+    expect(CleanupText.render("Um, uh", remove: [true, true]) == "Um, uh", "never erase the entire line")
+    let partial = "Friday, I mean Saturday."
+    expect(CleanupText.render(partial, remove: [false, true, true, false]) == partial, "keep cue without repair")
+    for token in ["not", "don't", "never", "no", "3", "foo.bar", "--force", "a@b", "src/main", "like", "Monday."] {
+        let line = "keep \(token) here"
+        expect(CleanupText.render(line, remove: [false, true, false]) == line, "protect \(token)")
+    }
+}
+
+// Opt in with the directory installed by Models → Clean up dictation. No network in normal tests.
+if let path = ProcessInfo.processInfo.environment["YAP_CLEANUP_TEST_DIR"] {
+    runTest("real Core ML cleanup for each recognizer") {
+        let tagger = try CleanupTagger(directory: URL(fileURLWithPath: path))
+        let prefix = String(repeating: "This is a test of the system. ", count: 76)
+        let long = prefix + "Let's meet on Tuesday, sorry, Wednesday."
+        let result = try tagger.clean(long, source: .parakeetUltra)
+        expect(result.hasSuffix("Let's meet on Wednesday."), "correction beyond the first Core ML window")
+        for source in TranscriptionModelID.allCases {
+            let input = "Let's meet on Tuesday, sorry, Wednesday.\nWe can, uh, ship."
+            expect(try tagger.clean(input, source: source) == "Let's meet on Wednesday.\nWe can ship.", "correction and filler for \(source)")
+            let clean = "I don't want to delete --force or port 8080."
+            expect(try tagger.clean(clean, source: source) == clean, "unchanged for \(source)")
+            let correction = try tagger.clean("Book it for Friday, I mean Saturday.", source: source)
+            expect(correction == "Book it for Saturday." || correction == "Book it for Friday, I mean Saturday.", "avoid partial correction for \(source)")
+        }
+    }
+}
+
 print("Done: \(runner.passed) checks passed, \(runner.failed) failed.")
 exit(runner.failed == 0 ? 0 : 1)

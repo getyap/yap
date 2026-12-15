@@ -173,6 +173,14 @@ public sealed partial class MainWindow : Window
             // Toggles
             MuteToggle.IsOn = state.Config.MuteMediaWhileDictating;
             SoundsToggle.IsOn = state.Config.SoundEffectsEnabled;
+            CleanupToggle.IsOn = state.Config.CleanupEnabled;
+            CleanupToggle.IsEnabled = state.CleanupStatus != "downloading";
+            CleanupDescription.Text = state.CleanupStatus switch
+            {
+                "downloading" => "Downloading cleanup model…",
+                "" => "Removes English fillers and keeps spoken corrections locally after transcription. One-time 27 MB download.",
+                _ => state.CleanupStatus
+            };
             SmartContextToggle.IsOn = state.Config.SmartContextFormatting;
             AutostartToggle.IsOn = state.LaunchAtLogin;
             ConfirmDeleteToggle.IsOn = state.Config.ConfirmDelete;
@@ -599,6 +607,15 @@ public sealed partial class MainWindow : Window
         if (_suppressEvents) return;
         var cfg = _state.Config.Clone();
         cfg.SoundEffectsEnabled = SoundsToggle.IsOn;
+        _state.Config = cfg;
+        _ = _ipc.SendConfigAsync(cfg);
+    }
+
+    private void CleanupToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_suppressEvents) return;
+        var cfg = _state.Config.Clone();
+        cfg.CleanupEnabled = CleanupToggle.IsOn;
         _state.Config = cfg;
         _ = _ipc.SendConfigAsync(cfg);
     }

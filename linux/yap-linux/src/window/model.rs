@@ -70,6 +70,8 @@ pub mod qobject {
         #[qproperty(QString, selected_mic_id, cxx_name = "selectedMicId")]
         #[qproperty(QString, microphones)]
         #[qproperty(bool, mute_media, cxx_name = "muteMedia")]
+        #[qproperty(bool, cleanup_enabled, cxx_name = "cleanupEnabled")]
+        #[qproperty(QString, cleanup_status, cxx_name = "cleanupStatus")]
         #[qproperty(bool, sound_effects, cxx_name = "soundEffects")]
         #[qproperty(bool, confirm_delete, cxx_name = "confirmDelete")]
         #[qproperty(bool, launch_at_login, cxx_name = "launchAtLogin")]
@@ -98,6 +100,14 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "saveMuteMedia"]
         fn save_mute_media(self: Pin<&mut Settings>, enabled: bool);
+
+        #[qinvokable]
+        #[cxx_name = "saveCleanup"]
+        fn save_cleanup(self: Pin<&mut Settings>, enabled: bool);
+
+        #[qinvokable]
+        #[cxx_name = "pollCleanup"]
+        fn poll_cleanup(self: Pin<&mut Settings>);
 
         #[qinvokable]
         #[cxx_name = "saveSoundEffects"]
@@ -340,6 +350,9 @@ pub struct SettingsRust {
     selected_mic_id: QString,
     microphones: QString,
     mute_media: bool,
+    cleanup_enabled: bool,
+    cleanup_status: QString,
+    cleanup_result: Arc<Mutex<Option<bool>>>,
     sound_effects: bool,
     confirm_delete: bool,
     launch_at_login: bool,
@@ -359,6 +372,9 @@ impl Default for SettingsRust {
             selected_mic_id: QString::from(cfg.selected_mic_id.as_deref().unwrap_or("")),
             microphones: QString::from("[]"),
             mute_media: cfg.mute_media_while_dictating,
+            cleanup_enabled: cfg.cleanup_enabled && cleanup_installed(),
+            cleanup_status: QString::default(),
+            cleanup_result: Arc::new(Mutex::new(None)),
             sound_effects: cfg.sound_effects_enabled,
             confirm_delete: cfg.confirm_delete,
             launch_at_login: config::is_autostart_enabled(),
@@ -371,6 +387,10 @@ impl Default for SettingsRust {
     }
 }
 
+fn cleanup_installed() -> bool {
+    config::data_dir().is_ok_and(|dir| yap_core::cleanup::installed(&dir))
+}
+
 impl qobject::Settings {
     fn load(mut self: Pin<&mut Self>) {
         let cfg = config::load();
@@ -381,6 +401,7 @@ impl qobject::Settings {
         self.as_mut()
             .set_mute_media(cfg.mute_media_while_dictating);
         self.as_mut().set_sound_effects(cfg.sound_effects_enabled);
+        self.as_mut().set_cleanup_enabled(cfg.cleanup_enabled && cleanup_installed());
         self.as_mut().set_confirm_delete(cfg.confirm_delete);
         self.as_mut()
             .set_launch_at_login(config::is_autostart_enabled());
@@ -459,6 +480,41 @@ impl qobject::Settings {
         if config::save(&cfg).is_ok() {
             self.as_mut().set_mute_media(enabled);
             notify_daemon_reload();
+        }
+    }
+
+    fn save_cleanup(mut self: Pin<&mut Self>, enabled: bool) {
+        if enabled && !cleanup_installed() {
+            self.as_mut().set_cleanup_status(QString::from("downloading"));
+            let slot = Arc::clone(&self.cleanup_result);
+            super::runtime().spawn(async move {
+                let ok = match config::data_dir() {
+                    Ok(dir) => yap_core::cleanup::install(dir).await.is_ok(),
+                    Err(_) => false,
+                };
+                if let Ok(mut result) = slot.lock() {
+                    *result = Some(ok);
+                }
+            });
+            return;
+        }
+        let mut cfg = config::load();
+        cfg.cleanup_enabled = enabled;
+        if config::save(&cfg).is_ok() {
+            self.as_mut().set_cleanup_enabled(enabled);
+            self.as_mut().set_cleanup_status(QString::default());
+            notify_daemon_reload();
+        } else {
+            self.as_mut().set_cleanup_status(QString::from("Could not save settings."));
+        }
+    }
+
+    fn poll_cleanup(mut self: Pin<&mut Self>) {
+        let result = self.cleanup_result.lock().ok().and_then(|mut g| g.take());
+        match result {
+            Some(true) => self.save_cleanup(true),
+            Some(false) => self.as_mut().set_cleanup_status(QString::from("Download failed. Try again.")),
+            None => {}
         }
     }
 

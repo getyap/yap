@@ -81,6 +81,7 @@ impl From<&UpdateState> for IpcUpdateState {
 #[derive(Debug, Clone, Serialize)]
 pub struct StateSnapshot {
     pub config: AppConfig,
+    pub cleanup_status: String,
     pub launch_at_login: bool,
     pub version: String,
     pub devices: Vec<IpcDevice>,
@@ -133,6 +134,7 @@ impl UiIpcServer {
         update_state: &UpdateState,
     ) -> Self {
         let initial = StateSnapshot {
+            cleanup_status: String::new(),
             config,
             launch_at_login: autostart::is_enabled(),
             version: CURRENT_VERSION.to_string(),
@@ -171,12 +173,14 @@ impl UiIpcServer {
     pub fn update_state(
         &self,
         config: &AppConfig,
+        cleanup_status: &str,
         devices: &[AudioInputDevice],
         history: &[HistoryEntry],
         playing_id: Option<String>,
         update_state: &UpdateState,
     ) {
         let snap = StateSnapshot {
+            cleanup_status: cleanup_status.to_owned(),
             config: config.clone(),
             launch_at_login: autostart::is_enabled(),
             version: CURRENT_VERSION.to_string(),

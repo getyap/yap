@@ -387,6 +387,7 @@ async fn transcribe(
     session: GoogleSpeechSession,
     samples: &[i16],
     check_speech: bool,
+    cleanup: bool,
 ) -> Result<Option<String>> {
     if check_speech && !audio_utils::has_speech(samples, HistoryStore::SAMPLE_RATE as usize) {
         session.cancel();
@@ -394,7 +395,13 @@ async fn transcribe(
     }
     let text = session.finish().await?;
     let trimmed = text.trim().to_string();
-    Ok((!trimmed.is_empty()).then_some(trimmed))
+    if trimmed.is_empty() { return Ok(None); }
+    if cleanup {
+        if let Ok(dir) = config::data_dir() {
+            return Ok(Some(yap_core::cleanup::clean(dir, trimmed).await));
+        }
+    }
+    Ok(Some(trimmed))
 }
 
 async fn settle(
@@ -629,6 +636,7 @@ async fn run_daemon() -> Result<()> {
             (Event::ReloadConfig, cur) => {
                 active = cur;
                 cfg = config::load();
+                if !cfg.cleanup_enabled { yap_core::cleanup::unload(); }
                 toggle_mode.store(cfg.shortcut_mode.is_toggle(), Ordering::Relaxed);
                 let sel = cfg.selected_mic_id.clone();
                 let devs = tokio::task::spawn_blocking(audio::list_input_devices)
@@ -737,7 +745,7 @@ async fn run_daemon() -> Result<()> {
                 };
                 ui.set(State::Transcribing).await;
                 let session = GoogleSpeechSession::replay(&samples);
-                let work = transcribe(session, &samples, false);
+                let work = transcribe(session, &samples, false, cfg.cleanup_enabled);
                 failed = match unless_dismissed(work, &mut events, &mut quit).await {
                     Some(result) => settle(&mut ui, &mut paster, &mut last, result, samples).await,
                     None => cancel(&mut ui, samples).await,
@@ -808,7 +816,7 @@ async fn finish_dictation(
     ui.set(State::Transcribing).await;
     let failed = match rec.recording.stop().await {
         Ok(samples) => {
-            let work = transcribe(rec.session, &samples, true);
+            let work = transcribe(rec.session, &samples, true, cfg.cleanup_enabled);
             match unless_dismissed(work, events, quit).await {
                 Some(result) => settle(ui, paster, last, result, samples).await,
                 None => cancel(ui, samples).await,

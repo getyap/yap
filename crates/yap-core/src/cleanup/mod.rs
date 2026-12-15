@@ -1,0 +1,256 @@
+//! Optional, local transcript cleanup for Windows and Linux. Only the explicit
+//! install action uses the network. Dictation always fails open to the raw text.
+mod decoder;
+
+use anyhow::{anyhow, ensure, Context, Result};
+use ort::{session::Session, value::Tensor};
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    io::{Cursor, Read, Write},
+    path::{Path, PathBuf},
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+use tokenizers::Tokenizer;
+
+const URL: &str = "https://github.com/anomalyco/hex/releases/download/model-cleanup-tagger-3/HexCleanupTagger-3-onnx.zip";
+const HASH: &str = "e8e468e3e36b45a0c62f6aab136a49ecb0de451e43690f02bffe5303140c42ce";
+const SIZE: usize = 26_975_342;
+
+fn archive(dir: &Path) -> PathBuf {
+    dir.join("models/cleanup-v3.zip")
+}
+
+pub fn installed(dir: &Path) -> bool {
+    fs::metadata(archive(dir)).is_ok_and(|m| m.len() == SIZE as u64)
+}
+
+pub async fn install(dir: PathBuf) -> Result<()> {
+    let mut response = reqwest::Client::builder()
+        .timeout(Duration::from_secs(180))
+        .build()?
+        .get(URL)
+        .send()
+        .await?
+        .error_for_status()?;
+    let mut bytes = Vec::with_capacity(SIZE);
+    while let Some(chunk) = response.chunk().await? {
+        ensure!(
+            bytes.len() + chunk.len() <= SIZE,
+            "oversized cleanup archive"
+        );
+        bytes.extend_from_slice(&chunk);
+    }
+    tokio::task::spawn_blocking(move || -> Result<()> {
+        let mut model = Model::load(&bytes)?;
+        model.clean("We can, uh, ship.")?;
+        let directory = dir.join("models");
+        fs::create_dir_all(&directory)?;
+        let mut tmp = tempfile::NamedTempFile::new_in(directory)?;
+        tmp.write_all(&bytes)?;
+        tmp.persist(archive(&dir))?;
+        Ok(())
+    })
+    .await?
+}
+
+struct Model {
+    session: Session,
+    tokenizer: Tokenizer,
+    decoder: decoder::Decoder,
+    prefix: [i64; 3],
+    sep: i64,
+}
+
+impl Model {
+    fn load(bytes: &[u8]) -> Result<Self> {
+        ensure!(
+            bytes.len() == SIZE && format!("{:x}", Sha256::digest(bytes)) == HASH,
+            "invalid cleanup archive"
+        );
+        let mut zip = zip::ZipArchive::new(Cursor::new(bytes))?;
+        let mut read = |name: &str| -> Result<Vec<u8>> {
+            let mut data = Vec::new();
+            zip.by_name(&format!("cleanup-v3/{name}"))?
+                .read_to_end(&mut data)?;
+            Ok(data)
+        };
+        let decoder = serde_json::from_slice(&read("runtime.json")?)?;
+        let tokenizer =
+            Tokenizer::from_bytes(read("tokenizer.json")?).map_err(|e| anyhow!("{e}"))?;
+        let id = |name: &str| {
+            tokenizer
+                .token_to_id(name)
+                .map(i64::from)
+                .context("missing cleanup token")
+        };
+        let prefix = [id("[CLS]")?, id("<asr:qwen3>")?, id("<style:prose>")?];
+        let sep = id("[SEP]")?;
+        let session = Session::builder()?
+            .with_intra_threads(4)
+            .map_err(ort::Error::<()>::from)?
+            .commit_from_memory(&read("cleanup_tagger_v3.int8.onnx")?)?;
+        Ok(Self {
+            session,
+            tokenizer,
+            decoder,
+            prefix,
+            sep,
+        })
+    }
+
+    fn clean(&mut self, raw: &str) -> Result<String> {
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let mut lines = Vec::new();
+        for line in raw.split('\n') {
+            let words: Vec<_> = line.split_whitespace().collect();
+            if words.len() < 2 {
+                lines.push(line.to_owned());
+                continue;
+            }
+            let mut encoded = Vec::with_capacity(words.len());
+            for word in &words {
+                ensure!(
+                    word.len() <= 256 && Instant::now() < deadline,
+                    "cleanup budget exceeded"
+                );
+                let tokens = self
+                    .tokenizer
+                    .encode(*word, false)
+                    .map_err(|e| anyhow!("{e}"))?;
+                ensure!(!tokens.is_empty(), "empty cleanup token");
+                encoded.push(tokens);
+            }
+            // Stitch overlapping windows, taking the most central prediction for each word.
+            let mut emissions = vec![[0.; 15]; words.len()];
+            let mut margins = vec![0; words.len()];
+            let mut start = 0;
+            while start < words.len() {
+                ensure!(Instant::now() < deadline, "cleanup timed out");
+                let mut ids = self.prefix.to_vec();
+                let mut positions = Vec::new();
+                let mut end = start;
+                while end < words.len() && ids.len() + encoded[end].len() < 512 {
+                    positions.push(ids.len());
+                    ids.extend(encoded[end].get_ids().iter().copied().map(i64::from));
+                    end += 1;
+                }
+                ensure!(end > start, "cleanup word too long");
+                ids.push(self.sep);
+                let count = ids.len();
+                let outputs = self.session.run(ort::inputs! {
+                    "input_ids" => Tensor::from_array(([1,count],ids))?,
+                    "attention_mask" => Tensor::from_array(([1,count],vec![1i64;count]))?
+                })?;
+                let (shape, values) = outputs
+                    .get("action_logits")
+                    .context("missing action head")?
+                    .try_extract_tensor::<f32>()?;
+                ensure!(
+                    **shape == [1, count as i64, 15] && values.iter().all(|v| v.is_finite()),
+                    "invalid action logits"
+                );
+                for (j, pos) in positions.into_iter().enumerate() {
+                    let i = start + j;
+                    let margin = (j + 1).min(end - i);
+                    if margin > margins[i] {
+                        margins[i] = margin;
+                        emissions[i] = std::array::from_fn(|k| f64::from(values[pos * 15 + k]));
+                    }
+                }
+                if end == words.len() {
+                    break;
+                }
+                start = (start + 1).max(end.saturating_sub(16));
+            }
+            lines.push(decoder::render(
+                line,
+                &words,
+                &self.decoder.deletions(&emissions),
+            ));
+        }
+        Ok(lines.join("\n"))
+    }
+}
+
+static CACHE: Mutex<Option<(PathBuf, Model, Instant)>> = Mutex::new(None);
+
+pub fn unload() {
+    if let Ok(mut cache) = CACHE.try_lock() {
+        *cache = None;
+    }
+}
+
+pub async fn clean(dir: PathBuf, raw: String) -> String {
+    if raw.len() > 16000 || raw.trim().is_empty() || !installed(&dir) {
+        return raw;
+    }
+    let input = raw.clone();
+    let work = tokio::task::spawn_blocking(move || -> Result<String> {
+        let mut cache = CACHE.lock().map_err(|_| anyhow!("cleanup unavailable"))?;
+        if !cache.as_ref().is_some_and(|(path, _, _)| *path == dir) {
+            let model = Model::load(&fs::read(archive(&dir))?)?;
+            *cache = Some((dir, model, Instant::now()));
+        }
+        let (_, model, last) = cache.as_mut().context("cleanup unavailable")?;
+        *last = Instant::now();
+        model.clean(&input)
+    });
+    let result = tokio::time::timeout(Duration::from_secs(3), work).await;
+    tokio::spawn(async {
+        let idle = Duration::from_secs(600);
+        tokio::time::sleep(idle).await;
+        if let Ok(mut cache) = CACHE.lock() {
+            if cache.as_ref().is_some_and(|(_, _, t)| t.elapsed() >= idle) {
+                *cache = None;
+            }
+        }
+    });
+    match result {
+        Ok(Ok(Ok(text))) if !text.trim().is_empty() => text,
+        _ => raw,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn protect_meaning() {
+        for token in [
+            "not", "don't", "never", "no", "3", "foo.bar", "--force", "a@b", "src/main", "like",
+            "Monday.",
+        ] {
+            let line = format!("keep {token} here");
+            let words: Vec<_> = line.split_whitespace().collect();
+            assert_eq!(decoder::render(&line, &words, &[false, true, false]), line);
+        }
+        assert!(Model::load(b"corrupt").is_err());
+    }
+
+    #[tokio::test]
+    async fn real_cleanup() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().to_owned();
+        let input = "Let's meet on Tuesday, sorry, Wednesday.\nWe can, uh, ship.";
+        assert_eq!(clean(path.clone(), input.into()).await, input);
+        let Some(file) = std::env::var_os("YAP_CLEANUP_TEST_ARCHIVE") else {
+            return Ok(());
+        };
+        fs::create_dir_all(path.join("models"))?;
+        fs::copy(file, archive(&path))?;
+        assert_eq!(
+            clean(path.clone(), input.into()).await,
+            "Let's meet on Wednesday.\nWe can ship."
+        );
+        let protected = "I don't want to delete --force or port 8080.";
+        assert_eq!(clean(path.clone(), protected.into()).await, protected);
+        let long = "This is a test of the system. ".repeat(76)
+            + "Let's meet on Tuesday, sorry, Wednesday.";
+        assert!(clean(path, long)
+            .await
+            .ends_with("Let's meet on Wednesday."));
+        Ok(())
+    }
+}

@@ -38,6 +38,12 @@ jobs:
         with:
           workspaces: linux -> target
 
+      - name: Exercise the pinned cleanup model on Linux
+        shell: bash
+        run: |
+          curl -fsSL --retry 3 https://github.com/anomalyco/hex/releases/download/model-cleanup-tagger-3/HexCleanupTagger-3-onnx.zip -o cleanup-test.zip
+          YAP_CLEANUP_TEST_ARCHIVE=../../cleanup-test.zip cargo test --manifest-path crates/yap-core/Cargo.toml cleanup::tests::real_cleanup
+
       - name: Run shared core and Linux unit tests
         env:
           QMAKE: /usr/bin/qmake6

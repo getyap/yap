@@ -48,6 +48,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "autostart"; Description: "Launch {#AppName} at Windows startup"; GroupDescription: "Additional options:"; Flags: checkedonce
 
 [Files]
+Source: "..\ONNX-RUNTIME-LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\windows\target\release\{#AppExeName}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\favicon.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\windows\YapUI\publish\*"; DestDir: "{app}\ui"; Flags: ignoreversion recursesubdirs createallsubdirs

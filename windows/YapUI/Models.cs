@@ -151,6 +151,9 @@ public sealed class AppConfig
     [JsonPropertyName("mute_media_while_dictating")]
     public bool MuteMediaWhileDictating { get; set; } = true;
 
+    [JsonPropertyName("cleanup_enabled")]
+    public bool CleanupEnabled { get; set; }
+
     [JsonPropertyName("smart_context_formatting")]
     public bool SmartContextFormatting { get; set; } = true;
 
@@ -166,6 +169,7 @@ public sealed class AppConfig
         SelectedMicId = SelectedMicId,
         SoundEffectsEnabled = SoundEffectsEnabled,
         MuteMediaWhileDictating = MuteMediaWhileDictating,
+        CleanupEnabled = CleanupEnabled,
         SmartContextFormatting = SmartContextFormatting,
         HasCompletedOnboarding = HasCompletedOnboarding
     };
@@ -227,6 +231,9 @@ public sealed class IpcUpdateState
 
 public sealed class StateSnapshot
 {
+    [JsonPropertyName("cleanup_status")]
+    public string CleanupStatus { get; set; } = "";
+
     [JsonPropertyName("config")]
     public AppConfig Config { get; set; } = new();
 

@@ -35,4 +35,5 @@ package() {
     install -Dm644 linux/packaging/60-yap-uinput.rules \
         "$pkgdir/usr/lib/udev/rules.d/60-yap-uinput.rules"
     install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+    install -Dm644 ONNX-RUNTIME-LICENSE.txt "$pkgdir/usr/share/licenses/$pkgname/ONNX-RUNTIME-LICENSE.txt"
 }

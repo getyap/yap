@@ -6,6 +6,9 @@ Hold <kbd>Fn</kbd> on macOS, <kbd>Right Ctrl</kbd> on Windows, or <kbd>Ctrl+Spac
 
 ## Features
 
+See [platform coverage](PLATFORM-PARITY.md) for differences between the desktop apps.
+
+- **Spoken corrections on Windows and Linux.** Turn on **Settings → Clean up dictation** to download the [Hex CleanupTagger v3.1](https://github.com/anomalyco/hex/releases/tag/model-cleanup-tagger-3) ONNX model (27 MB, Apache-2.0). It removes fillers and keeps spoken corrections in English. Audio still goes to Yap Cloud for transcription. Cleanup runs locally before history and paste. If it fails, Yap keeps the original transcript.
 - **Dual Push-to-Talk & Hands-Free shortcuts.** Bind independent **Push to talk (hold)** (`Fn` default) and **Hands-free (toggle)** (`Fn+Space` default) shortcuts—supporting combos or solo modifier keys (`Fn`, `Right ⌥`, etc.) with chord protection so normal shortcuts (`⌥+Tab`, `Fn+Delete`) never misfire.
 - **Seamless mid-hold lock-in.** When Hands-free extends Push to talk (e.g. `Fn` → `Fn+Space`, or `Fn+Space` → `+⌃`), pressing the extra key mid-hold locks into hands-free without interrupting audio. Press either shortcut (or click the HUD stop button) to finish and paste.
 - **Minimal floating HUD.** Bottom-center pill with live waveform bars while recording, cancel/stop buttons in hands-free mode, conic spinner while transcribing, retry pill on error/silence/cancel, copy card when no text field accepts the paste, and a `"Using <Mic>"` mini pill whenever the active microphone changes.

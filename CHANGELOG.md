@@ -2,6 +2,19 @@
 
 All notable changes to Yap across macOS, Windows, and Linux are documented here.
 
+## v0.7.0
+
+### macOS, Windows and Linux
+
+- **Keep the correction you meant.** Say “Let's meet on Tuesday, sorry, Wednesday” and Yap can paste “Let's meet on Wednesday.” Cleanup also removes fillers like “um” and “uh” before saving to History. It's optional, designed for English and runs locally using [Hex CleanupTagger](https://github.com/anomalyco/hex/releases/tag/model-cleanup-tagger-3).
+- Turn on **Clean up dictation** in **Models** on macOS (30 MB) or **Settings** on Windows and Linux (27 MB). Windows and Linux still use Yap Cloud for speech recognition. On macOS, cleanup works with cloud and on-device speech recognition.
+
+### macOS
+
+- Yap stays responsive when a microphone takes too long to open.
+
+Written by GPT-6.3 Astra (medium) in Codex, running inside T3 Code.
+
 ## v0.6.0
 
 ### macOS

@@ -502,10 +502,21 @@ runTest("transcription plan keeps chosen on-device models off the network") {
            "Apple Speech has no fallback")
 }
 
-runTest("model catalog sizes read like Finder") {
+runTest("model catalog sizes and tiered on-device lineup") {
     expect(ModelCatalog.sizeLabel(bytes: 632_000_000) == "632 MB", "MB label")
-    expect(ModelCatalog.sizeLabel(bytes: 1_600_000_000) == "1.6 GB", "GB label")
-    expect(ModelCatalog.info(for: .parakeetUltra).isRecommended, "Parakeet Ultra is the recommended local model")
+    expect(ModelCatalog.sizeLabel(bytes: 4_300_000_000) == "4.3 GB", "GB label")
+    expect(ModelCatalog.info(for: .cohereTranscribe2Nano).isRecommended, "Cohere Transcribe 2.0 Nano is the recommended local model")
+    let downloadable = ModelCatalog.onDevice.filter(\.id.needsDownload)
+    expect(downloadable.count == 5, "five downloadable local models")
+    for info in downloadable {
+        expect(info.downloadBytes != nil && info.creditURL != nil, "\(info.name) has size and credit")
+        var cfg = AppConfig.default
+        cfg.transcriptionModel = info.id
+        expect(TranscriptionPlan.make(config: cfg, downloaded: [info.id]) == .init(primary: info.id, fallback: .appleSpeech),
+               "\(info.id.rawValue) runs on-device and falls back only to Apple Speech")
+        expect(TranscriptionPlan.make(config: cfg, downloaded: []) == .init(primary: .appleSpeech, fallback: nil),
+               "missing \(info.id.rawValue) degrades to Apple Speech, never cloud")
+    }
 }
 
 @MainActor
@@ -678,6 +689,11 @@ if let path = ProcessInfo.processInfo.environment["YAP_CLEANUP_TEST_DIR"] {
         expect(
             clip4b == "Can we meet at six pm tomorrow." || clip4b == "Can we meet at 6 pm tomorrow.",
             "parakeet clip 4b got \(clip4b)"
+        )
+        expect(
+            try tagger.clean("Hey, can we go out for coffee at 5? No, 6 p.m.", source: .cohereTranscribe2Nano)
+                == "Hey, can we go out for coffee at 6 p.m.",
+            "cohere coffee bare-hour to clock correction"
         )
         for source in TranscriptionModelID.allCases {
             expect(

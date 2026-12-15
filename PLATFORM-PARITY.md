@@ -8,7 +8,7 @@ different outcome. Add a column here when adding a client.
 | --- | --- | --- | --- |
 | Hold to dictate, lock hands-free, cancel, retry, paste last | Yes | Yes | KDE Plasma 6. Other desktops can bind the toggle command |
 | Select a microphone, mute output and play optional cues | Yes | Yes | Yes |
-| Choose a local recognizer and dictate offline | Parakeet Ultra or Apple Speech | Cloud only | Cloud only |
+| Choose a local recognizer and dictate offline | Cohere Transcribe 2.0 Nano, Underdog Bark 3.0, Parakeet Unified, Parakeet Ultra, Cohere Transcribe 2.0, or Apple Speech | Cloud only | Cloud only |
 | Fall back automatically if the network fails | Configurable | No | No |
 | Adjust spacing and case using surrounding text | Accessibility | UI Automation | No |
 | Find a transcript with a partial query | Fuzzy search with highlights | Substring | Substring |

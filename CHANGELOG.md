@@ -2,6 +2,26 @@
 
 All notable changes to Yap across macOS, Windows, and Linux are documented here.
 
+## v0.8.0
+
+### macOS
+
+- **Tiered on-device transcription models:** Choose from a full lineup of local Core ML models in **Models** so you can balance download size, speed, language coverage, and accuracy—with audio that never leaves your Mac:
+  - **Cohere Transcribe 2.0 Nano** (~530 MB · Recommended · 14 languages · Q8 Core ML)
+  - **Underdog Bark 3.0** (~435 MB · Compact English · Neural Engine)
+  - **Parakeet Unified** (~610 MB · Fastest English · INT8 Core ML)
+  - **Parakeet Ultra** (~632 MB · 25 European languages)
+  - **Cohere Transcribe 2.0** (~4.3 GB · Highest accuracy · 14 languages)
+  - **Apple Speech** (Built-in · 0 MB)
+- Each downloaded model manages its own download, cancel, and delete lifecycle, keeps only one model loaded in memory at a time, and unloads after 10 minutes idle.
+
+### macOS, Windows and Linux
+
+- **Reliable spoken self-corrections (Hex schema-3 runtime):** Replaced the simplified cleanup decoder with a full port of Hex's MIT-licensed schema-3 runtime across macOS, Windows, and Linux—using all 5 model outputs (15-state action CRF, 11-state BIO span CRF, seam punctuation repair, casing, and closed-grammar ITN) plus Hex's contextual safety rules.
+- Spoken corrections involving numbers, clock times, days, and filler `"like"` (such as *"at 5? No, 6 p.m."*, *"at like 5 pm, I mean uh sorry 6 pm"*, and *"in five no like ten minutes"*) now resolve cleanly without breaking protected speech.
+
+Written by Gemini 4 Neon (High) in Antigravity, running inside T3 Code.
+
 ## v0.7.0
 
 ### macOS, Windows and Linux

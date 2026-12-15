@@ -412,7 +412,7 @@ fn compatible_cross_terminal_repair(
     if is_day_word(words[start]) && term_idx == start {
         return is_day_word(words[end]);
     }
-    if is_number_word(words[start]) && !is_clock_at(words, end) {
+    if is_number_word(words[start]) {
         return is_number_word(words[end]);
     }
     false

@@ -51,7 +51,7 @@ final class LocalModelManager: ObservableObject {
 
     private var downloadTasks: [TranscriptionModelID: Task<Void, Never>] = [:]
     private var downloadTokens: [TranscriptionModelID: UUID] = [:]
-    private let engine = ParakeetEngine(idleUnloadDelay: 10 * 60)
+    private let engine = LocalAsrEngine(idleUnloadDelay: 10 * 60)
 
     init() {
         refresh()
@@ -98,19 +98,50 @@ final class LocalModelManager: ObservableObject {
         downloadTasks[id] = Task { [weak self] in
             var outcome: LocalModelStatus
             do {
-                try FileManager.default.createDirectory(at: AppPaths.modelsDir(), withIntermediateDirectories: true)
-                _ = try await AsrModels.download(
-                    to: Self.directory(for: id),
-                    version: .ultra,
-                    progressHandler: { tracker.handle($0) }
-                )
+                let modelsRoot = AppPaths.modelsDir()
+                try FileManager.default.createDirectory(at: modelsRoot, withIntermediateDirectories: true)
+                switch id {
+                case .parakeetUltra:
+                    _ = try await AsrModels.download(
+                        to: Self.directory(for: id),
+                        version: .ultra,
+                        progressHandler: { tracker.handle($0) }
+                    )
+                case .bark3:
+                    _ = try await AsrModels.download(
+                        to: Self.directory(for: id),
+                        version: .bark3,
+                        progressHandler: { tracker.handle($0) }
+                    )
+                case .parakeetUnified:
+                    try await ModelHub.download(
+                        .parakeetUnified,
+                        to: modelsRoot,
+                        variant: "offline",
+                        progressHandler: { tracker.handle($0) }
+                    )
+                case .cohereTranscribe2Nano:
+                    try await ModelHub.download(
+                        .cohereTranscribe2NanoCoreml,
+                        to: modelsRoot,
+                        progressHandler: { tracker.handle($0) }
+                    )
+                case .cohereTranscribe2:
+                    try await ModelHub.download(
+                        .cohereTranscribe2Coreml,
+                        to: modelsRoot,
+                        progressHandler: { tracker.handle($0) }
+                    )
+                case .cloud, .appleSpeech:
+                    break
+                }
                 try Task.checkCancellation()
                 outcome = Self.isOnDisk(id) ? .downloaded : .failed("The download didn't finish. Try again.")
             } catch {
                 if Task.isCancelled || error is CancellationError {
                     outcome = Self.isOnDisk(id) ? .downloaded : .notDownloaded
                 } else {
-                    fputs("yap: model download failed: \(error)\n", stderr)
+                    fputs("yap: model download failed (\(id.rawValue)): \(error)\n", stderr)
                     outcome = .failed(Self.describe(error))
                 }
             }
@@ -133,7 +164,7 @@ final class LocalModelManager: ObservableObject {
     /// Moves the model's files to the Trash (or deletes them if the Trash is unavailable).
     func delete(_ id: TranscriptionModelID) {
         cancelDownload(id)
-        Task { await engine.unload() }
+        Task { await engine.unload(ifLoaded: id) }
         let dir = Self.directory(for: id)
         if FileManager.default.fileExists(atPath: dir.path) {
             do {
@@ -149,18 +180,18 @@ final class LocalModelManager: ObservableObject {
 
     /// Starts loading the model in the background so it is warm by the time recording ends.
     func prewarm(_ id: TranscriptionModelID) {
-        guard id == .parakeetUltra, status(of: id) == .downloaded else { return }
+        guard id.needsDownload, status(of: id) == .downloaded else { return }
         let dir = Self.directory(for: id)
-        Task { await engine.prewarm(directory: dir) }
+        Task { await engine.prewarm(id: id, directory: dir) }
     }
 
     func transcribe(_ id: TranscriptionModelID, samples: [Int16]) async throws -> String {
-        guard id == .parakeetUltra else { throw LocalModelError.unsupported }
+        guard id.needsDownload else { throw LocalModelError.unsupported }
         guard Self.isOnDisk(id) else {
             refresh()
             throw LocalModelError.notDownloaded
         }
-        return try await engine.transcribe(samples: samples, directory: Self.directory(for: id))
+        return try await engine.transcribe(id: id, samples: samples, directory: Self.directory(for: id))
     }
 
     /// Frees model memory now (used when the user switches away from a local model).
@@ -170,15 +201,47 @@ final class LocalModelManager: ObservableObject {
 
     // MARK: - Paths
 
-    /// `…/Yap/models/parakeet-ultra-coreml`. FluidAudio resolves `<parent>/<repo folder>`, so the
-    /// folder name must match its repo folder.
+    nonisolated private static func repo(for id: TranscriptionModelID) -> Repo? {
+        switch id {
+        case .parakeetUltra: return .parakeetUltra
+        case .bark3: return .bark3
+        case .parakeetUnified: return .parakeetUnified
+        case .cohereTranscribe2Nano: return .cohereTranscribe2NanoCoreml
+        case .cohereTranscribe2: return .cohereTranscribe2Coreml
+        case .cloud, .appleSpeech: return nil
+        }
+    }
+
+    /// FluidAudio resolves `<modelsRoot>/<repo.folderName>`, so the folder matches its repo folder.
     nonisolated static func directory(for id: TranscriptionModelID) -> URL {
-        AppPaths.modelsDir().appendingPathComponent(Repo.parakeetUltra.folderName, isDirectory: true)
+        let folder = repo(for: id)?.folderName ?? id.rawValue
+        return AppPaths.modelsDir().appendingPathComponent(folder, isDirectory: true)
     }
 
     nonisolated static func isOnDisk(_ id: TranscriptionModelID) -> Bool {
-        guard id == .parakeetUltra else { return !id.needsDownload }
-        return AsrModels.modelsExist(at: directory(for: id), version: .ultra)
+        let dir = directory(for: id)
+        let fm = FileManager.default
+        switch id {
+        case .cloud, .appleSpeech:
+            return true
+        case .parakeetUltra:
+            return AsrModels.modelsExist(at: dir, version: .ultra)
+        case .bark3:
+            return AsrModels.modelsExist(at: dir, version: .bark3)
+        case .parakeetUnified:
+            let family = UnifiedModelFamily.parakeetEnglish
+            let required = [
+                family.offlineEncoderFile(precision: .int8),
+                family.decoderFile,
+                family.jointDecisionFile,
+                family.vocab,
+            ]
+            return required.allSatisfy { fm.fileExists(atPath: dir.appendingPathComponent($0).path) }
+        case .cohereTranscribe2Nano, .cohereTranscribe2:
+            return ModelNames.CohereTranscribe.requiredModels.allSatisfy {
+                fm.fileExists(atPath: dir.appendingPathComponent($0).path)
+            }
+        }
     }
 
     nonisolated private static func describe(_ error: Error) -> String {
@@ -209,10 +272,6 @@ enum LocalModelError: LocalizedError {
 }
 
 /// Folds FluidAudio's progress into one monotonic fraction for the whole model.
-///
-/// `AsrModels.download` runs one operation per Core ML bundle, each reporting download as 0–0.5 and
-/// compile as 0.5–1. The first operation fetches every file in the repo; later ones find them cached
-/// and only compile. So: bytes map to 0–90%, and once compiling starts the row says "Preparing…".
 private final class DownloadProgressTracker: @unchecked Sendable {
     private let lock = NSLock()
     private var reported = 0.0
@@ -242,11 +301,19 @@ private final class DownloadProgressTracker: @unchecked Sendable {
     }
 }
 
-/// Holds one loaded Parakeet model, loads it on demand, and frees it after idle time.
-/// Reloading takes ~0.2 s and starts when recording starts, so unloading costs no visible latency.
-actor ParakeetEngine {
-    private var manager: AsrManager?
-    private var loadTask: Task<AsrManager, Error>?
+/// Holds at most one loaded local ASR backend, loads on demand, switches cleanly when the user
+/// picks another model, and frees memory after idle time.
+actor LocalAsrEngine {
+    private enum LoadedBackend {
+        case tdt(AsrManager)
+        case unified(UnifiedAsrManager)
+        case cohere(CoherePipeline, CoherePipeline.LoadedModels)
+    }
+
+    private var loadedId: TranscriptionModelID?
+    private var backend: LoadedBackend?
+    private var loadingId: TranscriptionModelID?
+    private var loadTask: Task<LoadedBackend, Error>?
     private var idleTask: Task<Void, Never>?
     private let idleUnloadDelay: TimeInterval
 
@@ -254,28 +321,46 @@ actor ParakeetEngine {
         self.idleUnloadDelay = idleUnloadDelay
     }
 
-    func prewarm(directory: URL) async {
+    func prewarm(id: TranscriptionModelID, directory: URL) async {
         idleTask?.cancel()
-        _ = try? await load(directory: directory)
+        _ = try? await load(id: id, directory: directory)
         scheduleIdleUnload()
     }
 
-    func transcribe(samples: [Int16], directory: URL) async throws -> String {
+    func transcribe(id: TranscriptionModelID, samples: [Int16], directory: URL) async throws -> String {
         idleTask?.cancel()
         defer { scheduleIdleUnload() }
-        let asr = try await load(directory: directory)
+        let active = try await load(id: id, directory: directory)
 
         let scale: Float = 1.0 / 32_768.0
         var floats = samples.map { Float($0) * scale }
-        // Parakeet rejects clips under 0.3 s; pad very short taps with silence.
         let minimum = ASRConstants.minimumRequiredSamples(forSampleRate: 16_000)
         if floats.count < minimum {
             floats.append(contentsOf: [Float](repeating: 0, count: minimum - floats.count))
         }
 
-        var state = TdtDecoderState.make(decoderLayers: await asr.decoderLayerCount)
-        let result = try await asr.transcribe(floats, decoderState: &state)
-        return result.text
+        switch active {
+        case .tdt(let asr):
+            var state = TdtDecoderState.make(decoderLayers: await asr.decoderLayerCount)
+            let result = try await asr.transcribe(floats, decoderState: &state)
+            return result.text
+        case .unified(let unified):
+            return try await unified.transcribe(floats)
+        case .cohere(let pipeline, let models):
+            let result = try await pipeline.transcribeLong(
+                audio: floats,
+                models: models,
+                language: nil,
+                transcriptMode: .verbatim
+            )
+            return result.text
+        }
+    }
+
+    func unload(ifLoaded target: TranscriptionModelID) async {
+        if loadedId == target || loadingId == target {
+            await unload()
+        }
     }
 
     func unload() async {
@@ -283,31 +368,81 @@ actor ParakeetEngine {
         idleTask = nil
         loadTask?.cancel()
         loadTask = nil
-        if let manager {
-            await manager.cleanup()
+        loadingId = nil
+        if let backend {
+            switch backend {
+            case .tdt(let asr):
+                await asr.cleanup()
+            case .unified(let unified):
+                await unified.cleanup()
+            case .cohere:
+                break
+            }
         }
-        manager = nil
+        backend = nil
+        loadedId = nil
     }
 
-    private func load(directory: URL) async throws -> AsrManager {
-        if let manager { return manager }
-        if let loadTask { return try await loadTask.value }
-        let task = Task { () throws -> AsrManager in
-            let models = try await AsrModels.load(from: directory, version: .ultra)
-            let asr = AsrManager(config: .default)
-            try await asr.loadModels(models)
-            return asr
+    private func load(id: TranscriptionModelID, directory: URL) async throws -> LoadedBackend {
+        if loadedId == id, let backend { return backend }
+        if loadingId == id, let loadTask { return try await loadTask.value }
+        await unload()
+
+        loadingId = id
+        let task = Task { () throws -> LoadedBackend in
+            switch id {
+            case .parakeetUltra:
+                let models = try await AsrModels.load(from: directory, version: .ultra)
+                let asr = AsrManager(config: .default)
+                try await asr.loadModels(models)
+                return .tdt(asr)
+            case .bark3:
+                let models = try await AsrModels.load(from: directory, version: .bark3)
+                let asr = AsrManager(config: .default)
+                try await asr.loadModels(models)
+                return .tdt(asr)
+            case .parakeetUnified:
+                let manager = UnifiedAsrManager(
+                    config: UnifiedConfig(family: .parakeetEnglish),
+                    encoderPrecision: .int8
+                )
+                try await manager.loadModels(from: directory)
+                return .unified(manager)
+            case .cohereTranscribe2Nano:
+                let models = try await CoherePipeline.loadModels(
+                    encoderDir: directory,
+                    decoderDir: directory,
+                    vocabDir: directory,
+                    model: .transcribe2Nano
+                )
+                return .cohere(CoherePipeline(), models)
+            case .cohereTranscribe2:
+                let models = try await CoherePipeline.loadModels(
+                    encoderDir: directory,
+                    decoderDir: directory,
+                    vocabDir: directory,
+                    model: .transcribe2
+                )
+                return .cohere(CoherePipeline(), models)
+            case .cloud, .appleSpeech:
+                throw LocalModelError.unsupported
+            }
         }
         loadTask = task
         do {
-            let asr = try await task.value
+            let loaded = try await task.value
             if loadTask == task {
-                manager = asr
+                backend = loaded
+                loadedId = id
                 loadTask = nil
+                loadingId = nil
             }
-            return asr
+            return loaded
         } catch {
-            if loadTask == task { loadTask = nil }
+            if loadTask == task {
+                loadTask = nil
+                loadingId = nil
+            }
             throw error
         }
     }

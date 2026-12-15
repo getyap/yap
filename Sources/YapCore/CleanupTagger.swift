@@ -96,9 +96,9 @@ public final class CleanupTagger {
 
     public func clean(_ text: String, source: TranscriptionModelID) throws -> String {
         let asr: CleanupAsr = switch source {
-        case .parakeetUltra: .parakeet
+        case .parakeetUltra, .bark3, .parakeetUnified: .parakeet
         case .appleSpeech: .apple
-        case .cloud: .qwen3
+        case .cloud, .cohereTranscribe2Nano, .cohereTranscribe2: .qwen3
         }
         guard text.utf8.count <= 16000 else { return text }
         let deadline = ContinuousClock.now + .seconds(1)

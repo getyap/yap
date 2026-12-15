@@ -566,7 +566,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private func applyConfig(_ newConfig: AppConfig) {
         let micChanged = (config.selectedMicUID != newConfig.selectedMicUID)
         let menuBarChanged = (config.showMenuBarIcon != newConfig.showMenuBarIcon)
-        let leftLocalModel = config.transcriptionModel == .parakeetUltra && newConfig.transcriptionModel != .parakeetUltra
+        let leftLocalModel = config.transcriptionModel.needsDownload && newConfig.transcriptionModel != config.transcriptionModel
         config = newConfig
         if leftLocalModel {
             localModels.unload()
@@ -984,7 +984,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             return try await session.finish()
         case .appleSpeech:
             return try await OfflineSpeechTranscriber.transcribe(samples: samples)
-        case .parakeetUltra:
+        default:
             return try await localModels.transcribe(model, samples: samples)
         }
     }

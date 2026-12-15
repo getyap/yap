@@ -618,7 +618,7 @@ public enum CleanupSafety {
         if isDayWord(words[start]) && termIdx == start {
             return isDayWord(words[end])
         }
-        if isNumberWord(words[start]) && !isClockAt(words, end) {
+        if isNumberWord(words[start]) {
             return isNumberWord(words[end])
         }
         return false

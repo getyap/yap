@@ -196,7 +196,7 @@ private struct ModelRow: View {
                     Text(info.name)
                         .fontWeight(.medium)
                         .lineLimit(1)
-                        .fixedSize()
+                        .truncationMode(.tail)
                     if info.isRecommended {
                         Text("Recommended")
                             .font(.caption2.weight(.medium))

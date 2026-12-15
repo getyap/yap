@@ -104,7 +104,7 @@ impl Model {
         let deadline = Instant::now() + Duration::from_secs(1);
         let mut lines = Vec::new();
         for line in raw.split('\n') {
-            let words: Vec<_> = line.split_whitespace().collect();
+            let words = decoder::model_words(line);
             if words.len() < 2 {
                 lines.push(line.to_owned());
                 continue;
@@ -284,6 +284,18 @@ mod tests {
             clean(path.clone(), time.into()).await,
             "Hey, can we meet tomorrow at 6 pm."
         );
+        for hesitant in [
+            "Hey, can we meet at 5 pm? Um no, 6 pm.",
+            "Hey, can we meet at 5 pm? Uh no, 6 pm.",
+            "Hey, can we meet at 5 p.m.? Um, um no, uh 6 pm.",
+        ] {
+            assert_eq!(
+                clean(path.clone(), hesitant.into()).await,
+                "Hey, can we meet at 6 pm."
+            );
+        }
+        let mismatched = "Meet at 5 pm? Um no, 6 people.";
+        assert_eq!(clean(path.clone(), mismatched.into()).await, mismatched);
         let protected = "I don't want to delete --force or port 8080.";
         assert_eq!(clean(path.clone(), protected.into()).await, protected);
         let long = "This is a test of the system. ".repeat(76)

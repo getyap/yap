@@ -99,7 +99,7 @@ public final class CleanupTagger {
         return try text.components(separatedBy: "\n").map { line in
             try Task.checkCancellation()
             guard ContinuousClock.now < deadline else { throw CleanupError.tooLong }
-            let words = line.split(whereSeparator: { $0.isWhitespace })
+            let words = CleanupText.modelWords(line)
             guard words.count > 1 else { return line }
             let prefix = try ["[CLS]", "<asr:\(family)>", "<style:prose>"].map(tokenizer.special)
             let encoded = try words.map(tokenizer.encode)
@@ -133,7 +133,7 @@ public final class CleanupTagger {
                 start = max(start + 1, end - 16)
             }
             let actions = decoder.actions(emissions, policy: policy)
-            return CleanupText.render(line, actions: actions)
+            return CleanupText.render(line, words: words, actions: actions)
         }.joined(separator: "\n")
     }
 

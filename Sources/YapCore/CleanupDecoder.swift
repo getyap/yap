@@ -110,6 +110,31 @@ struct CleanupDecoder: Decodable {
 public enum CleanupText {
     public enum Action { case keep, delete, original, cue }
 
+    // Parakeet can group "um" with the old time or label the entire cue
+    // as filler. Hide hesitations around explicit numeric cues from inference
+    // only. Keep source slices so an unconfirmed correction remains verbatim.
+    static func modelWords(_ line: String) -> [Substring] {
+        let words = line.split(whereSeparator: { $0.isWhitespace })
+        func hesitation(_ word: Substring) -> Bool {
+            word.lowercased().wholeMatch(of: /(?:um+|uh+|erm+),?/) != nil
+        }
+        var skip = Set<Int>()
+        for i in words.indices where words[i].lowercased().wholeMatch(of: /(?:no|sorry|actually),?/) != nil {
+            var left = i
+            var right = i + 1
+            while left > 0 && hesitation(words[left - 1]) { left -= 1 }
+            while right < words.count && hesitation(words[right]) { right += 1 }
+            guard left > 0, right < words.count, left < i || right > i + 1,
+                  words[right].first?.isNumber == true else { continue }
+            let marker = words[left - 1].lowercased().wholeMatch(of: /[ap]\.?m\.?[,.?]?/) != nil
+            let number = left - (marker ? 2 : 1)
+            guard number >= 0, words[number].first?.isNumber == true else { continue }
+            skip.formUnion(left..<i)
+            skip.formUnion((i + 1)..<right)
+        }
+        return skip.isEmpty ? words : words.indices.compactMap { skip.contains($0) ? nil : words[$0] }
+    }
+
     // Only a complete, confidence-gated original + cue pair can override
     // digit protection. A terminal is allowed on a clock time, never a bare count.
     private static func numericCorrection(_ words: [Substring], _ actions: [Action], _ range: Range<Int>) -> Bool {
@@ -139,8 +164,11 @@ public enum CleanupText {
     }
 
     public static func render(_ line: String, actions: [Action]) -> String {
+        render(line, words: line.split(whereSeparator: { $0.isWhitespace }), actions: actions)
+    }
+
+    static func render(_ line: String, words: [Substring], actions: [Action]) -> String {
         let remove = actions.map { $0 != .keep }
-        let words = line.split(whereSeparator: { $0.isWhitespace })
         guard words.count == remove.count, remove.contains(true), remove.contains(false) else { return line }
         var result = ""
         var cursor = line.startIndex

@@ -609,6 +609,15 @@ if let path = ProcessInfo.processInfo.environment["YAP_CLEANUP_TEST_DIR"] {
             expect(try tagger.clean(input, source: source) == "Let's meet on Wednesday.\nWe can ship.", "correction and filler for \(source)")
             let time = "Hey, can we meet tomorrow at 5 pm? No, 6 pm."
             expect(try tagger.clean(time, source: source) == "Hey, can we meet tomorrow at 6 pm.", "keep corrected time for \(source)")
+            for hesitant in [
+                "Hey, can we meet at 5 pm? Um no, 6 pm.",
+                "Hey, can we meet at 5 pm? Uh no, 6 pm.",
+                "Hey, can we meet at 5 p.m.? Um, um no, uh 6 pm.",
+            ] {
+                expect(try tagger.clean(hesitant, source: source) == "Hey, can we meet at 6 pm.", "hesitant correction for \(source)")
+            }
+            let mismatched = "Meet at 5 pm? Um no, 6 people."
+            expect(try tagger.clean(mismatched, source: source) == mismatched, "keep unmatched time for \(source)")
             let clean = "I don't want to delete --force or port 8080."
             expect(try tagger.clean(clean, source: source) == clean, "unchanged for \(source)")
             let correction = try tagger.clean("Book it for Friday, I mean Saturday.", source: source)

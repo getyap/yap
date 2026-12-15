@@ -154,6 +154,52 @@ fn key(word: &str) -> String {
         .to_lowercase()
 }
 
+// Match CleanupText.modelWords. Only omit hesitations from model input.
+// Source slices still point into the intact line for lossless fallback.
+pub(super) fn model_words(line: &str) -> Vec<&str> {
+    static FILLER: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)^(?:um+|uh+|erm+),?$").unwrap());
+    static CUE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)^(?:no|sorry|actually),?$").unwrap());
+    static MARKER: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)^[ap]\.?m\.?[,.?]?$").unwrap());
+    let mut words: Vec<_> = line.split_whitespace().collect();
+    let mut skip = vec![false; words.len()];
+    for i in 0..words.len() {
+        if !CUE.is_match(words[i]) {
+            continue;
+        }
+        let mut left = i;
+        let mut right = i + 1;
+        while left > 0 && FILLER.is_match(words[left - 1]) {
+            left -= 1;
+        }
+        while right < words.len() && FILLER.is_match(words[right]) {
+            right += 1;
+        }
+        if left == 0
+            || right == words.len()
+            || (left == i && right == i + 1)
+            || !words[right].starts_with(char::is_numeric)
+        {
+            continue;
+        }
+        let width = if MARKER.is_match(words[left - 1]) {
+            2
+        } else {
+            1
+        };
+        if left < width || !words[left - width].starts_with(char::is_numeric) {
+            continue;
+        }
+        skip[left..i].fill(true);
+        skip[i + 1..right].fill(true);
+    }
+    let mut flags = skip.into_iter();
+    words.retain(|_| !flags.next().unwrap_or(false));
+    words
+}
+
 // Keep in sync with CleanupText.numericCorrection. Only the model's paired
 // original + cue states can override the digit and sentence-boundary guards.
 fn numeric_correction(words: &[&str], actions: &[Action], start: usize, end: usize) -> bool {

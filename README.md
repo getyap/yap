@@ -76,6 +76,7 @@ Optional installer (requires Inno Setup 6):
 
 ```powershell
 dotnet publish windows/YapUI/YapUI.csproj -c Release -r win-x64 -o windows/YapUI/publish
+./scripts/stage-windows-runtime.ps1
 iscc /DAppVersion=0.4.0 scripts\yap-installer.iss
 ```
 

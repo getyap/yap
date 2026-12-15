@@ -144,6 +144,7 @@ jobs:
         shell: pwsh
         run: |
           $ver = "${{ steps.ver.outputs.version }}"
+          ./scripts/stage-windows-runtime.ps1
           $iscc = Get-Command iscc -ErrorAction SilentlyContinue
           if (-not $iscc) {
             $defaultPath = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"

@@ -1,5 +1,6 @@
 ; Yap Windows Installer Script (Inno Setup 6)
 ; Build with:
+;   ./scripts/stage-windows-runtime.ps1
 ;   iscc /DAppVersion=0.4.0 scripts\yap-installer.iss
 
 #ifndef AppVersion
@@ -48,6 +49,9 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "autostart"; Description: "Launch {#AppName} at Windows startup"; GroupDescription: "Additional options:"; Flags: checkedonce
 
 [Files]
+Source: "..\windows\target\release\vcruntime140*.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\windows\target\release\msvcp140*.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\windows\target\release\concrt140.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\ONNX-RUNTIME-LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\windows\target\release\{#AppExeName}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\favicon.ico"; DestDir: "{app}"; Flags: ignoreversion

@@ -144,6 +144,7 @@ jobs:
         shell: pwsh
         run: |
           $ver = "${{ steps.ver.outputs.version }}"
+          ./scripts/stage-windows-runtime.ps1
           $iscc = Get-Command iscc -ErrorAction SilentlyContinue
           if (-not $iscc) {
             $defaultPath = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
@@ -235,6 +236,7 @@ jobs:
           install -m644 linux/yap-linux/assets/icon.png "$STAGE/icon.png"
           install -m755 linux/install.sh "$STAGE/install.sh"
           install -m644 LICENSE "$STAGE/LICENSE"
+          install -m644 ONNX-RUNTIME-LICENSE.txt "$STAGE/ONNX-RUNTIME-LICENSE.txt"
           tar -C dist -czf "dist/yap-v${VER}-linux-x86_64.tar.gz" "yap-v${VER}-linux-x86_64"
           ls -lh "dist/yap-v${VER}-linux-x86_64.tar.gz"
 

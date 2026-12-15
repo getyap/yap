@@ -60,6 +60,7 @@ pub struct LinuxConfig {
     pub mute_media_while_dictating: bool,
     /// Play subtle start/stop chimes when dictation starts and stops.
     pub sound_effects_enabled: bool,
+    pub cleanup_enabled: bool,
     /// Ask before deleting a transcription from History.
     pub confirm_delete: bool,
 }
@@ -71,6 +72,7 @@ impl Default for LinuxConfig {
             selected_mic_id: None,
             mute_media_while_dictating: true,
             sound_effects_enabled: false,
+            cleanup_enabled: false,
             confirm_delete: true,
         }
     }
@@ -247,6 +249,7 @@ mod tests {
             selected_mic_id: Some("alsa_input.usb-mic".into()),
             mute_media_while_dictating: false,
             sound_effects_enabled: true,
+            cleanup_enabled: true,
             confirm_delete: false,
         };
         save_to(&cfg, &path).unwrap();

@@ -437,6 +437,36 @@
                         </Grid>
                     </Border>
 
+                    <!-- On-device cleanup -->
+                    <Border
+                        Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                        BorderThickness="1"
+                        CornerRadius="8"
+                        Padding="14,10">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0" VerticalAlignment="Center" Spacing="2">
+                                <TextBlock Text="Clean up dictation" Style="{StaticResource BodyTextBlockStyle}" />
+                                <TextBlock
+                                    x:Name="CleanupDescription" TextWrapping="Wrap"
+                                    Style="{StaticResource CaptionTextBlockStyle}"
+                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            </StackPanel>
+                            <ToggleSwitch
+                                x:Name="CleanupToggle" AutomationProperties.Name="Clean up dictation"
+                                Grid.Column="1"
+                                OnContent=""
+                                OffContent=""
+                                MinWidth="0"
+                                VerticalAlignment="Center"
+                                Toggled="CleanupToggle_Toggled" />
+                        </Grid>
+                    </Border>
+
                     <!-- Smart spacing -->
                     <Border
                         Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"

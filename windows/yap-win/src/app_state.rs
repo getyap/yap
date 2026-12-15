@@ -66,6 +66,7 @@ pub enum AppMsg {
         samples: Vec<i16>,
     },
     HistorySaved,
+    CleanupInstalled(bool),
     PasteFinished {
         text: String,
         pasted: bool,
@@ -104,6 +105,7 @@ pub struct AppController {
     rt: Arc<Runtime>,
     dispatcher: AppDispatcher,
     config: AppConfig,
+    cleanup_status: &'static str,
     state: DictationState,
     generation: u64,
 
@@ -128,7 +130,8 @@ pub struct AppController {
 
 impl AppController {
     pub fn new(rt: Arc<Runtime>, dispatcher: AppDispatcher) -> Result<Self, String> {
-        let config = ConfigStore::load_default();
+        let mut config = ConfigStore::load_default();
+        config.cleanup_enabled &= yap_core::cleanup::installed(&yap_core::config::AppPaths::data_dir());
         let history = HistoryStore::list();
         let last_transcript = history.first().map(|e| e.text.clone());
 
@@ -184,6 +187,7 @@ impl AppController {
             rt,
             dispatcher,
             config,
+            cleanup_status: "",
             state: DictationState::Idle,
             generation: 0,
             audio_devices,
@@ -281,6 +285,12 @@ impl AppController {
                         self.set_state(DictationState::Failed(HudFailure::Error));
                     }
                 }
+            }
+            AppMsg::CleanupInstalled(ok) => {
+                self.cleanup_status = if ok { "" } else { "Download failed. Try again." };
+                self.config.cleanup_enabled = ok;
+                let _ = ConfigStore::save_default(&self.config);
+                self.sync_ui_ipc();
             }
             AppMsg::HistorySaved => {
                 let entries = HistoryStore::list();
@@ -396,6 +406,7 @@ impl AppController {
         let devices = self.audio_devices.devices();
         self.ui_ipc.update_state(
             &self.config,
+            self.cleanup_status,
             &devices,
             &self.history_entries,
             self.playing_id.clone(),
@@ -607,6 +618,7 @@ impl AppController {
         }
 
         let d = self.dispatcher.clone();
+        let cleanup = self.config.cleanup_enabled;
         let handle = self.rt.spawn(async move {
             if check_speech && !audio_utils::has_speech(&samples, 16_000) {
                 session.cancel();
@@ -619,6 +631,9 @@ impl AppController {
             }
 
             let res = match session.finish().await {
+                Ok(text) if cleanup => Ok(yap_core::cleanup::clean(
+                    yap_core::config::AppPaths::data_dir(), text.trim().to_owned(),
+                ).await),
                 Ok(text) => Ok(text),
                 Err(err) => Err(TranscriptionFailure::Error(err.to_string())),
             };
@@ -672,7 +687,21 @@ impl AppController {
 
     fn handle_ui(&mut self, action: UiAction) {
         match action {
-            UiAction::ConfigChanged(new_cfg) => {
+            UiAction::ConfigChanged(mut new_cfg) => {
+                let dir = yap_core::config::AppPaths::data_dir();
+                if new_cfg.cleanup_enabled && !yap_core::cleanup::installed(&dir) {
+                    new_cfg.cleanup_enabled = false;
+                    if self.cleanup_status != "downloading" {
+                        self.cleanup_status = "downloading";
+                        let dispatcher = self.dispatcher.clone();
+                        self.rt.spawn(async move {
+                            let ok = yap_core::cleanup::install(dir).await.is_ok();
+                            dispatcher.send(AppMsg::CleanupInstalled(ok));
+                        });
+                    }
+                } else if !new_cfg.cleanup_enabled {
+                    yap_core::cleanup::unload();
+                }
                 let mic_changed = self.config.selected_mic_id != new_cfg.selected_mic_id;
                 self.config = new_cfg;
                 let _ = ConfigStore::save_default(&self.config);

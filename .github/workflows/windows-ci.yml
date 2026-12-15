@@ -6,12 +6,14 @@ on:
       - 'crates/**'
       - 'windows/**'
       - 'scripts/yap-installer.iss'
+      - 'scripts/stage-windows-runtime.ps1'
       - '.github/workflows/windows-ci.yml'
   pull_request:
     paths:
       - 'crates/**'
       - 'windows/**'
       - 'scripts/yap-installer.iss'
+      - 'scripts/stage-windows-runtime.ps1'
       - '.github/workflows/windows-ci.yml'
   workflow_dispatch:
 
@@ -28,6 +30,12 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: windows -> target
+
+      - name: Exercise the pinned cleanup model on Windows
+        shell: bash
+        run: |
+          curl -fsSL --retry 3 https://github.com/anomalyco/hex/releases/download/model-cleanup-tagger-3/HexCleanupTagger-3-onnx.zip -o cleanup-test.zip
+          YAP_CLEANUP_TEST_ARCHIVE=../../cleanup-test.zip cargo test --manifest-path crates/yap-core/Cargo.toml cleanup::tests::real_cleanup
 
       - name: Run unit tests
         run: |
@@ -60,6 +68,7 @@ jobs:
       - name: Build Inno Setup installer
         shell: pwsh
         run: |
+          ./scripts/stage-windows-runtime.ps1
           $iscc = Get-Command iscc -ErrorAction SilentlyContinue
           if (-not $iscc) {
             $defaultPath = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
@@ -90,5 +99,8 @@ jobs:
           name: yap-windows-x64
           path: |
             windows/target/release/yap.exe
+            windows/target/release/vcruntime140*.dll
+            windows/target/release/msvcp140*.dll
+            windows/target/release/concrt140.dll
             dist/yap-v${{ steps.ver.outputs.version }}-windows-x64-setup.exe
           if-no-files-found: error

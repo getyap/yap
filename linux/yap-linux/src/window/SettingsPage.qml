@@ -158,6 +158,33 @@ Kirigami.ScrollablePage {
         }
 
         // -------------------------------------------------------------------
+        // Local cleanup runs after cloud speech recognition.
+        ColumnLayout {
+            Kirigami.FormData.label: "Transcript:"
+            QQC2.CheckBox {
+                id: cleanup
+                text: "Clean up dictation"
+                enabled: settings.cleanupStatus !== "downloading"
+                checked: settings.cleanupEnabled
+                onToggled: {
+                    settings.saveCleanup(checked)
+                    checked = Qt.binding(() => settings.cleanupEnabled)
+                }
+            }
+            QQC2.Label {
+                text: settings.cleanupStatus === "downloading" ? "Downloading cleanup model…"
+                    : settings.cleanupStatus || "Removes English fillers and keeps spoken corrections.\nRuns locally after transcription. One-time 27 MB download."
+                font: Kirigami.Theme.smallFont
+                opacity: 0.8
+            }
+            Timer {
+                running: settings.cleanupStatus === "downloading"
+                repeat: true
+                interval: 250
+                onTriggered: settings.pollCleanup()
+            }
+        }
+
         // General
         // -------------------------------------------------------------------
         Kirigami.Separator {

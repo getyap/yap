@@ -21,6 +21,7 @@ pub struct AppConfig {
     pub selected_mic_id: Option<String>,
     /// Play subtle start/stop audio cues when dictation starts and finishes.
     pub sound_effects_enabled: bool,
+    pub cleanup_enabled: bool,
     /// Mute system audio output while dictating so speakers don't bleed into the mic.
     pub mute_media_while_dictating: bool,
     /// Inspect surrounding text to fix spacing and mid-sentence casing.
@@ -38,6 +39,7 @@ impl Default for AppConfig {
             confirm_delete: true,
             selected_mic_id: None,
             sound_effects_enabled: false,
+            cleanup_enabled: false,
             mute_media_while_dictating: true,
             smart_context_formatting: true,
             has_completed_onboarding: false,

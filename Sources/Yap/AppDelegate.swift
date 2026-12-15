@@ -1016,6 +1016,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 }
 
                 let text: String
+                var source = plan.primary
                 do {
                     text = try await self.transcribe(with: plan.primary, session: session, samples: samples)
                 } catch is CancellationError {
@@ -1026,17 +1027,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                         throw error
                     }
                     fputs("yap: \(plan.primary.rawValue) failed (\(error.localizedDescription)), trying \(fallback.rawValue)...\n", stderr)
+                    source = fallback
                     text = try await self.transcribe(with: fallback, session: nil, samples: samples)
                 }
                 if Task.isCancelled { return }
 
-                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !trimmed.isEmpty else {
+                let raw = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !raw.isEmpty else {
                     self.failedSamples = samples
                     self.setState(.failed(.noSpeech))
                     return
                 }
 
+                let trimmed = self.config.cleanupEnabled
+                    ? await self.localModels.cleanup.clean(raw, source: source) : raw
+                guard !Task.isCancelled else { return }
                 self.failedSamples = nil
                 self.lastTranscript = trimmed
 

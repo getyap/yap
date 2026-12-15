@@ -35,7 +35,7 @@ enum MainTab: Int, CaseIterable, Identifiable {
     var defaultContentSize: NSSize {
         switch self {
         case .history: return NSSize(width: 440, height: 500)
-        case .models: return NSSize(width: 440, height: 500)
+        case .models: return NSSize(width: 440, height: 600)
         case .settings: return NSSize(width: 440, height: 500)
         case .about: return NSSize(width: 440, height: 352)
         }
@@ -98,6 +98,7 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     @Published var dontAskAgain = false
     /// Downloaded model awaiting "Move to Trash" confirmation in the Models tab.
     @Published var pendingModelDelete: TranscriptionModelID?
+    @Published var confirmCleanupDelete = false
 
     @Published var config: AppConfig
     @Published var inputDevices: [AudioInputDevice] = []

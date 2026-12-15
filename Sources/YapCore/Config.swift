@@ -19,6 +19,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
     public var offlineFallbackEnabled: Bool
     /// Inspect surrounding text via Accessibility to fix spacing and mid-sentence casing.
     public var smartContextFormatting: Bool
+    public var cleanupEnabled: Bool = false
     /// Show the Yap icon in the macOS menu bar.
     public var showMenuBarIcon: Bool
     /// The model that transcribes dictation (Models tab).
@@ -66,6 +67,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
         case muteMediaWhileDictating
         case offlineFallbackEnabled
         case smartContextFormatting
+        case cleanupEnabled
         case showMenuBarIcon
         case transcriptionModel
         case fallbackModel
@@ -82,6 +84,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
         muteMediaWhileDictating = try c.decodeIfPresent(Bool.self, forKey: .muteMediaWhileDictating) ?? true
         offlineFallbackEnabled = try c.decodeIfPresent(Bool.self, forKey: .offlineFallbackEnabled) ?? true
         smartContextFormatting = try c.decodeIfPresent(Bool.self, forKey: .smartContextFormatting) ?? true
+        cleanupEnabled = try c.decodeIfPresent(Bool.self, forKey: .cleanupEnabled) ?? false
         showMenuBarIcon = try c.decodeIfPresent(Bool.self, forKey: .showMenuBarIcon) ?? true
         // `try?` so a model ID from a newer Yap (or a typo) falls back instead of resetting the whole config.
         transcriptionModel = (try? c.decodeIfPresent(TranscriptionModelID.self, forKey: .transcriptionModel)) ?? .cloud
@@ -122,6 +125,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
         try c.encode(muteMediaWhileDictating, forKey: .muteMediaWhileDictating)
         try c.encode(offlineFallbackEnabled, forKey: .offlineFallbackEnabled)
         try c.encode(smartContextFormatting, forKey: .smartContextFormatting)
+        try c.encode(cleanupEnabled, forKey: .cleanupEnabled)
         try c.encode(showMenuBarIcon, forKey: .showMenuBarIcon)
         try c.encode(transcriptionModel, forKey: .transcriptionModel)
         try c.encode(fallbackModel, forKey: .fallbackModel)

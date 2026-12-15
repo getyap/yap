@@ -16,6 +16,39 @@ enum LocalModelStatus: Equatable {
 final class LocalModelManager: ObservableObject {
     @Published private(set) var status: [TranscriptionModelID: LocalModelStatus] = [:]
 
+    let cleanup = TranscriptCleanup()
+    @Published private(set) var cleanupInstalled = TranscriptCleanup.installed
+    @Published private(set) var cleanupError: String?
+    @Published private(set) var cleanupTask: Task<Void, Never>?
+
+    func downloadCleanup(onReady: @escaping @MainActor () -> Void) {
+        guard cleanupTask == nil else { return }
+        cleanupError = nil
+        cleanupTask = Task {
+            defer {
+                cleanupInstalled = TranscriptCleanup.installed
+                cleanupTask = nil
+            }
+            do {
+                try await cleanup.install()
+                if !Task.isCancelled { onReady() }
+            } catch {
+                if !Task.isCancelled { cleanupError = "Download failed. Try again." }
+            }
+        }
+    }
+
+    func deleteCleanup() {
+        guard cleanupTask == nil else { return }
+        cleanupError = nil
+        cleanupTask = Task {
+            do { try await cleanup.delete() }
+            catch { cleanupError = "Couldn’t remove the cleanup model." }
+            cleanupInstalled = TranscriptCleanup.installed
+            cleanupTask = nil
+        }
+    }
+
     private var downloadTasks: [TranscriptionModelID: Task<Void, Never>] = [:]
     private var downloadTokens: [TranscriptionModelID: UUID] = [:]
     private let engine = ParakeetEngine(idleUnloadDelay: 10 * 60)
@@ -36,6 +69,7 @@ final class LocalModelManager: ObservableObject {
 
     /// Re-reads what is on disk, leaving in-flight downloads alone.
     func refresh() {
+        cleanupInstalled = TranscriptCleanup.installed
         for id in TranscriptionModelID.allCases where id.needsDownload {
             if case .downloading = status[id] { continue }
             if case .failed = status[id], !Self.isOnDisk(id) { continue }

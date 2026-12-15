@@ -565,35 +565,149 @@ runTest("cleanup is opt-in for new and existing installations") {
     expect(try JSONDecoder().decode(AppConfig.self, from: saved).cleanupEnabled, "cleanup preference persists")
 }
 
-runTest("cleanup preserves protected speech and avoids partial corrections") {
-    expect(CleanupText.render("Meet on Tuesday, sorry, Wednesday.", remove: [false, false, true, true, false])
-           == "Meet on Wednesday.", "use the replacement")
-    expect(CleanupText.render("  Um, we  can, uh, ship.", remove: [true, false, false, true, false])
-           == "  We  can ship.", "preserve spacing outside edits")
-    expect(CleanupText.render("Um, uh", remove: [true, true]) == "Um, uh", "never erase the entire line")
-    let partial = "Friday, I mean Saturday."
-    expect(CleanupText.render(partial, remove: [false, true, true, false]) == partial, "keep cue without repair")
-    for token in ["not", "don't", "never", "no", "3", "foo.bar", "--force", "a@b", "src/main", "like", "Monday."] {
-        let line = "keep \(token) here"
-        expect(CleanupText.render(line, remove: [false, true, false]) == line, "protect \(token)")
+runTest("cleanup atomization preserves lossless roundtrip") {
+    let cases: [(String, [String])] = [
+        ("So—um—the", ["So", "um", "the"]),
+        ("嗯，useState很好。", ["嗯", "，", "useState", "很", "好", "。"]),
+        ("a--um–b", ["a", "um", "b"]),
+        ("--no-verify follow-up", ["--no-verify", "follow-up"]),
+        ("https://x.test/a--b?q=中 a@b.test", ["https://x.test/a--b?q=中", "a@b.test"]),
+        ("  “hello,”\tworld!  ", ["“hello,”", "world!"]),
+    ]
+    for (text, expected) in cases {
+        let atoms = CleanupAtoms(text)
+        expect(atoms.items.map(\.core) == expected, "atoms for \(text)")
+        let rebuilt = atoms.leading + atoms.items.map { $0.core + $0.trailingSep }.joined()
+        expect(rebuilt == text, "lossless roundtrip for \(text)")
     }
+}
+
+runTest("cleanup safety preserves protected speech and contextual like while allowing paired corrections") {
+    func enforced(_ text: String, actions input: [CleanupAction], paired: [Bool]? = nil, cues: [Bool]? = nil) -> [CleanupAction] {
+        let words = CleanupAtoms(text).items.map(\.core)
+        var out = input
+        CleanupSafety.enforce(
+            words: words,
+            actions: &out,
+            paired: paired ?? Array(repeating: false, count: words.count),
+            cues: cues ?? Array(repeating: false, count: words.count)
+        )
+        return out
+    }
+
+    // Protected tokens cannot be deleted by unpaired edits.
+    for token in ["not", "don't", "never", "no", "3", "foo.bar", "--force", "a@b", "src/main", "Monday."] {
+        let line = "keep \(token) here"
+        let out = enforced(line, actions: [.keep, .deleteRestart, .keep])
+        expect(out == [.keep, .keep, .keep], "protect \(token)")
+    }
+
+    // Contextual "like": grammatical/quotative stays, filler deletes.
+    expect(enforced("I do like the layout", actions: [.keep, .keep, .deleteFiller, .keep, .keep])[2] == .keep, "grammatical like kept")
+    expect(enforced("she was like wait", actions: [.keep, .keep, .deleteFiller, .keep])[2] == .keep, "quotative like kept")
+    expect(enforced("meet at like 5 pm", actions: [.keep, .keep, .deleteFiller, .keep, .keep])[2] == .deleteFiller, "filler like deleted")
+
+    // Leading filler unmerges from protected restart.
+    let unmerged = enforced("Um, keep 8080 here", actions: [.deleteFiller, .keep, .deleteRestart, .keep])
+    expect(unmerged == [.deleteFiller, .keep, .keep, .keep], "filler unmerges from protected number")
+
+    // Never erase the entire line.
+    expect(enforced("Um, uh", actions: [.deleteFiller, .deleteFiller]) == [.keep, .keep], "never erase all")
+
+    // Paired clock correction across ASR-inserted `?` and bare `No,` cue succeeds, while mismatched count vetoes.
+    let okTime = enforced(
+        "At 5 pm? No, 6 pm.",
+        actions: [.keep, .deleteCorrection, .deleteCorrection, .deleteCorrection, .keep, .keep],
+        paired: [false, true, true, true, false, false],
+        cues: [false, false, false, true, false, false]
+    )
+    expect(okTime == [.keep, .deleteCorrection, .deleteCorrection, .deleteCorrection, .keep, .keep], "paired clock correction allowed")
+
+    let badTime = enforced(
+        "At 5 pm? No, 6 people.",
+        actions: [.keep, .deleteCorrection, .deleteCorrection, .deleteCorrection, .keep, .keep],
+        paired: [false, true, true, true, false, false],
+        cues: [false, false, false, true, false, false]
+    )
+    expect(badTime == Array(repeating: .keep, count: 6), "mismatched time-to-count vetoed")
 }
 
 // Opt in with the directory installed by Models → Clean up dictation. No network in normal tests.
 if let path = ProcessInfo.processInfo.environment["YAP_CLEANUP_TEST_DIR"] {
     runTest("real Core ML cleanup for each recognizer") {
         let tagger = try CleanupTagger(directory: URL(fileURLWithPath: path))
+        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("cleanup.tsv")
+        for row in try String(contentsOf: fixture, encoding: .utf8).split(separator: "\n") {
+            let pair = row.split(separator: "\t")
+            let actual = try tagger.clean(String(pair[0]), source: .cloud)
+            expect(actual == pair[1], "cloud input \(pair[0]) got \(actual)")
+        }
         let prefix = String(repeating: "This is a test of the system. ", count: 76)
         let long = prefix + "Let's meet on Tuesday, sorry, Wednesday."
         let result = try tagger.clean(long, source: .parakeetUltra)
         expect(result.hasSuffix("Let's meet on Wednesday."), "correction beyond the first Core ML window")
+
+        // Real Parakeet Ultra recordings from user tests.
+        expect(
+            try tagger.clean("Hey, can we meet tomorrow at 5 pm? No, 6 pm.", source: .parakeetUltra)
+                == "Hey, can we meet tomorrow at 6 pm.",
+            "parakeet clip 1"
+        )
+        expect(
+            try tagger.clean("Hey, can we meet at 5 pm? Um no, 6 pm.", source: .parakeetUltra)
+                == "Hey, can we meet at 6 pm.",
+            "parakeet clip 2a"
+        )
+        expect(
+            try tagger.clean("Hey, can we meet at 5 pm? Uh no, 6 pm.", source: .parakeetUltra)
+                == "Hey, can we meet at 6 pm.",
+            "parakeet clip 2b"
+        )
+        expect(
+            try tagger.clean("Hey, could you please give me a microphone no, I mean uh microphone stand.", source: .parakeetUltra)
+                == "Hey, could you please give me a microphone stand.",
+            "parakeet microphone correction"
+        )
+        expect(
+            try tagger.clean("Hey, this seems to work, but um I'm not really sure if we can meet at like 5 pm. I mean uh sorry 6 pm.", source: .parakeetUltra)
+                == "Hey, this seems to work, but, I'm not really sure if we can meet at 6 pm.",
+            "parakeet clip 3"
+        )
+        let clip4b = try tagger.clean("Can we meet at five pm? No, six pm tomorrow.", source: .parakeetUltra)
+        expect(
+            clip4b == "Can we meet at six pm tomorrow." || clip4b == "Can we meet at 6 pm tomorrow.",
+            "parakeet clip 4b got \(clip4b)"
+        )
         for source in TranscriptionModelID.allCases {
-            let input = "Let's meet on Tuesday, sorry, Wednesday.\nWe can, uh, ship."
-            expect(try tagger.clean(input, source: source) == "Let's meet on Wednesday.\nWe can ship.", "correction and filler for \(source)")
+            expect(
+                try tagger.clean("Can we meet at park in five no like ten minutes?", source: source)
+                    == "Can we meet at park in ten minutes?",
+                "clip 5 unpunctuated for \(source)"
+            )
+            expect(
+                try tagger.clean("Can we meet at park in five, no, like ten minutes?", source: source)
+                    == "Can we meet at park in ten minutes?",
+                "clip 5 with commas for \(source)"
+            )
+        }
+        expect(
+            try tagger.clean("Give me five minutes, no, like ten minutes.", source: .parakeetUltra)
+                == "Give me ten minutes.",
+            "parakeet count with filler like"
+        )
+        expect(
+            try tagger.clean("Book two, no, like three tickets.", source: .parakeetUltra)
+                == "Book three tickets.",
+            "parakeet tickets with filler like"
+        )
+        for source in TranscriptionModelID.allCases {
+            let keptDay = try tagger.clean("Can we meet at five pm tomorrow? Uh no, six pm.", source: source)
+            expect(keptDay.contains("tomorrow"), "preserve day for \(source) got \(keptDay)")
+            let mismatched = "Meet at 5 pm? Um no, 6 people."
+            expect(try tagger.clean(mismatched, source: source) == mismatched, "keep unmatched time for \(source)")
             let clean = "I don't want to delete --force or port 8080."
             expect(try tagger.clean(clean, source: source) == clean, "unchanged for \(source)")
-            let correction = try tagger.clean("Book it for Friday, I mean Saturday.", source: source)
-            expect(correction == "Book it for Saturday." || correction == "Book it for Friday, I mean Saturday.", "avoid partial correction for \(source)")
         }
     }
 }

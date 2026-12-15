@@ -1,8 +1,20 @@
-//! Optional, local transcript cleanup for Windows and Linux. Only the explicit
-//! install action uses the network. Dictation always fails open to the raw text.
-mod decoder;
+//! Optional, local transcript cleanup for Windows and Linux using the Hex
+//! CleanupTagger v3 schema-3 runtime (MIT-licensed from anomalyco/hex).
+//! Only the explicit install action uses the network. Dictation always fails
+//! open to the raw text.
+mod atoms;
+mod clock;
+mod config;
+mod crf;
+mod itn;
+mod post;
+mod render;
+mod safety;
+mod v3;
 
 use anyhow::{anyhow, ensure, Context, Result};
+use atoms::Atoms;
+use config::{Asr, Config, OUTPUTS, WIDTHS};
 use ort::{session::Session, value::Tensor};
 use sha2::{Digest, Sha256};
 use std::{
@@ -13,6 +25,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokenizers::Tokenizer;
+use v3::{Logits, ProtectedTerms};
 
 const URL: &str = "https://github.com/anomalyco/hex/releases/download/model-cleanup-tagger-3/HexCleanupTagger-3-onnx.zip";
 const HASH: &str = "e8e468e3e36b45a0c62f6aab136a49ecb0de451e43690f02bffe5303140c42ce";
@@ -44,7 +57,7 @@ pub async fn install(dir: PathBuf) -> Result<()> {
     }
     tokio::task::spawn_blocking(move || -> Result<()> {
         let mut model = Model::load(&bytes)?;
-        model.clean("We can, uh, ship.")?;
+        model.clean("We can, uh, ship.", Asr::Qwen3)?;
         let directory = dir.join("models");
         fs::create_dir_all(&directory)?;
         let mut tmp = tempfile::NamedTempFile::new_in(directory)?;
@@ -58,9 +71,13 @@ pub async fn install(dir: PathBuf) -> Result<()> {
 struct Model {
     session: Session,
     tokenizer: Tokenizer,
-    decoder: decoder::Decoder,
-    prefix: [i64; 3],
+    config: Config,
+    cls: i64,
     sep: i64,
+    style_prose: i64,
+    asr_qwen3: i64,
+    asr_parakeet: i64,
+    asr_apple: i64,
 }
 
 impl Model {
@@ -76,17 +93,27 @@ impl Model {
                 .read_to_end(&mut data)?;
             Ok(data)
         };
-        let decoder = serde_json::from_slice(&read("runtime.json")?)?;
+        let config = Config::parse(&read("runtime.json")?).map_err(|e| anyhow!("{e}"))?;
         let tokenizer =
             Tokenizer::from_bytes(read("tokenizer.json")?).map_err(|e| anyhow!("{e}"))?;
-        let id = |name: &str| {
+        let id = |name: &str| -> Result<i64> {
             tokenizer
                 .token_to_id(name)
                 .map(i64::from)
-                .context("missing cleanup token")
+                .with_context(|| format!("missing cleanup token {name}"))
         };
-        let prefix = [id("[CLS]")?, id("<asr:qwen3>")?, id("<style:prose>")?];
+        let cls = id("[CLS]")?;
         let sep = id("[SEP]")?;
+        let (asr_qwen3, asr_parakeet, asr_apple, style_prose) = if config.prefix_tokens {
+            (
+                id("<asr:qwen3>")?,
+                id("<asr:parakeet>")?,
+                id("<asr:apple>")?,
+                id("<style:prose>")?,
+            )
+        } else {
+            (0, 0, 0, 0)
+        };
         let session = Session::builder()?
             .with_intra_threads(4)
             .map_err(ort::Error::<()>::from)?
@@ -94,83 +121,128 @@ impl Model {
         Ok(Self {
             session,
             tokenizer,
-            decoder,
-            prefix,
+            config,
+            cls,
             sep,
+            style_prose,
+            asr_qwen3,
+            asr_parakeet,
+            asr_apple,
         })
     }
 
-    fn clean(&mut self, raw: &str) -> Result<String> {
-        let deadline = Instant::now() + Duration::from_secs(1);
+    fn prefix_for(&self, asr: Asr) -> Vec<i64> {
+        if !self.config.prefix_tokens {
+            return vec![self.cls];
+        }
+        let asr_id = match asr {
+            Asr::Qwen3 => self.asr_qwen3,
+            Asr::Parakeet => self.asr_parakeet,
+            Asr::Apple => self.asr_apple,
+        };
+        vec![self.cls, asr_id, self.style_prose]
+    }
+
+    fn clean(&mut self, raw: &str, asr: Asr) -> Result<String> {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let protected = ProtectedTerms::default();
         let mut lines = Vec::new();
         for line in raw.split('\n') {
-            let words: Vec<_> = line.split_whitespace().collect();
-            if words.len() < 2 {
+            let atoms = Atoms::new(line);
+            if atoms.items.is_empty() {
                 lines.push(line.to_owned());
                 continue;
             }
-            let mut encoded = Vec::with_capacity(words.len());
-            for word in &words {
-                ensure!(
-                    word.len() <= 256 && Instant::now() < deadline,
-                    "cleanup budget exceeded"
-                );
-                let tokens = self
-                    .tokenizer
-                    .encode(*word, false)
-                    .map_err(|e| anyhow!("{e}"))?;
-                ensure!(!tokens.is_empty(), "empty cleanup token");
-                encoded.push(tokens);
+            let words = atoms.model_words();
+            let logits = self.score(&words, asr, deadline)?;
+            let (rendered, _, _) = v3::decode(&atoms, &logits, &self.config, asr, &protected)
+                .map_err(|e| anyhow!("{e}"))?;
+            lines.push(rendered);
+        }
+        Ok(post::finish(&lines.join("\n")))
+    }
+
+    fn score(&mut self, words: &[String], asr: Asr, deadline: Instant) -> Result<Vec<Logits>> {
+        let mut encoded = Vec::with_capacity(words.len());
+        for word in words {
+            ensure!(
+                word.len() <= 256 && Instant::now() < deadline,
+                "cleanup budget exceeded"
+            );
+            let tokens = self
+                .tokenizer
+                .encode(word.as_str(), false)
+                .map_err(|e| anyhow!("{e}"))?;
+            ensure!(!tokens.is_empty(), "empty cleanup token");
+            encoded.push(tokens);
+        }
+        let prefix = self.prefix_for(asr);
+        let max_seq = self.config.max_seq_len.min(256);
+        let mut logits = vec![Logits::default(); words.len()];
+        let mut margins = vec![0usize; words.len()];
+        let mut start = 0;
+        while start < words.len() {
+            ensure!(Instant::now() < deadline, "cleanup timed out");
+            let mut ids = prefix.clone();
+            let mut positions = Vec::new();
+            let mut end = start;
+            while end < words.len() && ids.len() + encoded[end].len() + 1 <= max_seq {
+                positions.push(ids.len());
+                ids.extend(encoded[end].get_ids().iter().copied().map(i64::from));
+                end += 1;
             }
-            // Stitch overlapping windows, taking the most central prediction for each word.
-            let mut emissions = vec![[0.; 15]; words.len()];
-            let mut margins = vec![0; words.len()];
-            let mut start = 0;
-            while start < words.len() {
-                ensure!(Instant::now() < deadline, "cleanup timed out");
-                let mut ids = self.prefix.to_vec();
-                let mut positions = Vec::new();
-                let mut end = start;
-                while end < words.len() && ids.len() + encoded[end].len() < 512 {
-                    positions.push(ids.len());
-                    ids.extend(encoded[end].get_ids().iter().copied().map(i64::from));
-                    end += 1;
-                }
-                ensure!(end > start, "cleanup word too long");
-                ids.push(self.sep);
-                let count = ids.len();
-                let outputs = self.session.run(ort::inputs! {
-                    "input_ids" => Tensor::from_array(([1,count],ids))?,
-                    "attention_mask" => Tensor::from_array(([1,count],vec![1i64;count]))?
-                })?;
+            ensure!(end > start, "cleanup word too long");
+            ids.push(self.sep);
+            let count = ids.len();
+            let outputs = self.session.run(ort::inputs! {
+                "input_ids" => Tensor::from_array(([1, count], ids))?,
+                "attention_mask" => Tensor::from_array(([1, count], vec![1i64; count]))?
+            })?;
+            ensure!(Instant::now() < deadline, "cleanup timed out");
+
+            let extract = |idx: usize| -> Result<&[f32]> {
+                let name = OUTPUTS[idx];
+                let width = WIDTHS[idx];
                 let (shape, values) = outputs
-                    .get("action_logits")
-                    .context("missing action head")?
+                    .get(name)
+                    .with_context(|| format!("missing {name} head"))?
                     .try_extract_tensor::<f32>()?;
                 ensure!(
-                    **shape == [1, count as i64, 15] && values.iter().all(|v| v.is_finite()),
-                    "invalid action logits"
+                    **shape == [1, count as i64, width as i64]
+                        && values.len() == count * width
+                        && values.iter().all(|v| v.is_finite()),
+                    "invalid {name} logits"
                 );
-                for (j, pos) in positions.into_iter().enumerate() {
-                    let i = start + j;
-                    let margin = (j + 1).min(end - i);
-                    if margin > margins[i] {
-                        margins[i] = margin;
-                        emissions[i] = std::array::from_fn(|k| f64::from(values[pos * 15 + k]));
-                    }
+                Ok(values)
+            };
+            let action_vals = extract(0)?;
+            let left_vals = extract(1)?;
+            let right_vals = extract(2)?;
+            let case_vals = extract(3)?;
+            let span_vals = extract(4)?;
+
+            let win_len = positions.len();
+            for (local, &pos) in positions.iter().enumerate() {
+                let i = start + local;
+                let margin = local.min(win_len - 1 - local) + 1;
+                if margin > margins[i] {
+                    margins[i] = margin;
+                    logits[i] = Logits {
+                        action: std::array::from_fn(|k| action_vals[pos * 15 + k]),
+                        left: std::array::from_fn(|k| left_vals[pos * 64 + k]),
+                        right: std::array::from_fn(|k| right_vals[pos * 64 + k]),
+                        case: std::array::from_fn(|k| case_vals[pos * 4 + k]),
+                        span: std::array::from_fn(|k| span_vals[pos * 11 + k]),
+                    };
                 }
-                if end == words.len() {
-                    break;
-                }
-                start = (start + 1).max(end.saturating_sub(16));
             }
-            lines.push(decoder::render(
-                line,
-                &words,
-                &self.decoder.deletions(&emissions),
-            ));
+            if end == words.len() {
+                break;
+            }
+            start = (start + 1).max(end.saturating_sub(16));
         }
-        Ok(lines.join("\n"))
+        ensure!(!margins.contains(&0), "cleanup missing atom scores");
+        Ok(logits)
     }
 }
 
@@ -195,9 +267,9 @@ pub async fn clean(dir: PathBuf, raw: String) -> String {
         }
         let (_, model, last) = cache.as_mut().context("cleanup unavailable")?;
         *last = Instant::now();
-        model.clean(&input)
+        model.clean(&input, Asr::Qwen3)
     });
-    let result = tokio::time::timeout(Duration::from_secs(3), work).await;
+    let result = tokio::time::timeout(Duration::from_secs(10), work).await;
     tokio::spawn(async {
         let idle = Duration::from_secs(600);
         tokio::time::sleep(idle).await;
@@ -216,16 +288,9 @@ pub async fn clean(dir: PathBuf, raw: String) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
-    fn protect_meaning() {
-        for token in [
-            "not", "don't", "never", "no", "3", "foo.bar", "--force", "a@b", "src/main", "like",
-            "Monday.",
-        ] {
-            let line = format!("keep {token} here");
-            let words: Vec<_> = line.split_whitespace().collect();
-            assert_eq!(decoder::render(&line, &words, &[false, true, false]), line);
-        }
+    fn corrupt_bundle_fails_load() {
         assert!(Model::load(b"corrupt").is_err());
     }
 
@@ -239,13 +304,55 @@ mod tests {
             return Ok(());
         };
         fs::create_dir_all(path.join("models"))?;
-        fs::copy(file, archive(&path))?;
+        fs::copy(&file, archive(&path))?;
         assert_eq!(
             clean(path.clone(), input.into()).await,
             "Let's meet on Wednesday.\nWe can ship."
         );
-        let protected = "I don't want to delete --force or port 8080.";
-        assert_eq!(clean(path.clone(), protected.into()).await, protected);
+        for row in include_str!("../../../../Tests/cleanup.tsv").lines() {
+            let (src, expected) = row.split_once('\t').unwrap();
+            assert_eq!(clean(path.clone(), src.into()).await, expected, "{src}");
+        }
+        // Also verify Parakeet and Apple ASR policies directly on the real ONNX model.
+        let mut model = Model::load(&fs::read(&file)?)?;
+        assert_eq!(
+            model.clean(
+                "Hey, could you please give me a microphone no, I mean uh microphone stand.",
+                Asr::Parakeet
+            )?,
+            "Hey, could you please give me a microphone stand."
+        );
+        assert_eq!(
+            model.clean(
+                "Hey, this seems to work, but um I'm not really sure if we can meet at like 5 pm. I mean uh sorry 6 pm.",
+                Asr::Parakeet
+            )?,
+            "Hey, this seems to work, but, I'm not really sure if we can meet at 6 pm."
+        );
+        assert_eq!(
+            model.clean("Give me five minutes, no, like ten minutes.", Asr::Parakeet)?,
+            "Give me ten minutes."
+        );
+        assert_eq!(
+            model.clean("Book two, no, like three tickets.", Asr::Parakeet)?,
+            "Book three tickets."
+        );
+        assert_eq!(
+            model.clean("Can we meet at five pm? No, six pm tomorrow.", Asr::Parakeet)?,
+            "Can we meet at 6 pm tomorrow."
+        );
+        assert_eq!(
+            model.clean("Can we meet at five pm? No, six pm tomorrow.", Asr::Qwen3)?,
+            "Can we meet at six pm tomorrow."
+        );
+        for asr in [Asr::Qwen3, Asr::Parakeet, Asr::Apple] {
+            let kept_day = model.clean("Can we meet at five pm tomorrow? Uh no, six pm.", asr)?;
+            assert!(kept_day.contains("tomorrow"), "{}: {kept_day}", asr.name());
+        }
+        assert_eq!(
+            model.clean("I don't want to delete --force or port 8080.", Asr::Parakeet)?,
+            "I don't want to delete --force or port 8080."
+        );
         let long = "This is a test of the system. ".repeat(76)
             + "Let's meet on Tuesday, sorry, Wednesday.";
         assert!(clean(path, long)

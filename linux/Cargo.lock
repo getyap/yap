@@ -3449,6 +3449,7 @@ dependencies = [
  "futures-util",
  "ort",
  "png",
+ "regex",
  "reqwest",
  "serde",
  "serde_json",

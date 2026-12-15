@@ -177,11 +177,9 @@ impl Model {
                 }
                 start = (start + 1).max(end.saturating_sub(16));
             }
-            lines.push(decoder::render(
-                line,
-                &words,
-                &self.decoder.actions(&emissions),
-            ));
+            let mut actions = self.decoder.actions(&emissions);
+            decoder::scheduling_actions(&words, &mut actions);
+            lines.push(decoder::render(line, &words, &actions));
         }
         Ok(lines.join("\n"))
     }

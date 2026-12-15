@@ -141,7 +141,7 @@ public final class CleanupTagger {
                 start = max(start + 1, end - 16)
             }
             let actions = decoder.actions(emissions, policy: policy)
-            return CleanupText.render(line, words: words, actions: actions)
+            return CleanupText.render(line, words: words, actions: CleanupText.schedulingActions(words, actions))
         }.joined(separator: "\n")
     }
 

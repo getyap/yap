@@ -132,8 +132,8 @@ public final class CleanupTagger {
                 if end == words.count { break }
                 start = max(start + 1, end - 16)
             }
-            let remove = decoder.deletions(emissions, policy: policy)
-            return CleanupText.render(line, remove: remove)
+            let actions = decoder.actions(emissions, policy: policy)
+            return CleanupText.render(line, actions: actions)
         }.joined(separator: "\n")
     }
 

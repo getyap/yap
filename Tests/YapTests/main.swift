@@ -579,6 +579,23 @@ runTest("cleanup preserves protected speech and avoids partial corrections") {
     }
 }
 
+runTest("only explicit numeric corrections may override protected tokens") {
+    let pair: [CleanupText.Action] = [.keep, .original, .cue, .keep]
+    expect(CleanupText.render("At 5:30, sorry, 6:15.", actions: pair) == "At 6:15.", "clock correction")
+    expect(CleanupText.render("Order 5, no, 6.", actions: pair) == "Order 6.", "count correction")
+    expect(CleanupText.render("At 5 no 6:00 p.m.", actions: pair + [.keep]) == "At 6:00 p.m.", "expanded time")
+    let time: [CleanupText.Action] = [.keep, .original, .original, .cue, .keep, .keep]
+    expect(CleanupText.render("At 5 p.m.? No, 6 p.m.", actions: time) == "At 6 p.m.", "punctuated time")
+    for line in ["At 5 pm? No, 6 people.", "At 5 pm? No, next week.", "At 5 pm? No, 26 pm."] {
+        expect(CleanupText.render(line, actions: time) == line, "protect mismatched replacement")
+    }
+    for line in ["Order 5, uh, 6.", "Order 5? No, 6.", "Use v1.2, no, 3.", "Use 5, no, 6/7.", "Use 5, no, tomorrow."] {
+        expect(CleanupText.render(line, actions: pair) == line, "protect unrelated number or identifier")
+    }
+    let unpaired = "At 5, no, 6."
+    expect(CleanupText.render(unpaired, remove: [false, true, true, false]) == unpaired, "reject unpaired predictions")
+}
+
 // Opt in with the directory installed by Models → Clean up dictation. No network in normal tests.
 if let path = ProcessInfo.processInfo.environment["YAP_CLEANUP_TEST_DIR"] {
     runTest("real Core ML cleanup for each recognizer") {
@@ -590,6 +607,8 @@ if let path = ProcessInfo.processInfo.environment["YAP_CLEANUP_TEST_DIR"] {
         for source in TranscriptionModelID.allCases {
             let input = "Let's meet on Tuesday, sorry, Wednesday.\nWe can, uh, ship."
             expect(try tagger.clean(input, source: source) == "Let's meet on Wednesday.\nWe can ship.", "correction and filler for \(source)")
+            let time = "Hey, can we meet tomorrow at 5 pm? No, 6 pm."
+            expect(try tagger.clean(time, source: source) == "Hey, can we meet tomorrow at 6 pm.", "keep corrected time for \(source)")
             let clean = "I don't want to delete --force or port 8080."
             expect(try tagger.clean(clean, source: source) == clean, "unchanged for \(source)")
             let correction = try tagger.clean("Book it for Friday, I mean Saturday.", source: source)

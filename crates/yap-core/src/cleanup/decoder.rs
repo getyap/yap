@@ -1,6 +1,16 @@
 //! Hex schema 3 action head, matching the macOS deletion-only policy.
 //! https://github.com/anomalyco/hex/blob/main/docs/cleanup-v3-runtime.md
+use regex::Regex;
 use serde::Deserialize;
+use std::sync::LazyLock;
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Action {
+    Keep,
+    Delete,
+    Original,
+    Cue,
+}
 
 type Scores = [f64; 15];
 const EMPTY: Scores = [f64::NEG_INFINITY; 15];
@@ -45,7 +55,7 @@ fn add(a: f64, b: f64) -> f64 {
 }
 
 impl Decoder {
-    pub(super) fn deletions(&self, logits: &[Scores]) -> Vec<bool> {
+    pub(super) fn actions(&self, logits: &[Scores]) -> Vec<Action> {
         let n = logits.len();
         let w = &self.action_crf;
         let edge = |i: usize, a: usize, b: usize| {
@@ -97,7 +107,7 @@ impl Decoder {
             }
         }
         // Require the joint posterior for a whole edit, avoiding partial deletions.
-        let mut remove = vec![false; n];
+        let mut actions = vec![Action::Keep; n];
         let mut i = 0;
         while i < n {
             if path[i] == 0 {
@@ -127,10 +137,15 @@ impl Decoder {
                 continue;
             }
             for j in start..i {
-                remove[j] = path[j] >= 3;
+                actions[j] = match path[j] {
+                    3..=10 => Action::Delete,
+                    11 | 12 => Action::Original,
+                    13 | 14 => Action::Cue,
+                    _ => Action::Keep,
+                };
             }
         }
-        remove
+        actions
     }
 }
 
@@ -139,8 +154,42 @@ fn key(word: &str) -> String {
         .to_lowercase()
 }
 
-pub(super) fn render(line: &str, words: &[&str], remove: &[bool]) -> String {
-    if !remove.contains(&true) || !remove.contains(&false) {
+// Keep in sync with CleanupText.numericCorrection. Only the model's paired
+// original + cue states can override the digit and sentence-boundary guards.
+fn numeric_correction(words: &[&str], actions: &[Action], start: usize, end: usize) -> bool {
+    static CUE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(?:no|sorry|i mean|actually|make that|no,? wait),?$").unwrap()
+    });
+    static CLOCK: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(?:(?:0?[1-9]|1[0-2])(?::[0-5][0-9])? ?[ap]\.?m\.?|(?:[01]?[0-9]|2[0-3]):[0-5][0-9])[,.?]?$").unwrap()
+    });
+    static COUNT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[0-9]+,?$").unwrap());
+    static REPLACEMENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[0-9]+[,.?]?$").unwrap());
+    let Some(cue) = (start..end).find(|&i| actions[i] == Action::Cue) else {
+        return false;
+    };
+    if end == words.len()
+        || cue == start
+        || !actions[start..cue].iter().all(|a| *a == Action::Original)
+        || !actions[cue..end].iter().all(|a| *a == Action::Cue)
+        || !CUE.is_match(&words[cue..end].join(" ").to_ascii_lowercase())
+    {
+        return false;
+    }
+    let original = words[start..cue].join(" ").to_ascii_lowercase();
+    let count = COUNT.is_match(&original);
+    if !count && !CLOCK.is_match(&original) {
+        return false;
+    }
+    let next = words[end].to_ascii_lowercase();
+    (count && REPLACEMENT.is_match(&next))
+        || CLOCK.is_match(&next)
+        || (actions.get(end + 1) == Some(&Action::Keep)
+            && CLOCK.is_match(&words[end..=end + 1].join(" ").to_ascii_lowercase()))
+}
+
+pub(super) fn render(line: &str, words: &[&str], actions: &[Action]) -> String {
+    if !actions.contains(&Action::Keep) || actions.iter().all(|a| *a == Action::Keep) {
         return line.into();
     }
     let offset = |word: &str| word.as_ptr() as usize - line.as_ptr() as usize;
@@ -148,12 +197,12 @@ pub(super) fn render(line: &str, words: &[&str], remove: &[bool]) -> String {
     let mut cursor = 0;
     let mut i = 0;
     while i < words.len() {
-        if !remove[i] {
+        if actions[i] == Action::Keep {
             i += 1;
             continue;
         }
         let start = i;
-        while i < words.len() && remove[i] {
+        while i < words.len() && actions[i] != Action::Keep {
             i += 1;
         }
         let span = &words[start..i];
@@ -166,30 +215,32 @@ pub(super) fn render(line: &str, words: &[&str], remove: &[bool]) -> String {
         {
             return line.into();
         }
-        for (idx, word) in span.iter().enumerate() {
-            let k = key(word);
-            if matches!(
-                k.as_str(),
-                "like"
-                    | "not"
-                    | "never"
-                    | "nothing"
-                    | "neither"
-                    | "nor"
-                    | "without"
-                    | "none"
-                    | "cannot"
-            ) || k.ends_with("n't")
-                || k.ends_with("n’t")
-                || word.contains("--")
-                || word.chars().any(|c| {
-                    c.is_numeric()
-                        || "/@_:=#\\+<>.!?".contains(c)
-                        || (!c.is_ascii() && c.is_alphabetic())
-                })
-                || (k == "no" && !(span.len() > 1 && idx + 1 == span.len() && i < words.len()))
-            {
-                return line.into();
+        if !numeric_correction(words, actions, start, i) {
+            for (idx, word) in span.iter().enumerate() {
+                let k = key(word);
+                if matches!(
+                    k.as_str(),
+                    "like"
+                        | "not"
+                        | "never"
+                        | "nothing"
+                        | "neither"
+                        | "nor"
+                        | "without"
+                        | "none"
+                        | "cannot"
+                ) || k.ends_with("n't")
+                    || k.ends_with("n’t")
+                    || word.contains("--")
+                    || word.chars().any(|c| {
+                        c.is_numeric()
+                            || "/@_:=#\\+<>.!?".contains(c)
+                            || (!c.is_ascii() && c.is_alphabetic())
+                    })
+                    || (k == "no" && !(span.len() > 1 && idx + 1 == span.len() && i < words.len()))
+                {
+                    return line.into();
+                }
             }
         }
         let left = if start == 0 {

@@ -28,7 +28,7 @@ struct CleanupDecoder: Decodable {
 
     // Viterbi with the schema's hard transition constraints. Forward and
     // backward log masses let us reject a whole uncertain edit as one unit.
-    func deletions(_ emissions: [[Double]], policy: Policy) -> [Bool] {
+    func actions(_ emissions: [[Double]], policy: Policy) -> [CleanupText.Action] {
         let n = emissions.count
         let states = 0..<15
         let empty = Array(repeating: -Double.infinity, count: 15)
@@ -74,7 +74,7 @@ struct CleanupDecoder: Decodable {
                 }
             }
         }
-        var remove = Array(repeating: false, count: n)
+        var actions = Array(repeating: CleanupText.Action.keep, count: n)
         var i = 0
         while i < n {
             guard path[i] != 0 else { i += 1; continue }
@@ -94,15 +94,52 @@ struct CleanupDecoder: Decodable {
             guard joint - suffix[0][0] >= log(policy.min_span_prob) else { continue }
             // Openers can convey intent. A correction cue needs a replacement.
             if i == n && path[start..<i].contains(13) { continue }
-            for j in start..<i where path[j] >= 3 { remove[j] = true }
+            for j in start..<i {
+                switch path[j] {
+                case 3...10: actions[j] = .delete
+                case 11, 12: actions[j] = .original
+                case 13, 14: actions[j] = .cue
+                default: break
+                }
+            }
         }
-        return remove
+        return actions
     }
 }
 
 public enum CleanupText {
+    public enum Action { case keep, delete, original, cue }
+
+    // Only a complete, confidence-gated original + cue pair can override
+    // digit protection. A terminal is allowed on a clock time, never a bare count.
+    private static func numericCorrection(_ words: [Substring], _ actions: [Action], _ range: Range<Int>) -> Bool {
+        let end = range.upperBound
+        guard end < words.count, actions[end] == .keep,
+              let cue = actions[range].firstIndex(of: .cue), cue > range.lowerBound,
+              actions[range.lowerBound..<cue].allSatisfy({ $0 == .original }),
+              actions[cue..<end].allSatisfy({ $0 == .cue }) else { return false }
+        let phrase = words[cue..<end].joined(separator: " ").lowercased()
+        guard phrase.wholeMatch(of: /(?:no|sorry|i mean|actually|make that|no,? wait),?/) != nil else { return false }
+
+        let old = words[range.lowerBound..<cue].joined(separator: " ").lowercased()
+        let clock = /(?:(?:0?[1-9]|1[0-2])(?::[0-5][0-9])? ?[ap]\.?m\.?|(?:[01]?[0-9]|2[0-3]):[0-5][0-9])[,.?]?/
+        let count = old.wholeMatch(of: /[0-9]+,?/) != nil
+        guard count || old.wholeMatch(of: clock) != nil else { return false }
+
+        let next = words[end].lowercased()
+        if count && next.wholeMatch(of: /[0-9]+[,.?]?/) != nil { return true }
+        if next.wholeMatch(of: clock) != nil { return true }
+        guard end + 1 < words.count, actions[end + 1] == .keep else { return false }
+        return (next + " " + words[end + 1].lowercased()).wholeMatch(of: clock) != nil
+    }
+
     // Preserve original ranges so untouched whitespace and punctuation survive.
     public static func render(_ line: String, remove: [Bool]) -> String {
+        render(line, actions: remove.map { $0 ? .delete : .keep })
+    }
+
+    public static func render(_ line: String, actions: [Action]) -> String {
+        let remove = actions.map { $0 != .keep }
         let words = line.split(whereSeparator: { $0.isWhitespace })
         guard words.count == remove.count, remove.contains(true), remove.contains(false) else { return line }
         var result = ""
@@ -116,16 +153,18 @@ public enum CleanupText {
             let cue = span.map { $0.lowercased().trimmingCharacters(in: .punctuationCharacters) }.joined(separator: " ")
             // Dropping just the cue would leave both alternatives side by side.
             if start > 0 && ["i mean", "sorry", "actually", "or rather", "make that"].contains(cue) { return line }
-            // Never delete identifiers, quantities, negations or a sentence boundary.
+            // All other edits retain the normal protections.
             let protected = ["like", "not", "never", "nothing", "neither", "nor", "without", "none", "cannot"]
-            for (offset, word) in span.enumerated() {
-                let key = word.lowercased().trimmingCharacters(in: .punctuationCharacters)
-                guard !protected.contains(key), !key.hasSuffix("n't"), !key.hasSuffix("n’t"),
-                      !word.contains(where: { $0.isNumber || "/@_:=#\\+<>".contains($0) }),
-                      !word.contains("--"), !word.contains(where: { ".!?".contains($0) }),
-                      !word.contains(where: { !$0.isASCII && $0.isLetter }),
-                      key != "no" || (span.count > 1 && offset == span.count - 1 && i < words.count)
-                else { return line }
+            if !numericCorrection(words, actions, start..<i) {
+                for (offset, word) in span.enumerated() {
+                    let key = word.lowercased().trimmingCharacters(in: .punctuationCharacters)
+                    guard !protected.contains(key), !key.hasSuffix("n't"), !key.hasSuffix("n’t"),
+                          !word.contains(where: { $0.isNumber || "/@_:=#\\+<>".contains($0) }),
+                          !word.contains("--"), !word.contains(where: { ".!?".contains($0) }),
+                          !word.contains(where: { !$0.isASCII && $0.isLetter }),
+                          key != "no" || (span.count > 1 && offset == span.count - 1 && i < words.count)
+                    else { return line }
+                }
             }
             let left = start == 0 ? words[start].startIndex : words[start - 1].endIndex
             result += line[cursor..<left]

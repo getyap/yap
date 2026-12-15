@@ -167,7 +167,7 @@ impl Model {
             lines.push(decoder::render(
                 line,
                 &words,
-                &self.decoder.deletions(&emissions),
+                &self.decoder.actions(&emissions),
             ));
         }
         Ok(lines.join("\n"))
@@ -216,6 +216,7 @@ pub async fn clean(dir: PathBuf, raw: String) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use decoder::Action::*;
     #[test]
     fn protect_meaning() {
         for token in [
@@ -224,9 +225,43 @@ mod tests {
         ] {
             let line = format!("keep {token} here");
             let words: Vec<_> = line.split_whitespace().collect();
-            assert_eq!(decoder::render(&line, &words, &[false, true, false]), line);
+            assert_eq!(decoder::render(&line, &words, &[Keep, Delete, Keep]), line);
         }
         assert!(Model::load(b"corrupt").is_err());
+    }
+
+    #[test]
+    fn numeric_corrections() {
+        let render = |line: &str, actions: &[decoder::Action]| {
+            decoder::render(line, &line.split_whitespace().collect::<Vec<_>>(), actions)
+        };
+        let pair = &[Keep, Original, Cue, Keep];
+        assert_eq!(render("At 5:30, sorry, 6:15.", pair), "At 6:15.");
+        assert_eq!(render("Order 5, no, 6.", pair), "Order 6.");
+        assert_eq!(
+            render("At 5 no 6:00 p.m.", &[Keep, Original, Cue, Keep, Keep]),
+            "At 6:00 p.m."
+        );
+        let time = &[Keep, Original, Original, Cue, Keep, Keep];
+        assert_eq!(render("At 5 p.m.? No, 6 p.m.", time), "At 6 p.m.");
+        for line in [
+            "At 5 pm? No, 6 people.",
+            "At 5 pm? No, next week.",
+            "At 5 pm? No, 26 pm.",
+        ] {
+            assert_eq!(render(line, time), line);
+        }
+        for line in [
+            "Order 5, uh, 6.",
+            "Order 5? No, 6.",
+            "Use v1.2, no, 3.",
+            "Use 5, no, 6/7.",
+            "Use 5, no, tomorrow.",
+        ] {
+            assert_eq!(render(line, pair), line);
+        }
+        let unpaired = "At 5, no, 6.";
+        assert_eq!(render(unpaired, &[Keep, Delete, Delete, Keep]), unpaired);
     }
 
     #[tokio::test]
@@ -243,6 +278,11 @@ mod tests {
         assert_eq!(
             clean(path.clone(), input.into()).await,
             "Let's meet on Wednesday.\nWe can ship."
+        );
+        let time = "Hey, can we meet tomorrow at 5 pm? No, 6 pm.";
+        assert_eq!(
+            clean(path.clone(), time.into()).await,
+            "Hey, can we meet tomorrow at 6 pm."
         );
         let protected = "I don't want to delete --force or port 8080.";
         assert_eq!(clean(path.clone(), protected.into()).await, protected);

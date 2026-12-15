@@ -144,7 +144,7 @@ impl Model {
     }
 
     fn clean(&mut self, raw: &str, asr: Asr) -> Result<String> {
-        let deadline = Instant::now() + Duration::from_secs(1);
+        let deadline = Instant::now() + Duration::from_secs(3);
         let protected = ProtectedTerms::default();
         let mut lines = Vec::new();
         for line in raw.split('\n') {
@@ -269,7 +269,7 @@ pub async fn clean(dir: PathBuf, raw: String) -> String {
         *last = Instant::now();
         model.clean(&input, Asr::Qwen3)
     });
-    let result = tokio::time::timeout(Duration::from_secs(3), work).await;
+    let result = tokio::time::timeout(Duration::from_secs(10), work).await;
     tokio::spawn(async {
         let idle = Duration::from_secs(600);
         tokio::time::sleep(idle).await;

@@ -115,17 +115,19 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     private var shortcutMonitor: Any?
     private var shortcutRecorder: ShortcutRecorder?
     private var lastHistoryMtime: Date?
+    private var hasLoadedHistory = false
     private var historyLoadTask: Task<Void, Never>?
     private let onConfigChanged: (AppConfig) -> Void
     private let onShortcutCaptureChanged: (Bool) -> Void
     private let onTabChanged: (MainTab) -> Void
     private let onRefreshDevices: () -> Void
-    let appIcon: NSImage?
+    private let appIconProvider: () -> NSImage?
+    var appIcon: NSImage? { appIconProvider() }
     let localModels: LocalModelManager
 
     init(
         config: AppConfig,
-        appIcon: NSImage? = nil,
+        appIconProvider: @escaping () -> NSImage? = { nil },
         localModels: LocalModelManager,
         onConfigChanged: @escaping (AppConfig) -> Void,
         onShortcutCaptureChanged: @escaping (Bool) -> Void,
@@ -133,20 +135,19 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
         onRefreshDevices: @escaping () -> Void = {}
     ) {
         self.config = config
-        self.appIcon = appIcon
+        self.appIconProvider = appIconProvider
         self.localModels = localModels
         self.onConfigChanged = onConfigChanged
         self.onShortcutCaptureChanged = onShortcutCaptureChanged
         self.onTabChanged = onTabChanged
         self.onRefreshDevices = onRefreshDevices
         super.init()
-        reloadHistory()
     }
 
     func reloadHistory(force: Bool = false) {
         let dir = AppPaths.historyDir()
         let mtime = HistoryStore.directoryModificationDate(in: dir)
-        if !force, lastHistoryMtime != nil, mtime == lastHistoryMtime {
+        if !force, hasLoadedHistory, lastHistoryMtime != nil, mtime == lastHistoryMtime {
             return
         }
         lastHistoryMtime = mtime
@@ -156,6 +157,7 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
             guard !Task.isCancelled else { return }
             await MainActor.run { [weak self] in
                 guard let self else { return }
+                self.hasLoadedHistory = true
                 if self.entries != fresh {
                     self.entries = fresh
                 }
@@ -166,6 +168,32 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
         }
     }
 
+    /// Prepends a freshly saved entry in O(1) without rescanning the history directory.
+    /// Does nothing if the History window isn't open (keeping idle RAM flat).
+    func insertSavedEntry(_ entry: HistoryEntry) {
+        guard hasLoadedHistory else { return }
+        lastHistoryMtime = HistoryStore.directoryModificationDate()
+        if !entries.contains(where: { $0.id == entry.id }) {
+            entries.insert(entry, at: 0)
+        }
+    }
+
+    /// Drops loaded history arrays and search caches when the main window closes.
+    func releaseHistoryCache() {
+        historyLoadTask?.cancel()
+        historyLoadTask = nil
+        player?.stop()
+        player = nil
+        playingID = nil
+        hasLoadedHistory = false
+        lastHistoryMtime = nil
+        searchCandidates.removeAll(keepingCapacity: false)
+        if !entries.isEmpty {
+            entries = []
+        }
+        selectedID = nil
+    }
+
     func refreshPermissions() {
         let ax = ShortcutManager.hasAccessibilityPermission(prompt: false)
         let mic = (AVCaptureDevice.authorizationStatus(for: .audio) == .authorized)
@@ -174,14 +202,28 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
         if hasMicrophone != mic { hasMicrophone = mic }
         if launchAtLogin != login { launchAtLogin = login }
         onRefreshDevices()
+        if hasMicrophone && hasAccessibility {
+            stopPermissionPolling()
+        }
     }
 
+    /// Polls ONLY while Microphone or Accessibility permission is still missing, and stops
+    /// automatically the instant both are granted. Never polls `SMAppService` or CoreAudio
+    /// on a timer (those refresh on window focus / CoreAudio notifications).
     func startPermissionPolling() {
         refreshPermissions()
+        guard !hasMicrophone || !hasAccessibility else { return }
         guard permissionTimer == nil else { return }
         permissionTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.refreshPermissions()
+                guard let self else { return }
+                let ax = ShortcutManager.hasAccessibilityPermission(prompt: false)
+                let mic = (AVCaptureDevice.authorizationStatus(for: .audio) == .authorized)
+                if self.hasAccessibility != ax { self.hasAccessibility = ax }
+                if self.hasMicrophone != mic { self.hasMicrophone = mic }
+                if self.hasMicrophone && self.hasAccessibility {
+                    self.stopPermissionPolling()
+                }
             }
         }
     }
@@ -427,10 +469,12 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
 
     func saveAudio(_ entry: HistoryEntry) {
         guard FileManager.default.fileExists(atPath: entry.audioURL.path) else { return }
+        let ext = entry.audioURL.pathExtension.lowercased()
+        let isM4A = (ext == "m4a")
         let panel = NSSavePanel()
         panel.title = "Save Recording"
-        panel.allowedContentTypes = [.wav]
-        panel.nameFieldStringValue = "Yap \(entry.id).wav"
+        panel.allowedContentTypes = [isM4A ? .mpeg4Audio : .wav]
+        panel.nameFieldStringValue = "Yap \(entry.id).\(isM4A ? "m4a" : "wav")"
         panel.directoryURL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
         if panel.runModal() == .OK, let dest = panel.url {
             try? FileManager.default.removeItem(at: dest)
@@ -445,7 +489,12 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
             playingID = nil
         }
         try? HistoryStore.delete(id: entry.id)
-        reloadHistory(force: true)
+        lastHistoryMtime = HistoryStore.directoryModificationDate()
+        searchCandidates.removeValue(forKey: entry.id)
+        entries.removeAll { $0.id == entry.id }
+        if selectedID == entry.id {
+            selectedID = nil
+        }
     }
 
     private func rebuildHistoryItems() {

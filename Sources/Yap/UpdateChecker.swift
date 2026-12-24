@@ -24,6 +24,17 @@ final class UpdateChecker {
         case failed(String)
     }
 
+    /// Ephemeral session so update checks and downloads never populate `URLCache` or `HTTPStorages`.
+    private static let session: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        config.urlCredentialStorage = nil
+        return URLSession(configuration: config)
+    }()
+
     static var currentVersion: String {
         (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.8.0"
     }
@@ -38,7 +49,7 @@ final class UpdateChecker {
         req.setValue("yap/\(currentVersion)", forHTTPHeaderField: "User-Agent")
 
         do {
-            let (data, resp) = try await URLSession.shared.data(for: req)
+            let (data, resp) = try await session.data(for: req)
             if let http = resp as? HTTPURLResponse {
                 if http.statusCode == 404 {
                     return .upToDate(current: currentVersion)
@@ -106,7 +117,7 @@ final class UpdateChecker {
         let archivePath = tmpDir.appendingPathComponent(isDmg ? "yap.dmg" : "yap.zip")
 
         onStatus?("Downloading v\(release.version)…")
-        let (downloadedURL, resp) = try await URLSession.shared.download(from: assetURL)
+        let (downloadedURL, resp) = try await session.download(from: assetURL)
         if let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             throw NSError(domain: "UpdateChecker", code: http.statusCode, userInfo: [
                 NSLocalizedDescriptionKey: "Download failed (HTTP \(http.statusCode))"

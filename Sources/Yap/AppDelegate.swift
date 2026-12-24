@@ -48,18 +48,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var onboardingWindow: NSWindow?
     private var accessibilityPollTimer: Timer?
     private var appLogo: NSImage?
+    private var isSnapshotMode = false
+
+    private func ensureAppLogo() -> NSImage? {
+        if appLogo == nil {
+            appLogo = Self.loadCroppedIcon()
+        }
+        return appLogo
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
 
-        appLogo = Self.loadCroppedIcon()
-        lastTranscript = HistoryStore.list().first?.text
+        // Disable URLCache.shared globally so neither Yap nor linked frameworks can accumulate
+        // HTTP responses in RAM or Cache.db on disk.
+        URLCache.shared.removeAllCachedResponses()
+        URLCache.shared = URLCache(memoryCapacity: 0, diskCapacity: 0)
+
+        lastTranscript = HistoryStore.latest()?.text
 
         setupMainMenu()
         setupMenuBar()
 
         hud = HudController(
-            logo: appLogo,
+            logoProvider: { [weak self] in
+                self?.ensureAppLogo()
+            },
             onEvent: { [weak self] event in
                 self?.handle(event)
             },
@@ -78,7 +92,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
         viewModel = AppViewModel(
             config: config,
-            appIcon: appLogo,
+            appIconProvider: { [weak self] in
+                self?.ensureAppLogo()
+            },
             localModels: localModels,
             onConfigChanged: { [weak self] newConfig in
                 self?.applyConfig(newConfig)
@@ -125,10 +141,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             }
         }
 
+        // Refresh permissions/login-item status when returning from System Settings (event-driven, zero idle polling).
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.mainWindow?.isVisible == true || self.onboardingWindow?.isVisible == true else { return }
+                self.viewModel.refreshPermissions()
+            }
+        }
+
         startShortcutMonitorOrPoll()
 
         // Optional visual verification hook: renders live UI views to PNGs and exits.
         if let snapDir = ProcessInfo.processInfo.environment["YAP_SNAPSHOT_DIR"] {
+            isSnapshotMode = true
             runVisualSnapshots(to: URL(fileURLWithPath: snapDir))
             return
         }
@@ -685,6 +714,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         window.center()
         mainWindow = window
 
+        viewModel.reloadHistory()
         viewModel.startPermissionPolling()
         showInDockAndActivate()
         window.makeKeyAndOrderFront(nil)
@@ -694,7 +724,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if let win = notification.object as? NSWindow, win === mainWindow {
             viewModel.isWindowKey = true
         }
-        viewModel.refreshPermissions()
+        viewModel.startPermissionPolling()
+    }
+
+    func windowDidMiniaturize(_ notification: Notification) {
+        if mainWindow?.isVisible != true && onboardingWindow?.isVisible != true {
+            viewModel.stopPermissionPolling()
+        }
+    }
+
+    func windowDidDeminiaturize(_ notification: Notification) {
+        viewModel.startPermissionPolling()
     }
 
     func windowDidResignKey(_ notification: Notification) {
@@ -710,14 +750,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             if viewModel.hasMicrophone && viewModel.hasAccessibility {
                 UserDefaults.standard.set(true, forKey: "yap.hasCompletedOnboarding")
             }
+            if !isSnapshotMode {
+                onboardingWindow = nil
+            }
             if mainWindow?.isVisible != true {
                 viewModel.stopPermissionPolling()
             }
-        } else {
+        } else if closed === mainWindow {
             if onboardingWindow?.isVisible != true {
                 viewModel.stopPermissionPolling()
             }
             viewModel.stopShortcutRecording()
+            if !isSnapshotMode {
+                mainWindow = nil
+                mainTabVC = nil
+                viewModel.releaseHistoryCache()
+            }
         }
         // Defer one turn so `isVisible` reflects the closed window (and doesn't flicker on Onboarding -> Settings).
         DispatchQueue.main.async { [weak self] in
@@ -1045,13 +1093,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 self.failedSamples = nil
                 self.lastTranscript = trimmed
 
-                // Save to history in background, then refresh window model.
+                // Save to history in background, then prepend to the open History view in O(1).
                 let samplesCopy = samples
                 Task.detached(priority: .utility) { [weak self] in
                     do {
-                        _ = try HistoryStore.save(text: trimmed, samples: samplesCopy)
+                        let entry = try HistoryStore.save(text: trimmed, samples: samplesCopy)
                         await MainActor.run { [weak self] in
-                            self?.viewModel.reloadHistory(force: true)
+                            self?.viewModel.insertSavedEntry(entry)
                         }
                     } catch {
                         fputs("yap: couldn't save history: \(error)\n", stderr)

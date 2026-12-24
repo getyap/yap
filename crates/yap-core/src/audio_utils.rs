@@ -36,19 +36,33 @@ pub fn encode_wav(samples: &[i16], sample_rate: u32) -> Vec<u8> {
     out.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
     out.extend_from_slice(b"data");
     out.extend_from_slice(&data_len.to_le_bytes());
-    for &s in samples {
-        out.extend_from_slice(&s.to_le_bytes());
-    }
+    append_little_endian_i16(&mut out, samples);
     out
 }
 
 /// Converts signed 16-bit PCM samples to raw little-endian bytes.
 pub fn to_little_endian_bytes(samples: &[i16]) -> Vec<u8> {
     let mut data = Vec::with_capacity(samples.len() * 2);
-    for &s in samples {
-        data.extend_from_slice(&s.to_le_bytes());
-    }
+    append_little_endian_i16(&mut data, samples);
     data
+}
+
+#[inline]
+fn append_little_endian_i16(out: &mut Vec<u8>, samples: &[i16]) {
+    #[cfg(target_endian = "little")]
+    {
+        // SAFETY: i16 has no padding and on little-endian targets its in-memory
+        // representation is identical to little-endian byte order.
+        let bytes =
+            unsafe { std::slice::from_raw_parts(samples.as_ptr().cast::<u8>(), samples.len() * 2) };
+        out.extend_from_slice(bytes);
+    }
+    #[cfg(not(target_endian = "little"))]
+    {
+        for &s in samples {
+            out.extend_from_slice(&s.to_le_bytes());
+        }
+    }
 }
 
 /// Lightweight local voice-activity check for 16 kHz mono PCM so accidental silent presses

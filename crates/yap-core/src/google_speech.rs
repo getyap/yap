@@ -24,6 +24,8 @@ impl GoogleSpeechProtocol {
     pub const LANGUAGE: &'static [u8] = b"en-US";
     pub const REPLY_FIELD: u64 = 1_253_625;
     pub const END_OF_AUDIO: &'static [u8] = &[0x18, 0x01];
+    /// 0.5 seconds of 16 kHz mono s16le PCM — coalesces tiny mic callbacks without delaying release.
+    pub const TARGET_UPLOAD_BYTES: usize = 16_000;
     /// 5 seconds of 16 kHz mono s16le PCM.
     pub const MAX_UPLOAD_BYTES: usize = 160_000;
 
@@ -580,9 +582,14 @@ impl GoogleSpeechSession {
         while !ended {
             let mut pcm = Vec::new();
             if messages.is_empty() {
-                match audio_rx.recv().await {
-                    Some(first) => pcm.extend_from_slice(&first),
-                    None => ended = true,
+                while pcm.len() < GoogleSpeechProtocol::TARGET_UPLOAD_BYTES {
+                    match audio_rx.recv().await {
+                        Some(chunk) => pcm.extend_from_slice(&chunk),
+                        None => {
+                            ended = true;
+                            break;
+                        }
+                    }
                 }
             }
             while pcm.len() < GoogleSpeechProtocol::MAX_UPLOAD_BYTES && !ended {

@@ -165,7 +165,25 @@ runTest("audio level meter and local VAD") {
     expect(AudioUtils.hasSpeech(samples: tone), "tone detected as speech")
 }
 
-runTest("history save, list, delete, and ID validation") {
+runTest("google speech default session disables caching and storage") {
+    let cfg = GoogleSpeechSession.defaultSession.configuration
+    expect(cfg.urlCache == nil, "defaultSession has no URLCache")
+    expect(cfg.httpCookieStorage == nil, "defaultSession has no cookie storage")
+    expect(cfg.urlCredentialStorage == nil, "defaultSession has no credential storage")
+    expect(cfg.requestCachePolicy == .reloadIgnoringLocalCacheData, "defaultSession ignores local cache")
+    expect(cfg.httpShouldSetCookies == false, "defaultSession does not store cookies")
+}
+
+runTest("audio WAV and little-endian encoding round-trip") {
+    let samples: [Int16] = [0, 1000, -1000, Int16.max, Int16.min]
+    let le = AudioUtils.toLittleEndianBytes(samples)
+    expect(le == Data([0x00, 0x00, 0xE8, 0x03, 0x18, 0xFC, 0xFF, 0x7F, 0x00, 0x80]), "little-endian bytes exact")
+    let wav = AudioUtils.encodeWAV(samples: samples, sampleRate: 16_000)
+    expect(wav.count == 44 + le.count, "WAV header + PCM size exact")
+    expect(wav.subdata(in: 44..<wav.count) == le, "WAV PCM payload matches little-endian bytes")
+}
+
+runTest("history save, list, latest, compressed m4a, legacy wav, delete, and ID validation") {
     expect(HistoryStore.isValidID("2026-10-06_14-03-22"), "valid ID")
     expect(HistoryStore.isValidID("2026-10-06_14-03-22-2"), "valid suffixed ID")
     expect(!HistoryStore.isValidID("2026-10-06_14-03-22-"), "trailing dash invalid")
@@ -174,16 +192,36 @@ runTest("history save, list, delete, and ID validation") {
     let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: tmpDir) }
 
-    let e1 = try HistoryStore.save(text: "First note", samples: [0, 100, -100, 0], in: tmpDir)
-    let e2 = try HistoryStore.save(text: "Second note", samples: [0, 200, -200, 0], in: tmpDir)
+    // Save a 2-second tone and verify AAC .m4a is dramatically smaller than raw WAV.
+    let tone: [Int16] = (0..<32_000).map { i in
+        Int16(sin(2.0 * Double.pi * 440.0 * Double(i) / 16_000.0) * 10_000.0)
+    }
+    let e1 = try HistoryStore.save(text: "First note", samples: tone, in: tmpDir)
+    let e2 = try HistoryStore.save(text: "Second note", samples: [0, 100, -100, 0], in: tmpDir)
+    expect(e1.audioURL.pathExtension == "m4a", "new recordings save as compressed m4a")
+    let m4aSize = (try? FileManager.default.attributesOfItem(atPath: e1.audioURL.path)[.size] as? Int) ?? 0
+    let wavSize = AudioUtils.encodeWAV(samples: tone, sampleRate: 16_000).count
+    expect(m4aSize > 0 && m4aSize * 5 < wavSize, "m4a (\(m4aSize)B) is at least 5x smaller than wav (\(wavSize)B)")
+
+    // Add a legacy .wav entry and verify both list() and latest() support it seamlessly.
+    let legacyID = "2026-01-01_10-00-00"
+    try Data("Legacy note".utf8).write(to: tmpDir.appendingPathComponent("\(legacyID).txt"))
+    try AudioUtils.encodeWAV(samples: [0, 100], sampleRate: 16_000).write(to: tmpDir.appendingPathComponent("\(legacyID).wav"))
+
     let listed = HistoryStore.list(in: tmpDir)
-    expect(listed.count == 2, "two entries saved")
-    expect(Set(listed.map(\.text)) == Set(["First note", "Second note"]), "both texts match")
-    expect(FileManager.default.fileExists(atPath: e1.audioURL.path), "e1 wav exists")
-    expect(FileManager.default.fileExists(atPath: e2.audioURL.path), "e2 wav exists")
+    expect(listed.count == 3, "three entries listed (m4a + legacy wav)")
+    expect(Set(listed.map(\.text)) == Set(["First note", "Second note", "Legacy note"]), "all texts match")
+    expect(listed.first(where: { $0.id == legacyID })?.audioURL.pathExtension == "wav", "legacy wav resolved")
+    expect(listed.first(where: { $0.id == e1.id })?.audioURL.pathExtension == "m4a", "new m4a resolved")
+    expect(HistoryStore.latest(in: tmpDir)?.id == listed.first?.id, "latest() matches newest entry in list()")
+    expect(FileManager.default.fileExists(atPath: e1.audioURL.path), "e1 audio exists")
+    expect(FileManager.default.fileExists(atPath: e2.audioURL.path), "e2 audio exists")
 
     try HistoryStore.delete(id: e1.id, in: tmpDir)
-    expect(HistoryStore.list(in: tmpDir).count == 1, "one entry after delete")
+    expect(HistoryStore.list(in: tmpDir).count == 2, "two entries after delete")
+    expect(!FileManager.default.fileExists(atPath: e1.audioURL.path), "e1 audio deleted")
+    try HistoryStore.delete(id: legacyID, in: tmpDir)
+    expect(!FileManager.default.fileExists(atPath: tmpDir.appendingPathComponent("\(legacyID).wav").path), "legacy wav deleted")
 }
 
 runTest("config JSON round-trip") {

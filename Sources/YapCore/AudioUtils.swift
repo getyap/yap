@@ -4,16 +4,23 @@ public enum AudioUtils {
     /// Input levels mapped onto the HUD meter: at or below floor bars sit flat, at ceiling full height.
     public static let floorDB: Float = -60.0
     public static let ceilDB: Float = -20.0
+    private static let invScaleSq: Double = 1.0 / (32768.0 * 32768.0)
 
     /// RMS loudness of signed 16-bit mono PCM samples mapped onto 0.0...1.0.
     public static func level(samples: [Int16]) -> Float {
-        guard !samples.isEmpty else { return 0.0 }
-        var power: Double = 0.0
-        for s in samples {
-            let v = Double(s) / 32768.0
-            power += v * v
+        samples.withUnsafeBufferPointer { level(samples: $0) }
+    }
+
+    /// Zero-copy RMS loudness directly over an `UnsafeBufferPointer<Int16>`.
+    public static func level(samples: UnsafeBufferPointer<Int16>) -> Float {
+        let count = samples.count
+        guard count > 0, let base = samples.baseAddress else { return 0.0 }
+        var sumSq: Double = 0.0
+        for i in 0..<count {
+            let v = Double(base[i])
+            sumSq += v * v
         }
-        power /= Double(samples.count)
+        let power = (sumSq * invScaleSq) / Double(count)
         guard power > 0 else { return 0.0 }
         let db = Float(10.0 * log10(power))
         return max(0.0, min(1.0, (db - floorDB) / (ceilDB - floorDB)))
@@ -39,20 +46,37 @@ public enum AudioUtils {
         appendLE(UInt16(16))               // bits per sample
         out.append(contentsOf: "data".utf8)
         appendLE(dataLen)
-        for s in samples {
-            appendLE(s)
-        }
+        samples.withUnsafeBufferPointer { appendLittleEndianBytes($0, to: &out) }
         return out
     }
 
     /// Converts signed 16-bit PCM samples to raw little-endian bytes.
     public static func toLittleEndianBytes(_ samples: [Int16]) -> Data {
+        samples.withUnsafeBufferPointer { toLittleEndianBytes($0) }
+    }
+
+    /// Zero-copy conversion from an `UnsafeBufferPointer<Int16>` to raw little-endian bytes.
+    public static func toLittleEndianBytes(_ samples: UnsafeBufferPointer<Int16>) -> Data {
+        guard !samples.isEmpty else { return Data() }
+        #if _endian(little)
+        return Data(bytes: samples.baseAddress!, count: samples.count * 2)
+        #else
         var data = Data(capacity: samples.count * 2)
-        for s in samples {
-            var le = s.littleEndian
-            withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
-        }
+        appendLittleEndianBytes(samples, to: &data)
         return data
+        #endif
+    }
+
+    private static func appendLittleEndianBytes(_ samples: UnsafeBufferPointer<Int16>, to out: inout Data) {
+        guard !samples.isEmpty, let base = samples.baseAddress else { return }
+        #if _endian(little)
+        out.append(UnsafeRawPointer(base).assumingMemoryBound(to: UInt8.self), count: samples.count * 2)
+        #else
+        for i in 0..<samples.count {
+            var le = base[i].littleEndian
+            withUnsafeBytes(of: &le) { out.append(contentsOf: $0) }
+        }
+        #endif
     }
 
     /// Lightweight local voice-activity check for 16 kHz mono PCM so accidental silent presses
@@ -60,32 +84,37 @@ public enum AudioUtils {
     /// with human-speech zero-crossing characteristics.
     public static func hasSpeech(samples: [Int16], sampleRate: Int = 16_000) -> Bool {
         let frameSize = sampleRate / 50 // 20 ms = 320 samples
-        guard samples.count >= frameSize * 3 else { return false }
+        guard frameSize > 0, samples.count >= frameSize * 3 else { return false }
 
         let frameCount = samples.count / frameSize
         var frameDBs = [Float]()
         frameDBs.reserveCapacity(frameCount)
         var frameZCRs = [Float]()
         frameZCRs.reserveCapacity(frameCount)
+        let invFrameCount = invScaleSq / Double(frameSize)
+        let invFrameSizeF = 1.0 / Float(frameSize)
 
-        for f in 0..<frameCount {
-            let base = f * frameSize
-            var sumSq: Double = 0
-            var crossings = 0
-            var prev = samples[base]
-            for i in 0..<frameSize {
-                let s = samples[base + i]
-                let v = Double(s) / 32768.0
-                sumSq += v * v
-                if (s >= 0 && prev < 0) || (s < 0 && prev >= 0) {
-                    crossings += 1
+        samples.withUnsafeBufferPointer { buf in
+            guard let basePtr = buf.baseAddress else { return }
+            for f in 0..<frameCount {
+                let base = f * frameSize
+                var sumSq: Double = 0
+                var crossings = 0
+                var prev = basePtr[base]
+                for i in 0..<frameSize {
+                    let s = basePtr[base + i]
+                    let v = Double(s)
+                    sumSq += v * v
+                    if (s >= 0 && prev < 0) || (s < 0 && prev >= 0) {
+                        crossings += 1
+                    }
+                    prev = s
                 }
-                prev = s
+                let power = sumSq * invFrameCount
+                let db: Float = power > 1e-14 ? Float(10.0 * log10(power)) : -120.0
+                frameDBs.append(db)
+                frameZCRs.append(Float(crossings) * invFrameSizeF)
             }
-            let rms = sqrt(sumSq / Double(frameSize))
-            let db: Float = rms > 1e-7 ? Float(20.0 * log10(rms)) : -120.0
-            frameDBs.append(db)
-            frameZCRs.append(Float(crossings) / Float(frameSize))
         }
 
         // Estimate background noise floor from the quietest 20% of frames.

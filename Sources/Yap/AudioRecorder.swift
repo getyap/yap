@@ -110,12 +110,20 @@ final class AudioRecorder: @unchecked Sendable {
 
         // Request ~20ms buffers at the native input rate for responsive HUD bars.
         let bufferFrames = AVAudioFrameCount(max(256, Int(inputFormat.sampleRate * 0.02)))
+        let ratio = targetFormat.sampleRate / inputFormat.sampleRate
+        var scratchBuffer = AVAudioPCMBuffer(
+            pcmFormat: targetFormat,
+            frameCapacity: AVAudioFrameCount(ceil(Double(bufferFrames) * ratio)) + 128
+        )
 
         inputNode.installTap(onBus: 0, bufferSize: bufferFrames, format: inputFormat) { [weak recorder] buffer, _ in
             guard let recorder else { return }
-            let ratio = targetFormat.sampleRate / inputFormat.sampleRate
-            let outCapacity = AVAudioFrameCount(ceil(Double(buffer.frameLength) * ratio)) + 64
-            guard let outBuffer = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: outCapacity) else { return }
+            let needed = AVAudioFrameCount(ceil(Double(buffer.frameLength) * ratio)) + 64
+            if scratchBuffer == nil || scratchBuffer!.frameCapacity < needed {
+                scratchBuffer = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: needed)
+            }
+            guard let outBuffer = scratchBuffer else { return }
+            outBuffer.frameLength = 0
 
             var error: NSError?
             var consumed = false
@@ -133,19 +141,18 @@ final class AudioRecorder: @unchecked Sendable {
             else { return }
 
             let count = Int(outBuffer.frameLength)
-            let ptr = channelData[0]
-            let chunkSamples = Array(UnsafeBufferPointer(start: ptr, count: count))
+            let bufPtr = UnsafeBufferPointer(start: channelData[0], count: count)
 
             recorder.lock.lock()
             let stopped = recorder.isStopped
             if !stopped {
-                recorder.samples.append(contentsOf: chunkSamples)
+                recorder.samples.append(contentsOf: bufPtr)
             }
             recorder.lock.unlock()
 
             if !stopped {
-                onLevel(AudioUtils.level(samples: chunkSamples))
-                onChunk(AudioUtils.toLittleEndianBytes(chunkSamples))
+                onLevel(AudioUtils.level(samples: bufPtr))
+                onChunk(AudioUtils.toLittleEndianBytes(bufPtr))
             }
         }
 
@@ -159,6 +166,7 @@ final class AudioRecorder: @unchecked Sendable {
         lock.lock()
         isStopped = true
         let collected = samples
+        samples.removeAll(keepingCapacity: false)
         lock.unlock()
 
         // Close the tap before the next open, without waiting on hardware from AppKit.

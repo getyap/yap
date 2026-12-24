@@ -371,7 +371,7 @@ public final class GoogleSpeechSession: @unchecked Sendable {
         req.cachePolicy = .reloadIgnoringLocalCacheData
         req.setValue(GoogleSpeechProtocol.origin, forHTTPHeaderField: "Origin")
         req.setValue(GoogleSpeechProtocol.referer, forHTTPHeaderField: "Referer")
-        req.setValue("yap/0.8.0", forHTTPHeaderField: "User-Agent")
+        req.setValue("yap/0.9.0", forHTTPHeaderField: "User-Agent")
     }
 
     private static func checkHTTP(_ response: URLResponse, data: Data = Data()) throws -> HTTPURLResponse {

@@ -17,6 +17,7 @@ permissions:
 jobs:
   build-macos:
     runs-on: macos-26
+    timeout-minutes: 180
     outputs:
       version: ${{ steps.ver.outputs.version }}
       tag: ${{ steps.ver.outputs.tag }}
@@ -88,8 +89,52 @@ jobs:
           path: dist/yap-v${{ steps.ver.outputs.version }}.dmg
           if-no-files-found: error
 
+      # The runner has Yap download and install its own Core ML cleanup model, so nothing to fetch here.
+      - name: Run every suite against the real macOS app
+        env:
+          YAP_TEST_ACTIVATE_UI: '1' # Nobody uses this Mac, so tests may show windows and take focus.
+        run: |
+          code=0
+          python3 testing/replay/run_replay.py --platform macos --output build/test-results/macos/replay.json || code=1
+          python3 testing/faults/run_faults.py --platform macos --output build/test-results/macos/faults.json || code=1
+          python3 testing/replay/run_ui.py --platform macos --output build/test-results/macos/ui.json || code=1
+          python3 testing/soak/run_soak.py --platform macos --profile smoke --output build/test-results/macos/soak.json || code=1
+          python3 testing/bench/run_bench.py --platform macos --output build/test-results/macos/bench.json || code=1
+          exit "$code"
+
+      # run_ui.py doesn't fail for these, and the gate can't see them.
+      - name: Point out UI checks that this Mac couldn't run
+        if: ${{ !cancelled() }}
+        run: |
+          python3 - <<'PYTHON'
+          import json
+          report = json.load(open("build/test-results/macos/ui.json", encoding="utf-8"))
+          print("ui_mode:", report.get("ui_mode"))
+          for item in report.get("not_run") or []:
+              print(f"::warning title=macOS UI check not run::{item['id']}: {item['reason']}")
+          PYTHON
+
+      - name: Evaluate the macOS gate
+        if: ${{ !cancelled() }}
+        run: |
+          python3 testing/gate/evaluate_gate.py --results-dir build/test-results --require-platforms macos \
+            --output-md build/test-results/macos/gate.md --output-json build/test-results/macos/gate.json
+
+      - name: Add the gate report to the job summary
+        if: always()
+        run: cat build/test-results/macos/gate.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-macos
+          path: build/test-results/macos/
+          if-no-files-found: error
+
   build-windows:
     runs-on: windows-latest
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
 
@@ -125,6 +170,7 @@ jobs:
           workspaces: windows -> target
 
       - name: Run unit tests
+        shell: bash # PowerShell would only report the last command's failure.
         run: |
           cargo test --manifest-path crates/yap-core/Cargo.toml
           cargo test --manifest-path windows/Cargo.toml
@@ -136,6 +182,9 @@ jobs:
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
+
+      - name: Run companion UI tests
+        run: dotnet test windows/YapUI.Tests/YapUI.Tests.csproj
 
       - name: Publish WinUI 3 companion UI
         run: dotnet publish windows/YapUI/YapUI.csproj -c Release -r win-x64 -o windows/YapUI/publish
@@ -171,8 +220,47 @@ jobs:
           path: dist/yap-v${{ steps.ver.outputs.version }}-windows-x64-setup.exe
           if-no-files-found: error
 
+      - name: Download the pinned cleanup model
+        shell: bash
+        run: curl -fsSL --retry 3 https://github.com/anomalyco/hex/releases/download/model-cleanup-tagger-3/HexCleanupTagger-3-onnx.zip -o cleanup-test.zip
+
+      - name: Run every suite against the real Windows app
+        shell: bash
+        env:
+          PYTHONUTF8: '1' # Transcripts don't fit the console's legacy code page.
+          YAP_CLEANUP_TEST_ARCHIVE: ${{ github.workspace }}/cleanup-test.zip
+        run: |
+          code=0
+          python testing/replay/run_replay.py --platform windows --output build/test-results/windows/replay.json || code=1
+          python testing/faults/run_faults.py --platform windows --output build/test-results/windows/faults.json || code=1
+          python testing/replay/run_ui.py --platform windows --output build/test-results/windows/ui.json || code=1
+          python testing/soak/run_soak.py --platform windows --profile smoke --output build/test-results/windows/soak.json || code=1
+          python testing/bench/run_bench.py --platform windows --output build/test-results/windows/bench.json || code=1
+          exit "$code"
+
+      - name: Evaluate the Windows gate
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          python testing/gate/evaluate_gate.py --results-dir build/test-results --require-platforms windows \
+            --output-md build/test-results/windows/gate.md --output-json build/test-results/windows/gate.json
+
+      - name: Add the gate report to the job summary
+        if: always()
+        shell: bash
+        run: cat build/test-results/windows/gate.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-windows
+          path: build/test-results/windows/
+          if-no-files-found: error
+
   build-linux:
     runs-on: ubuntu-24.04
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
 
@@ -203,7 +291,8 @@ jobs:
             qt6-base-dev \
             qt6-declarative-dev \
             qt6-declarative-dev-tools \
-            libgl1-mesa-dev
+            libgl1-mesa-dev \
+            libssl-dev
 
       - name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -247,8 +336,134 @@ jobs:
           path: dist/yap-v${{ steps.ver.outputs.version }}-linux-x86_64.tar.gz
           if-no-files-found: error
 
-  publish-release:
+      # KWin needs a render device even though the CPU draws everything. Hosted runners have no GPU, but
+      # their kernel has a virtual one. Without it, the window checks fail and so does the gate.
+      - name: Provide a render device
+        run: |
+          if ! compgen -G '/dev/dri/renderD*' > /dev/null; then
+            sudo modprobe vgem || {
+              sudo apt-get update
+              sudo apt-get install -y --no-install-recommends "linux-modules-extra-$(uname -r)"
+              sudo modprobe vgem
+            } || echo "::warning::Couldn't load vgem, so KWin will run without a render device."
+            sudo udevadm settle
+          fi
+          ls -l /dev/dri || echo "::warning::There is no /dev/dri; checks of Yap's window will fail."
+
+      # Yap's window needs Kirigami for Qt 6, which Ubuntu 24.04 doesn't package, so the desktop session
+      # runs in Arch. The packages are explained in testing/ui/linux/README.md.
+      - name: Build the Arch desktop image
+        run: |
+          docker build --pull --tag yap-session --build-arg "TESTER_UID=$(id -u)" - <<'DOCKERFILE'
+          FROM archlinux:latest
+          RUN pacman -Syu --noconfirm --needed \
+                qt6-base qt6-declarative kirigami qqc2-desktop-style pipewire pipewire-pulse pipewire-audio \
+                wireplumber wl-clipboard libnotify kwin xdg-desktop-portal xdg-desktop-portal-kde libpulse \
+                mesa at-spi2-core python-gobject gtk3 ttf-dejavu dbus git \
+           && setcap -r /usr/bin/kwin_wayland
+          ARG TESTER_UID
+          RUN useradd --create-home --uid "$TESTER_UID" tester
+          USER tester
+          DOCKERFILE
+
+      - name: Download the pinned cleanup model
+        run: curl -fsSL --retry 3 https://github.com/anomalyco/hex/releases/download/model-cleanup-tagger-3/HexCleanupTagger-3-onnx.zip -o cleanup-test.zip
+
+      # These test the binary in the tarball, built on Ubuntu, against Arch's newer Qt.
+      - name: Run every suite in a real KWin, PipeWire and AT-SPI2 session
+        run: |
+          devices=()
+          for device in /dev/dri/renderD*; do
+            [[ -e "$device" ]] && devices=(--device /dev/dri --group-add "$(stat -c %g "$device")")
+          done
+          session() {
+            docker run --rm --init --user "$(id -u):$(id -g)" "${devices[@]}" \
+              --volume "$PWD:$PWD" --workdir "$PWD" \
+              --env YAP_TEST_DISPLAY=kwin --env "YAP_TEST_CLEANUP_ARCHIVE=$PWD/cleanup-test.zip" \
+              yap-session python3 "$@"
+          }
+
+          code=0
+          session testing/replay/run_replay.py --platform linux --output build/test-results/linux/replay.json || code=1
+          session testing/faults/run_faults.py --platform linux --output build/test-results/linux/faults.json || code=1
+          session testing/replay/run_ui.py --platform linux --output build/test-results/linux/ui.json || code=1
+          session testing/soak/run_soak.py --platform linux --profile smoke --output build/test-results/linux/soak.json || code=1
+          session testing/bench/run_bench.py --platform linux --output build/test-results/linux/bench.json || code=1
+          exit "$code"
+
+      - name: Evaluate the Linux gate
+        if: ${{ !cancelled() }}
+        run: |
+          python3 testing/gate/evaluate_gate.py --results-dir build/test-results --require-platforms linux \
+            --output-md build/test-results/linux/gate.md --output-json build/test-results/linux/gate.json
+
+      - name: Add the gate report to the job summary
+        if: always()
+        run: cat build/test-results/linux/gate.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-linux
+          path: build/test-results/linux/
+          if-no-files-found: error
+
+  # Nothing is published unless every suite ran and passed on every platform.
+  release-gate:
     needs: [build-macos, build-windows, build-linux]
+    # Also after a failed build, so that the report says what is missing.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download the test results of every platform
+        uses: actions/download-artifact@v4
+        with:
+          pattern: test-results-*
+          path: release-test-results
+
+      # test-results-linux/replay.json becomes linux/replay.json, where the gate looks for it.
+      - name: Sort the results by platform
+        run: |
+          mkdir -p release-test-results
+          for folder in release-test-results/test-results-*/; do
+            [[ -d "$folder" ]] || continue
+            name="$(basename "$folder")"
+            mv "$folder" "release-test-results/${name#test-results-}"
+          done
+          find release-test-results -type f
+
+      - name: Prove that the gate catches regressions
+        run: python3 -m unittest discover -s testing/gate -p 'test_*.py' -v
+
+      - name: Evaluate the release gate
+        if: ${{ !cancelled() }}
+        run: |
+          python3 testing/gate/evaluate_gate.py --results-dir release-test-results \
+            --require-platforms macos,linux,windows --require-suites replay,bench,soak,faults,ui \
+            --output-md release-gate.md --output-json release-gate.json
+
+      - name: Add the gate report to the job summary
+        if: always()
+        run: cat release-gate.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the gate report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-gate-report
+          path: |
+            release-gate.json
+            release-gate.md
+          if-no-files-found: error
+
+  publish-release:
+    needs: [build-macos, build-windows, build-linux, release-gate]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -256,6 +471,7 @@ jobs:
       - name: Download all platform build artifacts
         uses: actions/download-artifact@v4
         with:
+          pattern: '*-assets' # Not the test results.
           path: release-assets
           merge-multiple: true
 

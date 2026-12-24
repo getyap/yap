@@ -34,7 +34,8 @@ func runCLI() {
     }
 
     // Single-instance check: if another Yap instance is already running, open its window and exit.
-    if ProcessInfo.processInfo.environment["YAP_SNAPSHOT_DIR"] == nil,
+    // An instance with its own YAP_DATA_DIR runs alongside.
+    if ProcessInfo.processInfo.environment["YAP_SNAPSHOT_DIR"] == nil, TestSeams.dataDir == nil,
        let bundleID = Bundle.main.bundleIdentifier {
         let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
             .filter { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }

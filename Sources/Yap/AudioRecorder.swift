@@ -40,15 +40,19 @@ final class AudioRecorder: @unchecked Sendable {
         return queue
     }()
 
-    private let engine = AVAudioEngine()
+    private lazy var engine = AVAudioEngine()
     private lazy var inputNode = engine.inputNode
     private let lock = NSLock()
     private var samples: [Int16] = []
     private var isStopped = false
+    /// Set when `YAP_TEST_AUDIO_WAV` replaces the microphone; left once the whole file is fed.
+    private var injectedFeed: DispatchGroup?
 
     private init() {}
 
     static func checkPermission() async -> Bool {
+        if TestFaults.trips(.permissionDenied) { return false }
+        if TestAudio.wavPath != nil { return true }
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
         case .authorized:
             return true
@@ -67,6 +71,14 @@ final class AudioRecorder: @unchecked Sendable {
         onChunk: (@Sendable (Data) -> Void)?,
         onLevel: @escaping @Sendable (Float) -> Void
     ) throws -> AudioRecorder {
+        if TestFaults.trips(.micStall) {
+            while !cancelled() { usleep(5_000) }
+            throw CancellationError()
+        }
+        if let wav = TestAudio.wavPath {
+            return try startInjected(TestAudio.loadWAV(at: wav), onChunk: onChunk, onLevel: onLevel)
+        }
+
         let recorder = AudioRecorder()
         recorder.samples.reserveCapacity(reservedSamples)
         let inputNode = recorder.inputNode
@@ -166,7 +178,35 @@ final class AudioRecorder: @unchecked Sendable {
         return recorder
     }
 
+    /// Feeds `source` through the same buffer and callbacks as the microphone tap, without opening
+    /// audio hardware. Runs faster than real time; `stop()` waits so every run records every sample.
+    private static func startInjected(
+        _ source: [Int16],
+        onChunk: (@Sendable (Data) -> Void)?,
+        onLevel: @escaping @Sendable (Float) -> Void
+    ) -> AudioRecorder {
+        let recorder = AudioRecorder()
+        let feed = DispatchGroup()
+        recorder.injectedFeed = feed
+        let end = TestFaults.trips(.micDisconnect) ? source.count / 2 : source.count
+        DispatchQueue.global(qos: .userInitiated).async(group: feed) {
+            let frame = 320 // 20 ms, like the microphone tap
+            for start in stride(from: 0, to: end, by: frame) {
+                let chunk = Array(source[start..<min(start + frame, end)])
+                recorder.lock.lock()
+                let stopped = recorder.isStopped
+                if !stopped { recorder.samples.append(contentsOf: chunk) }
+                recorder.lock.unlock()
+                if stopped { return }
+                onLevel(AudioUtils.level(samples: chunk))
+                onChunk?(AudioUtils.toLittleEndianBytes(chunk))
+            }
+        }
+        return recorder
+    }
+
     func stop() throws -> [Int16] {
+        injectedFeed?.wait()
         lock.lock()
         isStopped = true
         let collected = samples
@@ -174,9 +214,11 @@ final class AudioRecorder: @unchecked Sendable {
         lock.unlock()
 
         // Close the tap before the next open, without waiting on hardware from AppKit.
-        Self.hardwareQueue.addOperation { [self] in
-            inputNode.removeTap(onBus: 0)
-            engine.stop()
+        if injectedFeed == nil {
+            Self.hardwareQueue.addOperation { [self] in
+                inputNode.removeTap(onBus: 0)
+                engine.stop()
+            }
         }
 
         guard collected.count >= Self.minSamples else {

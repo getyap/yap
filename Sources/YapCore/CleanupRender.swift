@@ -279,14 +279,75 @@ public enum CleanupITN {
 
 enum CleanupClock {
     private static let timeLeads: Set<String> = [
-        "at", "by", "around", "until", "till", "from", "to", "before", "after", "between", "about", "past",
+        "at", "by", "around", "until", "till", "til", "from", "to", "before", "after", "between", "about", "past",
     ]
     private static let timeFollowers: Set<String> = [
-        "am", "pm", "a.m", "p.m", "hours", "local", "utc", "gmt",
+        "am", "pm", "a.m", "p.m", "a.m.", "p.m.", "o'clock", "hours", "local", "utc", "gmt", "est", "pst", "cet",
     ]
+    private static let meridiems: Set<String> = ["am", "pm", "a.m", "p.m", "a.m.", "p.m."]
+    private static let amountLeads: Set<String> = [
+        "priced", "trading", "trades", "traded", "valued", "sold", "selling", "costs", "cost",
+        "rated", "capped", "pegged", "peaked", "pinned", "locked", "measured", "clocked",
+        "benchmarked", "stayed",
+    ]
+    private static let amountFollowers: Set<String> = [
+        "percent", "percentage", "per", "times", "x", "a", "an", "each", "apiece", "points", "point",
+        "gb", "mb", "kb", "tb", "ms", "ns", "us", "ghz", "mhz", "khz", "hz", "fps", "db", "px", "rem", "em",
+        "people", "words", "lines", "items", "requests", "records", "users", "files", "rows", "columns",
+        "ports", "years", "dollars", "meters", "metres", "feet", "inches", "cm", "mm", "km", "miles",
+        "kg", "grams", "lbs", "pounds", "liters", "litres", "seconds", "minutes", "days", "weeks", "months",
+    ]
+    private static let leadOpeners: Set<Character> = ["(", "\"", "'", "["]
+    private static let trailPunct: Set<Character> = [",", ".", "?", "!", ";", ":", ")", "\"", "'", "]"]
+
+    private static func endsSentence(_ word: String) -> Bool {
+        var s = word
+        while let last = s.last, ["\"", "'", ")", "]", "}", "\u{201D}", "\u{2019}"].contains(last) {
+            s.removeLast()
+        }
+        return s.last.map { $0 == "." || $0 == "?" || $0 == "!" } ?? false
+    }
+
+    private static func dottedClockTime(beforeLead: String, lead: String, word: String, next: String) -> String? {
+        var s = word
+        var leadP = ""
+        while let first = s.first, leadOpeners.contains(first) {
+            leadP.append(s.removeFirst())
+        }
+        var trailP = ""
+        while let last = s.last, trailPunct.contains(last) {
+            trailP.insert(s.removeLast(), at: trailP.startIndex)
+        }
+        var meridiem = ""
+        let lower = s.lowercased()
+        if lower.hasSuffix("am") || lower.hasSuffix("pm") {
+            meridiem = String(s.suffix(2))
+            s = String(s.dropLast(2))
+        }
+        let parts = s.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 2,
+              (1...2).contains(parts[0].count), parts[0].allSatisfy({ $0.isASCII && $0.isNumber }),
+              parts[1].count == 2, parts[1].allSatisfy({ $0.isASCII && $0.isNumber }),
+              let hour = Int(parts[0]), (1...23).contains(hour),
+              let minute = Int(parts[1]), (0...59).contains(minute)
+        else { return nil }
+
+        let follows = trailP.isEmpty ? CleanupSafety.norm(next) : ""
+        if amountFollowers.contains(follows) { return nil }
+        let timed = !meridiem.isEmpty || meridiems.contains(follows) || follows == "o'clock"
+        if !timed {
+            let leadNorm = CleanupSafety.norm(lead)
+            let beforeNorm = CleanupSafety.norm(beforeLead)
+            if !timeLeads.contains(leadNorm) || amountLeads.contains(beforeNorm) {
+                return nil
+            }
+        }
+        return "\(leadP)\(parts[0]):\(parts[1])\(meridiem)\(trailP)"
+    }
 
     static func formatText(_ text: String) -> String {
         // Context-anchored 4-digit 24-hour times ("at 1830." -> "at 18:30.")
+        // and dotted clock times ("at 10.30." -> "at 10:30.").
         let atoms = CleanupAtoms(text)
         guard !atoms.items.isEmpty else { return text }
         var out = atoms.leading
@@ -294,18 +355,28 @@ enum CleanupClock {
         for i in items.indices {
             var core = items[i].core
             let norm = CleanupSafety.norm(core)
+            var lead = i > 0 ? items[i - 1].core : ""
+            var beforeLead = i > 1 ? items[i - 2].core : ""
+            if !lead.isEmpty && endsSentence(lead) {
+                lead = ""
+                beforeLead = ""
+            }
+            let next = i + 1 < items.count ? items[i + 1].core : ""
+
             if norm.count == 4, norm.allSatisfy({ $0.isASCII && $0.isNumber }),
                let hh = Int(norm.prefix(2)), let mm = Int(norm.suffix(2)),
                (0...23).contains(hh), (0...59).contains(mm),
                !(hh == 19 || hh == 20 && mm <= 30 && i > 0 && ["in", "since", "year", "born"].contains(CleanupSafety.norm(items[i - 1].core))) {
-                let prevOk = i > 0 && timeLeads.contains(CleanupSafety.norm(items[i - 1].core))
-                    && !items[i - 1].core.hasSuffix(",") && !items[i - 1].core.hasSuffix(".")
-                let nextOk = i + 1 < items.count && timeFollowers.contains(CleanupSafety.norm(items[i + 1].core))
+                let prevOk = !lead.isEmpty && timeLeads.contains(CleanupSafety.norm(lead))
+                    && !lead.hasSuffix(",") && !lead.hasSuffix(".")
+                let nextOk = !next.isEmpty && timeFollowers.contains(CleanupSafety.norm(next))
                 if prevOk || nextOk {
                     if let range = core.range(of: norm) {
                         core.replaceSubrange(range, with: "\(norm.prefix(2)):\(norm.suffix(2))")
                     }
                 }
+            } else if let dotted = dottedClockTime(beforeLead: beforeLead, lead: lead, word: core, next: next) {
+                core = dotted
             }
             out += core + items[i].trailingSep
         }

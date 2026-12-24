@@ -49,6 +49,33 @@ func runTest(_ name: String, _ body: () throws -> Void) {
     }
 }
 
+// Runs inside "seam variables reach a real process" with the seam variables set.
+if CommandLine.arguments.contains("--seam-child") {
+    AppPaths.defaults.set(true, forKey: "probe")
+    AppPaths.defaults.synchronize()
+    print("history=\(AppPaths.historyDir().path)")
+    print("config=\(AppPaths.configFile().path)")
+    print("models=\(AppPaths.modelsDir().path)")
+    print("invisible=\(TestSeams.isInvisible)")
+    print("trips=\(TestFaults.trips(.micStall)),\(TestFaults.trips(.micDisconnect))")
+    TestTelemetry.emit(event: "probe", data: ["text": "naïve \n 😀"])
+    exit(0)
+}
+
+if let flag = CommandLine.arguments.firstIndex(of: "--bench-json") {
+    guard CommandLine.arguments.indices.contains(flag + 1) else {
+        fputs("usage: YapTests --bench-json <path>\n", stderr)
+        exit(2)
+    }
+    do {
+        try ComponentBench.run(writingTo: URL(fileURLWithPath: CommandLine.arguments[flag + 1]))
+        exit(0)
+    } catch {
+        fputs("component bench failed: \(error)\n", stderr)
+        exit(1)
+    }
+}
+
 print("Running YapCore tests...")
 
 runTest("hold-to-talk starts on press and stops on release") {
@@ -825,6 +852,90 @@ runTest("cleanup safety preserves protected speech and contextual like while all
         cues: [false, false, false, true, false, false]
     )
     expect(badTime == Array(repeating: .keep, count: 6), "mismatched time-to-count vetoed")
+}
+
+runTest("test seams are inert without their environment variables") {
+    expect(TestSeams.dataDir == nil && TestSeams.controlDir == nil && TestSeams.pasteboardName == nil, "no seams")
+    expect(!TestSeams.isAutomated && !TestSeams.isInvisible, "windows and icons show normally")
+    expect(AppPaths.dataDir().path.hasSuffix("Library/Application Support/Yap"), "real data directory")
+    expect(AppPaths.defaults === UserDefaults.standard, "standard defaults")
+    expect(TestAudio.wavPath == nil, "microphone")
+    TestFaults.set([.micStall])
+    expect(!TestFaults.trips(.micStall), "faults need YAP_TEST_FAULT or a control directory")
+    TestFaults.set([])
+    var evaluated = false
+    TestTelemetry.emit(event: "x", data: { evaluated = true; return [:] }())
+    expect(!TestTelemetry.isEnabled && !evaluated, "telemetry data is never built when off")
+}
+
+runTest("YAP_DATA_DIR resolves to an isolated directory") {
+    expect(TestSeams.resolveDataDir(nil) == nil && TestSeams.resolveDataDir("") == nil, "unset and empty mean default")
+    expect(TestSeams.resolveDataDir("/tmp/yap x/../yap-data")?.path == "/tmp/yap-data", "standardized path")
+}
+
+runTest("YAP_SPEECH_ENDPOINT accepts only usable http URLs") {
+    let google = GoogleSpeechProtocol.endpoint
+    expect(google.host == "speechs3proto2-pa.googleapis.com", "production endpoint unchanged")
+    for bad in [nil, "", "not a url", "file:///tmp/x", "/relative", "http://"] as [String?] {
+        expect(TestSeams.resolveURL(bad, default: google) == google, "\(bad ?? "nil") falls back")
+    }
+    let mock = "http://127.0.0.1:8765/s3web/prod/streaming/channel"
+    expect(TestSeams.resolveURL(mock, default: google).absoluteString == mock, "override used as given")
+}
+
+runTest("seam variables reach a real process") {
+    // Seams are read once per process, so check them set in a child running this same binary.
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("yap-seams-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let log = dir.appendingPathComponent("events.jsonl")
+    let child = Process()
+    child.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
+    child.arguments = ["--seam-child"]
+    child.environment = ProcessInfo.processInfo.environment.merging([
+        "YAP_DATA_DIR": dir.path, "YAP_TEST_HEADLESS": "1", "YAP_TEST_EVENT_LOG": log.path, "YAP_TEST_FAULT": "mic_stall, model_corrupt",
+    ]) { $1 }
+    let output = Pipe()
+    child.standardOutput = output
+    try child.run()
+    let printed = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    child.waitUntilExit()
+    let expected = dir.standardizedFileURL.path
+    expect(child.terminationStatus == 0, "child exits cleanly")
+    expect(printed.contains("history=\(expected)/history\n"), "history inside YAP_DATA_DIR: \(printed)")
+    expect(printed.contains("config=\(expected)/config.json\n"), "config inside YAP_DATA_DIR")
+    expect(printed.contains("models=\(expected)/models\n"), "models inside YAP_DATA_DIR")
+    expect(printed.contains("trips=true,false\n"), "only the listed faults trip")
+    expect(printed.contains("invisible=true\n"), "automated runs are invisible unless asked otherwise")
+    let events = try String(contentsOf: log, encoding: .utf8).split(separator: "\n").map {
+        try JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any]
+    }
+    expect(events.compactMap { $0?["event"] as? String } == ["fault_injected", "probe"], "one line per event")
+    expect(events.allSatisfy { $0?["ts_ms"] is Int && $0?["mono_ms"] is Double }, "timestamps")
+    expect((events.last??["data"] as? [String: Any])?["text"] as? String == "naïve \n 😀", "data survives JSON")
+    expect(FileManager.default.fileExists(atPath: dir.appendingPathComponent("defaults.plist").path), "defaults stay inside")
+}
+
+runTest("fault lists reject typos") {
+    expect(try TestFaults.parse("") == [] && TestFaults.parse("none") == [], "no faults")
+    expect(try TestFaults.parse("mic_disconnect, clipboard_busy") == [.micDisconnect, .clipboardBusy], "list")
+    var rejected = false
+    do { _ = try TestFaults.parse("mic_disconect") } catch { rejected = true }
+    expect(rejected, "a misspelled fault must not run as no fault")
+}
+
+runTest("test audio decodes 16 kHz mono PCM and rejects anything else") {
+    let samples: [Int16] = [0, 1, -1, 32_767, -32_768, 1_234]
+    let wav = AudioUtils.encodeWAV(samples: samples)
+    expect(try TestAudio.decodeWAV(wav) == samples, "round trip")
+    for (data, message) in [
+        (AudioUtils.encodeWAV(samples: samples, sampleRate: 44_100), "44.1 kHz"),
+        (Data("not a wav file".utf8), "junk"), (Data(), "empty"), (wav.prefix(20), "truncated header"),
+    ] {
+        var rejected = false
+        do { _ = try TestAudio.decodeWAV(data) } catch { rejected = true }
+        expect(rejected, "rejects \(message)")
+    }
 }
 
 // Opt in with the directory installed by Models → Clean up dictation. No network in normal tests.

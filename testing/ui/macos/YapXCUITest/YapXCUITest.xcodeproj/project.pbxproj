@@ -1,0 +1,236 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+		59A100000000000000000008 = {isa = PBXBuildFile; fileRef = 59A100000000000000000006; };
+		59A100000000000000000009 = {isa = PBXBuildFile; fileRef = 59A100000000000000000007; };
+		59A100000000000000000010 = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 59A100000000000000000001;
+			proxyType = 1;
+			remoteGlobalIDString = 59A10000000000000000000A;
+			remoteInfo = YapUITestHost;
+		};
+		59A100000000000000000004 = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = YapUITestHost.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		59A100000000000000000005 = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = YapUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		59A100000000000000000006 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostApp.swift; sourceTree = "<group>"; };
+		59A100000000000000000007 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = YapUITests.swift; sourceTree = "<group>"; };
+		59A10000000000000000000E = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		59A10000000000000000000F = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		59A100000000000000000002 = {
+			isa = PBXGroup;
+			children = (
+				59A10000000000000000001B,
+				59A10000000000000000001C,
+				59A100000000000000000003,
+			);
+			sourceTree = "<group>";
+		};
+		59A10000000000000000001B = {
+			isa = PBXGroup;
+			children = (
+				59A100000000000000000006,
+			);
+			path = Host;
+			sourceTree = "<group>";
+		};
+		59A10000000000000000001C = {
+			isa = PBXGroup;
+			children = (
+				59A100000000000000000007,
+			);
+			path = Tests;
+			sourceTree = "<group>";
+		};
+		59A100000000000000000003 = {
+			isa = PBXGroup;
+			children = (
+				59A100000000000000000004,
+				59A100000000000000000005,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		59A10000000000000000000A = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 59A100000000000000000015;
+			buildPhases = (
+				59A10000000000000000000C,
+				59A10000000000000000000E,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = YapUITestHost;
+			productName = YapUITestHost;
+			productReference = 59A100000000000000000004;
+			productType = "com.apple.product-type.application";
+		};
+		59A10000000000000000000B = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 59A100000000000000000018;
+			buildPhases = (
+				59A10000000000000000000D,
+				59A10000000000000000000F,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				59A100000000000000000011,
+			);
+			name = YapUITests;
+			productName = YapUITests;
+			productReference = 59A100000000000000000005;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+		59A100000000000000000001 = {
+			isa = PBXProject;
+			attributes = {
+				TargetAttributes = {
+					59A10000000000000000000B = {
+						TestTargetID = 59A10000000000000000000A;
+					};
+				};
+			};
+			buildConfigurationList = 59A100000000000000000012;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = 59A100000000000000000002;
+			productRefGroup = 59A100000000000000000003;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				59A10000000000000000000A,
+				59A10000000000000000000B,
+			);
+		};
+		59A10000000000000000000C = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				59A100000000000000000008,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		59A10000000000000000000D = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				59A100000000000000000009,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		59A100000000000000000011 = {
+			isa = PBXTargetDependency;
+			target = 59A10000000000000000000A;
+			targetProxy = 59A100000000000000000010;
+		};
+		59A100000000000000000013 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				GENERATE_INFOPLIST_FILE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				SDKROOT = macosx;
+				SWIFT_VERSION = 5.0;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				ENABLE_HARDENED_RUNTIME = NO;
+			};
+			name = Debug;
+		};
+		59A100000000000000000014 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				GENERATE_INFOPLIST_FILE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				SDKROOT = macosx;
+				SWIFT_VERSION = 5.0;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				ENABLE_HARDENED_RUNTIME = NO;
+			};
+			name = Release;
+		};
+		59A100000000000000000016 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.mohiwalla.yap.uitest.host;
+			};
+			name = Debug;
+		};
+		59A100000000000000000017 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.mohiwalla.yap.uitest.host;
+			};
+			name = Release;
+		};
+		59A100000000000000000019 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.mohiwalla.yap.uitest.tests;
+				TEST_TARGET_NAME = YapUITestHost;
+			};
+			name = Debug;
+		};
+		59A10000000000000000001A /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.mohiwalla.yap.uitest.tests;
+				TEST_TARGET_NAME = YapUITestHost;
+			};
+			name = Release;
+		};
+		59A100000000000000000012 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				59A100000000000000000013 /* Debug */,
+				59A100000000000000000014 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		59A100000000000000000015 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				59A100000000000000000016 /* Debug */,
+				59A100000000000000000017 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		59A100000000000000000018 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				59A100000000000000000019 /* Debug */,
+				59A10000000000000000001A /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+	};
+	rootObject = 59A100000000000000000001;
+}

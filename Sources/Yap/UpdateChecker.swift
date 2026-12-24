@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import YapCore
 
 /// Lightweight native GitHub Releases updater (zero external frameworks).
 /// Checks `getyap/yap` releases and can download, replace, and relaunch `Yap.app`
@@ -40,9 +41,10 @@ final class UpdateChecker {
     }
 
     static func checkForUpdates() async -> State {
-        guard let url = URL(string: "https://api.github.com/repos/\(repo)/releases/latest") else {
+        guard let latest = URL(string: "https://api.github.com/repos/\(repo)/releases/latest") else {
             return .failed("Invalid release URL")
         }
+        let url = TestSeams.resolveURL(TestSeams.value("YAP_UPDATE_API_URL"), default: latest)
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         req.setValue("no-cache", forHTTPHeaderField: "Cache-Control")

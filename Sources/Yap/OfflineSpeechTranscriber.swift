@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import Speech
+import YapCore
 
 /// Zero-dependency on-device transcriber powered by Apple's built-in Speech framework.
 /// Used when picked in the Models tab, or as the fallback when Yap Cloud is unreachable.
@@ -25,6 +26,8 @@ enum OfflineSpeechTranscriber {
         guard let rec = SFSpeechRecognizer(locale: Locale(identifier: "en-US")) else { return false }
         return rec.supportsOnDeviceRecognition
     }
+
+    static var isAuthorized: Bool { SFSpeechRecognizer.authorizationStatus() == .authorized }
 
     static func transcribe(samples: [Int16]) async throws -> String {
         guard !samples.isEmpty else { throw FallbackError.emptyResult }
@@ -117,7 +120,8 @@ enum OfflineSpeechTranscriber {
 
     static func ensureAuthorization() async -> SFSpeechRecognizerAuthorizationStatus {
         let current = SFSpeechRecognizer.authorizationStatus()
-        if current != .notDetermined {
+        // An automated run must never put a permission prompt on screen.
+        if current != .notDetermined || TestSeams.controlDir != nil {
             return current
         }
         return await withCheckedContinuation { cont in

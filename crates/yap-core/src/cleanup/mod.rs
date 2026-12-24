@@ -95,8 +95,17 @@ async fn download(
     Ok(path)
 }
 
+/// [`URL`], unless `YAP_CLEANUP_MODEL_URL` names a test server. Either way the archive must match
+/// [`HASH`].
+fn archive_url(configured: Option<String>) -> String {
+    configured
+        .filter(|url| !url.is_empty())
+        .unwrap_or_else(|| URL.to_string())
+}
+
 async fn fetch(on_progress: impl Fn(f32)) -> Result<Vec<u8>> {
-    let mut response = download::client()?.get(URL).send().await?.error_for_status()?;
+    let url = archive_url(std::env::var("YAP_CLEANUP_MODEL_URL").ok());
+    let mut response = download::client()?.get(url).send().await?.error_for_status()?;
     let mut bytes = Vec::with_capacity(SIZE);
     let mut last_tick = Instant::now() - Duration::from_secs(1);
     let mut last_progress = -1.0f32;
@@ -457,6 +466,16 @@ fn clean_cached(dir: &Path, text: &str, asr: Asr) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn archive_url_defaults_to_the_release_and_can_be_overridden() {
+        assert_eq!(archive_url(None), URL);
+        assert_eq!(archive_url(Some(String::new())), URL);
+        assert_eq!(
+            archive_url(Some("http://127.0.0.1:9/a.zip".into())),
+            "http://127.0.0.1:9/a.zip"
+        );
+    }
 
     #[test]
     fn corrupt_bundle_fails_load() {

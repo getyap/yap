@@ -1,0 +1,41 @@
+{
+  "platform": "linux",
+  "status": "provisional",
+  "baseline_ref": null,
+  "measured_at": null,
+  "environment": null,
+  "note": "Estimates chosen before the first run on this platform, not measurements. Only the recording size is exact, from encoding bench_10s.wav with crates/yap-core. Replace them with run_bench.py --write-baseline; until then evaluate_gate.py warns, and --require-measured-baselines fails.",
+  "whole_app": {
+    "cold_startup_ms": {
+      "median": 800
+    },
+    "idle_rss_mb": 60,
+    "idle_cpu_pct": 0.2,
+    "idle_wakeups_per_sec": 8,
+    "idle_threads": 6,
+    "release_to_paste_ms": {
+      "median": 450,
+      "p95": 800,
+      "p99": 1400
+    },
+    "recording_storage_bytes_per_10s": 81212,
+    "leak_growth_mb_per_100_cycles": 2
+  },
+  "components": {
+    "history_list_ms": 25,
+    "history_latest_ms": 4,
+    "fuzzy_search_1500_ms": 6,
+    "shortcut_engine_us": 0.2,
+    "hud_render_us": 200
+  },
+  "soak": {
+    "smoke": {
+      "rss_growth_mb_per_1000_dictations": 10,
+      "latency_drift_ms": 0
+    },
+    "extended": {
+      "rss_growth_mb_per_1000_dictations": 3,
+      "latency_drift_ms": 0
+    }
+  }
+}

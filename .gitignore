@@ -9,6 +9,13 @@ crates/yap-core/target/
 .qmlls.ini
 windows/YapUI/bin/
 windows/YapUI/obj/
+windows/YapUI.Tests/bin/
+windows/YapUI.Tests/obj/
+testing/ui/windows/WinUiaHarness/bin/
+testing/ui/windows/WinUiaHarness/obj/
+testing/fixtures/audio/bench_10s.wav
+__pycache__/
+*.pyc
 *.app
 .DS_Store
 website/node_modules/

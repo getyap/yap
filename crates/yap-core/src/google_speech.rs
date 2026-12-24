@@ -29,6 +29,18 @@ impl GoogleSpeechProtocol {
     /// 5 seconds of 16 kHz mono s16le PCM.
     pub const MAX_UPLOAD_BYTES: usize = 160_000;
 
+    /// Where sessions connect: [`Self::ENDPOINT`], unless `YAP_SPEECH_ENDPOINT` names a test server
+    /// such as `testing/cloud_mock/server.py`.
+    pub fn endpoint() -> String {
+        Self::endpoint_or_default(std::env::var("YAP_SPEECH_ENDPOINT").ok())
+    }
+
+    fn endpoint_or_default(configured: Option<String>) -> String {
+        configured
+            .filter(|url| !url.is_empty())
+            .unwrap_or_else(|| Self::ENDPOINT.to_string())
+    }
+
     /// Length-delimited protobuf field.
     pub fn field(number: u64, payload: &[u8]) -> Vec<u8> {
         let mut out = Vec::with_capacity(payload.len() + 10);
@@ -457,7 +469,7 @@ impl GoogleSpeechSession {
     }
 
     fn make_url(query: &[(&str, &str)]) -> Result<Url, SpeechServiceError> {
-        Url::parse_with_params(GoogleSpeechProtocol::ENDPOINT, query)
+        Url::parse_with_params(&GoogleSpeechProtocol::endpoint(), query)
             .map_err(|e| SpeechServiceError::Transport(e.to_string()))
     }
 
@@ -790,6 +802,47 @@ mod tests {
             .step_by(2)
             .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
             .collect()
+    }
+
+    #[test]
+    fn endpoint_defaults_to_google_and_can_be_overridden() {
+        let endpoint =
+            |url: Option<&str>| GoogleSpeechProtocol::endpoint_or_default(url.map(str::to_string));
+        assert_eq!(endpoint(None), GoogleSpeechProtocol::ENDPOINT);
+        assert_eq!(endpoint(Some("")), GoogleSpeechProtocol::ENDPOINT);
+        assert_eq!(
+            endpoint(Some("http://127.0.0.1:8080/speech")),
+            "http://127.0.0.1:8080/speech"
+        );
+    }
+
+    /// Streams `$YAP_SPEECH_TEST_WAV` to `$YAP_SPEECH_ENDPOINT` the way a recording does, then again
+    /// the way Retry does. `testing/cloud_mock/test_server.py` runs this and reads the output.
+    #[tokio::test]
+    async fn real_session_against_a_test_server() {
+        let Some(wav) = std::env::var_os("YAP_SPEECH_TEST_WAV") else {
+            return;
+        };
+        assert_ne!(
+            GoogleSpeechProtocol::endpoint(),
+            GoogleSpeechProtocol::ENDPOINT,
+            "set YAP_SPEECH_ENDPOINT to a test server"
+        );
+        let wav = std::fs::read(wav).unwrap();
+        let pcm = &wav[44..];
+
+        let session = GoogleSpeechSession::new();
+        for chunk in pcm.chunks(3_200) {
+            session.send_audio(chunk.to_vec());
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        println!("\nstreamed={:?}", session.finish().await);
+
+        let samples = crate::audio_utils::pcm_le_bytes_to_i16(pcm);
+        println!(
+            "\nreplayed={:?}",
+            GoogleSpeechSession::replay(&samples).finish().await
+        );
     }
 
     #[test]

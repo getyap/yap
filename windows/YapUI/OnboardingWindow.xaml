@@ -21,7 +21,7 @@
         </Grid>
 
         <!-- Main content -->
-        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+        <ScrollViewer AutomationProperties.AutomationId="OnboardingRoot" Grid.Row="1" VerticalScrollBarVisibility="Auto">
             <StackPanel Padding="28,8,28,16" Spacing="18">
                 <!-- Header -->
                 <StackPanel HorizontalAlignment="Center" Spacing="10">
@@ -179,6 +179,8 @@
                         Style="{StaticResource BodyStrongTextBlockStyle}" />
                     <TextBox
                         x:Name="SandboxTextBox"
+                        AutomationProperties.AutomationId="OnboardingSandbox"
+                        AutomationProperties.Name="Try dictating right here"
                         Height="116"
                         AcceptsReturn="True"
                         TextWrapping="Wrap"
@@ -195,10 +197,12 @@
             BorderThickness="0,1,0,0">
             <Button
                 Content="Open Settings"
+                AutomationProperties.AutomationId="OnboardingOpenSettings"
                 HorizontalAlignment="Left"
                 Click="OpenSettings_Click" />
             <Button
                 Content="Get Started"
+                AutomationProperties.AutomationId="OnboardingGetStarted"
                 Style="{StaticResource AccentButtonStyle}"
                 HorizontalAlignment="Right"
                 MinWidth="116"

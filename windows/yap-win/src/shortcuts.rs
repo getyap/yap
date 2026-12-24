@@ -18,8 +18,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use yap_core::config::AppConfig;
 use yap_core::shortcut::{normalize_windows_vk, ShortcutCore, YapEvent};
 
+use crate::paths;
+
 /// Lower-IL injected flag bit (0x02) alongside `LLKHF_INJECTED` (0x10).
 const LLKHF_LOWER_IL_INJECTED_BIT: u32 = 0x0000_0002;
+
+/// `dwExtraInfo` of keys that tests send with `SendInput`. The hook accepts them like physical keys,
+/// but only while a test control pipe is configured. Yap's own `Ctrl+V` doesn't carry it.
+const TEST_KEY_TAG: usize = 0x5941_5054;
 
 thread_local! {
     /// Hook context for `low_level_keyboard_proc`. Windows runs `WH_KEYBOARD_LL` callbacks on the
@@ -50,7 +56,9 @@ unsafe extern "system" fn low_level_keyboard_proc(
     let kbd = &*(l_param.0 as *const KBDLLHOOKSTRUCT);
 
     // Ignore synthesized/injected keystrokes (e.g. our own SendInput Ctrl+V).
-    if (kbd.flags.0 & (LLKHF_INJECTED.0 | LLKHF_LOWER_IL_INJECTED_BIT)) != 0 {
+    if (kbd.flags.0 & (LLKHF_INJECTED.0 | LLKHF_LOWER_IL_INJECTED_BIT)) != 0
+        && !(kbd.dwExtraInfo == TEST_KEY_TAG && paths::instance().control_pipe.is_some())
+    {
         return CallNextHookEx(HHOOK::default(), n_code, w_param, l_param);
     }
 

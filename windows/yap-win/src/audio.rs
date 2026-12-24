@@ -14,9 +14,13 @@ use std::sync::{
 #[cfg(windows)]
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
+#[cfg(windows)]
+use std::time::Instant;
 
 #[cfg(windows)]
 use crate::recordings::{pcm_file_duration, pcm_wav_duration};
+#[cfg(windows)]
+use crate::test_seams::{self, Fault};
 #[cfg(windows)]
 use windows::core::{GUID, PCWSTR, PWSTR};
 #[cfg(windows)]
@@ -46,6 +50,9 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForSingleObject};
 #[cfg(windows)]
 use windows::Win32::UI::Shell::PropertiesSystem::PROPERTYKEY;
+
+#[cfg(windows)]
+const MIC_ACCESS_DENIED: &str = "Microphone access is denied. Allow access in Windows Settings → Privacy & security → Microphone.";
 
 /// Target sample rate for speech recognition and saved recordings (16 kHz mono 16-bit PCM).
 #[cfg(windows)]
@@ -162,6 +169,12 @@ impl AudioRecorder {
     ) -> Result<Self, String> {
         #[cfg(windows)]
         {
+            if test_seams::fault(Fault::PermissionDenied) {
+                return Err(MIC_ACCESS_DENIED.into());
+            }
+            if let Some(samples) = test_seams::injected_audio() {
+                return Self::start_injected(samples?, on_chunk, on_level);
+            }
             let stop_flag = Arc::new(AtomicBool::new(false));
             let thread_stop = Arc::clone(&stop_flag);
             let wake = CaptureEvent::new().map(Arc::new);
@@ -205,6 +218,30 @@ impl AudioRecorder {
             let _ = (device_id, on_chunk, on_level);
             Err("WASAPI audio capture is only available on Windows.".into())
         }
+    }
+
+    /// Records a test clip instead of the microphone.
+    #[cfg(windows)]
+    fn start_injected(
+        samples: Vec<i16>,
+        on_chunk: Box<dyn Fn(Vec<u8>) + Send + 'static>,
+        on_level: Box<dyn Fn(f32) + Send + 'static>,
+    ) -> Result<Self, String> {
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let thread_stop = Arc::clone(&stop_flag);
+        let wake = CaptureEvent::new().map(Arc::new);
+        let thread_wake = wake.clone();
+        let join_handle = thread::Builder::new()
+            .name("yap-test-capture".to_string())
+            .spawn(move || {
+                injected_capture_main(samples, thread_stop, thread_wake, on_chunk, on_level)
+            })
+            .map_err(|e| format!("Failed to spawn audio capture thread: {e}"))?;
+        Ok(Self {
+            stop_flag,
+            wake,
+            join_handle: Some(join_handle),
+        })
     }
 
     pub fn stop(self) -> Vec<i16> {
@@ -1047,7 +1084,7 @@ fn open_audio_client(
     }
     .map_err(|e| {
         if e.code() == E_ACCESSDENIED {
-            "Microphone access is denied. Allow access in Windows Settings → Privacy & security → Microphone.".to_string()
+            MIC_ACCESS_DENIED.to_string()
         } else {
             format!("Failed to initialize WASAPI capture client: {e}")
         }
@@ -1177,7 +1214,17 @@ fn capture_thread_main(
         }
     };
 
-    while !stop_flag.load(Ordering::Acquire) && drain_packets(true) {
+    let mic_fault = test_seams::mic_fault().map(|fault| (fault, Instant::now()));
+    while !stop_flag.load(Ordering::Acquire) {
+        match mic_fault {
+            Some((fault, since)) if since.elapsed() >= test_seams::MIC_FAULT_AFTER => {
+                if fault == Fault::MicDisconnect {
+                    break;
+                }
+            }
+            _ if !drain_packets(true) => break,
+            _ => {}
+        }
         match event {
             Some(event) => event.wait(),
             None => thread::sleep(CAPTURE_POLL_INTERVAL),
@@ -1195,6 +1242,42 @@ fn capture_thread_main(
     }
 
     recorded
+}
+
+/// Stands in for [`capture_thread_main`] with a test clip.
+#[cfg(windows)]
+fn injected_capture_main(
+    mut samples: Vec<i16>,
+    stop_flag: Arc<AtomicBool>,
+    wake: Option<Arc<CaptureEvent>>,
+    on_chunk: Box<dyn Fn(Vec<u8>) + Send + 'static>,
+    on_level: Box<dyn Fn(f32) + Send + 'static>,
+) -> Vec<i16> {
+    let mic_fault = test_seams::mic_fault();
+    let started = Instant::now();
+    let mut sent = 0;
+    loop {
+        let stopping = stop_flag.load(Ordering::Acquire);
+        let elapsed = started.elapsed();
+        let due = test_seams::injected_samples_due(elapsed, stopping, samples.len(), mic_fault);
+        while due - sent >= CHUNK_SAMPLES || (stopping && due > sent) {
+            let chunk = &samples[sent..due.min(sent + CHUNK_SAMPLES)];
+            on_level(yap_core::audio_utils::level(chunk));
+            on_chunk(yap_core::audio_utils::to_little_endian_bytes(chunk));
+            sent += chunk.len();
+        }
+        let disconnected =
+            mic_fault == Some(Fault::MicDisconnect) && elapsed >= test_seams::MIC_FAULT_AFTER;
+        if stopping || disconnected {
+            break;
+        }
+        match &wake {
+            Some(event) => event.wait(),
+            None => thread::sleep(CAPTURE_POLL_INTERVAL),
+        }
+    }
+    samples.truncate(sent);
+    samples
 }
 
 #[cfg(windows)]

@@ -13,19 +13,22 @@ use std::process::{Child, Command};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
+use serde_json::json;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::windows::named_pipe::ServerOptions;
 use tokio::runtime::Runtime;
 use tokio::sync::broadcast::{self, error::RecvError};
 use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY};
 
-use yap_core::config::{AppConfig, AppPaths};
+use yap_core::config::AppConfig;
 use yap_core::history::{DayNameCache, HistoryEntry};
 use yap_core::local_asr::TranscriptionModelId;
 
 use crate::app_state::{AppDispatcher, AppMsg};
 use crate::audio::AudioInputDevice;
 use crate::downloads::{Download, ModelDownloads};
+use crate::paths;
+use crate::test_seams;
 use crate::tray::autostart;
 use crate::ui_link::{OpenAction, UiLink};
 use crate::ui_proto::{
@@ -34,8 +37,6 @@ use crate::ui_proto::{
 };
 use crate::ui_window::UiAction;
 use crate::updater::{UpdateState, CURRENT_VERSION};
-
-pub const PIPE_NAME: &str = r"\\.\pipe\io.github.mohiwalla.yap.ui";
 
 impl<'a> From<&'a UpdateState> for IpcUpdateState<'a> {
     fn from(st: &'a UpdateState) -> Self {
@@ -106,14 +107,14 @@ impl UiIpcServer {
         if !lock(&self.companion).link.is_connected() {
             return;
         }
-        let data_dir = AppPaths::data_dir();
+        let data_dir = paths::data_dir();
         self.send(&ServerMsg::State(StateSnapshot {
             config: state.config,
             cleanup_status: legacy_cleanup_status(state.cleanup),
             cleanup_state: state.cleanup.status(yap_core::cleanup::installed(&data_dir)),
             cleanup_progress: state.cleanup.progress(),
             cleanup_error: state.cleanup.error(),
-            cleanup_folder_path: AppPaths::models_dir().to_string_lossy().into_owned(),
+            cleanup_folder_path: paths::models_dir().to_string_lossy().into_owned(),
             models: map_models(&data_dir, state.models),
             launch_at_login: autostart::is_enabled(),
             version: CURRENT_VERSION,
@@ -164,6 +165,9 @@ impl UiIpcServer {
             UiTarget::Onboarding => cmd.arg("--onboarding"),
             UiTarget::Main(_) => cmd.arg("--tab").arg(target.name()),
         };
+        if let Some(pipe) = paths::instance().custom_pipe_name() {
+            cmd.env("YAP_PIPE_NAME", pipe);
+        }
         match cmd.spawn() {
             Ok(child) => {
                 companion.launched = Some(child);
@@ -234,7 +238,7 @@ async fn run_pipe_loop(
         opts.first_pipe_instance(first);
         first = false;
 
-        let server = match opts.create(PIPE_NAME) {
+        let server = match opts.create(&paths::instance().pipe_name) {
             Ok(s) => s,
             Err(err) => {
                 crate::yap_log!("ui_ipc: named pipe create failed: {err}");
@@ -257,6 +261,7 @@ async fn run_pipe_loop(
         };
         // The controller answers by loading the history and pushing the first full snapshot.
         dispatcher.send(AppMsg::UiConnected);
+        test_seams::emit("window_opened", || json!({ "ui": "winui3" }));
 
         let (read_half, write_half) = tokio::io::split(server);
         // Either side ending means the companion is gone. Dropping both futures drops `rx` too,
@@ -266,6 +271,7 @@ async fn run_pipe_loop(
             _ = read_messages(read_half, &dispatcher) => {}
         }
 
+        test_seams::emit("window_closed", || json!({ "ui": "winui3" }));
         let lost = lock(&companion).link.on_disconnect(Instant::now());
         // Ensure global shortcuts are never left paused if YapUI exits mid-capture.
         dispatcher.send(AppMsg::Ui(UiAction::ShortcutCaptureChanged(false)));
@@ -326,7 +332,7 @@ fn on_device_model(id: &str) -> Option<TranscriptionModelId> {
     TranscriptionModelId::from_id(id).filter(|id| id.is_on_device())
 }
 
-fn handle_client_msg(msg: ClientMsg, dispatcher: &AppDispatcher) {
+pub fn handle_client_msg(msg: ClientMsg, dispatcher: &AppDispatcher) {
     match msg {
         ClientMsg::GetState => {
             dispatcher.send(AppMsg::UiConnected);

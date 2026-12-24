@@ -12,7 +12,7 @@ const MAX_LOG_BYTES: u64 = 512 * 1024;
 static LOG_FILE: OnceLock<Mutex<Option<File>>> = OnceLock::new();
 
 pub fn log_path() -> PathBuf {
-    yap_core::config::AppPaths::data_dir().join("yap.log")
+    crate::paths::data_dir().join("yap.log")
 }
 
 pub fn init() {

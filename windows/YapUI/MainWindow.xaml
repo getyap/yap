@@ -33,24 +33,26 @@
             Padding="16,2,16,8">
             <SelectorBar
                 x:Name="NavSelectorBar"
+                AutomationProperties.AutomationId="NavBar"
+                AutomationProperties.Name="Sections"
                 HorizontalAlignment="Center"
                 SelectionChanged="NavSelectorBar_SelectionChanged">
-                <SelectorBarItem x:Name="TabHistory" Text="History" Tag="history" UseSystemFocusVisuals="False">
+                <SelectorBarItem x:Name="TabHistory" AutomationProperties.AutomationId="NavHistory" Text="History" Tag="history" UseSystemFocusVisuals="False">
                     <SelectorBarItem.Icon>
                         <FontIcon Glyph="&#xE81C;" />
                     </SelectorBarItem.Icon>
                 </SelectorBarItem>
-                <SelectorBarItem x:Name="TabModels" Text="Models" Tag="models" UseSystemFocusVisuals="False">
+                <SelectorBarItem x:Name="TabModels" AutomationProperties.AutomationId="NavModels" Text="Models" Tag="models" UseSystemFocusVisuals="False">
                     <SelectorBarItem.Icon>
                         <FontIcon Glyph="&#xE950;" />
                     </SelectorBarItem.Icon>
                 </SelectorBarItem>
-                <SelectorBarItem x:Name="TabSettings" Text="Settings" Tag="settings" UseSystemFocusVisuals="False">
+                <SelectorBarItem x:Name="TabSettings" AutomationProperties.AutomationId="NavSettings" Text="Settings" Tag="settings" UseSystemFocusVisuals="False">
                     <SelectorBarItem.Icon>
                         <FontIcon Glyph="&#xE713;" />
                     </SelectorBarItem.Icon>
                 </SelectorBarItem>
-                <SelectorBarItem x:Name="TabAbout" Text="About" Tag="about" UseSystemFocusVisuals="False">
+                <SelectorBarItem x:Name="TabAbout" AutomationProperties.AutomationId="NavAbout" Text="About" Tag="about" UseSystemFocusVisuals="False">
                     <SelectorBarItem.Icon>
                         <FontIcon Glyph="&#xE946;" />
                     </SelectorBarItem.Icon>
@@ -150,6 +152,8 @@
 
             <AutoSuggestBox
                 x:Name="SearchBox"
+                AutomationProperties.AutomationId="HistorySearchBox"
+                AutomationProperties.Name="Search transcriptions"
                 Grid.Row="0"
                 PlaceholderText="Search transcriptions…"
                 QueryIcon="Find"
@@ -158,6 +162,7 @@
             <Grid Grid.Row="1">
                 <ListView
                     x:Name="HistoryListView"
+                    AutomationProperties.AutomationId="HistoryList"
                     SelectionMode="Single"
                     IsItemClickEnabled="False"
                     AutomationProperties.Name="Transcriptions"
@@ -197,6 +202,7 @@
                         Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
                     <TextBlock
                         x:Name="HistoryEmptyTitle"
+                        AutomationProperties.AutomationId="HistoryEmptyTitle"
                         Text="No transcriptions yet"
                         HorizontalAlignment="Center"
                         Style="{StaticResource BodyStrongTextBlockStyle}" />
@@ -223,7 +229,7 @@
                         Style="{StaticResource BodyStrongTextBlockStyle}"
                         Margin="2,0,0,2" />
 
-                    <ItemsControl x:Name="ModelsList" IsTabStop="False">
+                    <ItemsControl x:Name="ModelsList" AutomationProperties.AutomationId="ModelsList" IsTabStop="False">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
                                 <Border
@@ -249,6 +255,7 @@
                                             CornerRadius="7"
                                             Padding="14,11"
                                             Tag="{Binding}"
+                                            AutomationProperties.AutomationId="{Binding Id}"
                                             AutomationProperties.Name="{Binding AccessibleName}"
                                             Click="ModelRow_Click">
                                             <Grid ColumnSpacing="12">
@@ -395,6 +402,7 @@
                                 </StackPanel>
                                 <ToggleSwitch
                                     x:Name="ModelsCleanupToggle"
+                                    AutomationProperties.AutomationId="ModelsCleanupToggle"
                                     AutomationProperties.Name="Clean up dictation"
                                     Grid.Column="1"
                                     OnContent=""
@@ -404,6 +412,7 @@
                                     Toggled="CleanupToggle_Toggled" />
                                 <Button
                                     x:Name="CleanupDeleteBtn"
+                                    AutomationProperties.AutomationId="CleanupDeleteButton"
                                     Grid.Column="2"
                                     Background="Transparent"
                                     BorderThickness="0"
@@ -482,6 +491,7 @@
                             </StackPanel>
                             <ComboBox
                                 x:Name="FallbackComboBox"
+                                AutomationProperties.AutomationId="OfflineFallbackCombo"
                                 Grid.Column="1"
                                 HorizontalAlignment="Stretch"
                                 VerticalAlignment="Center"
@@ -528,6 +538,7 @@
                             </StackPanel>
                             <Button
                                 x:Name="PttShortcutBtn"
+                                AutomationProperties.AutomationId="PushToTalkShortcut"
                                 Grid.Column="1"
                                 Content="Right Ctrl"
                                 MinWidth="104"
@@ -580,6 +591,7 @@
                             </StackPanel>
                             <Button
                                 x:Name="HfShortcutBtn"
+                                AutomationProperties.AutomationId="HandsFreeShortcut"
                                 Grid.Column="1"
                                 Content="Ctrl+Space"
                                 MinWidth="104"
@@ -630,6 +642,7 @@
                             </StackPanel>
                             <Button
                                 x:Name="PasteShortcutBtn"
+                                AutomationProperties.AutomationId="PasteLastShortcut"
                                 Grid.Column="1"
                                 Content="Ctrl+Alt+V"
                                 MinWidth="104"
@@ -637,6 +650,8 @@
                                 Click="PasteShortcutBtn_Click" />
                             <Button
                                 x:Name="PasteResetBtn"
+                                AutomationProperties.AutomationId="PasteLastReset"
+                                AutomationProperties.Name="Reset Paste last to Ctrl+Alt+V"
                                 Grid.Column="2"
                                 ToolTipService.ToolTip="Reset to Ctrl+Alt+V"
                                 VerticalAlignment="Center"
@@ -713,6 +728,8 @@
                             </StackPanel>
                             <ComboBox
                                 x:Name="MicComboBox"
+                                AutomationProperties.AutomationId="MicrophoneCombo"
+                                AutomationProperties.Name="Microphone"
                                 Grid.Column="1"
                                 HorizontalAlignment="Stretch"
                                 VerticalAlignment="Center"
@@ -720,6 +737,7 @@
                             <Button
                                 Grid.Column="2"
                                 ToolTipService.ToolTip="Refresh microphones"
+                                AutomationProperties.Name="Refresh microphones"
                                 VerticalAlignment="Center"
                                 Padding="8,7"
                                 Click="RefreshMics_Click">
@@ -749,6 +767,8 @@
                             </StackPanel>
                             <ToggleSwitch
                                 x:Name="MuteToggle"
+                                AutomationProperties.AutomationId="MuteToggle"
+                                AutomationProperties.Name="Auto-mute media while dictating"
                                 Grid.Column="1"
                                 OnContent=""
                                 OffContent=""
@@ -779,6 +799,8 @@
                             </StackPanel>
                             <ToggleSwitch
                                 x:Name="SoundsToggle"
+                                AutomationProperties.AutomationId="SoundsToggle"
+                                AutomationProperties.Name="Sound effects"
                                 Grid.Column="1"
                                 OnContent=""
                                 OffContent=""
@@ -808,7 +830,8 @@
                                     Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                             </StackPanel>
                             <ToggleSwitch
-                                x:Name="CleanupToggle" AutomationProperties.Name="Clean up dictation"
+                                x:Name="CleanupToggle"
+                                AutomationProperties.AutomationId="CleanupToggle" AutomationProperties.Name="Clean up dictation"
                                 Grid.Column="1"
                                 OnContent=""
                                 OffContent=""
@@ -839,6 +862,8 @@
                             </StackPanel>
                             <ToggleSwitch
                                 x:Name="SmartContextToggle"
+                                AutomationProperties.AutomationId="SmartContextToggle"
+                                AutomationProperties.Name="Smart cursor spacing &amp; casing"
                                 Grid.Column="1"
                                 OnContent=""
                                 OffContent=""
@@ -876,6 +901,8 @@
                             </StackPanel>
                             <ToggleSwitch
                                 x:Name="AutostartToggle"
+                                AutomationProperties.AutomationId="AutostartToggle"
+                                AutomationProperties.Name="Launch at Windows login"
                                 Grid.Column="1"
                                 OnContent=""
                                 OffContent=""
@@ -905,6 +932,8 @@
                             </StackPanel>
                             <ToggleSwitch
                                 x:Name="ConfirmDeleteToggle"
+                                AutomationProperties.AutomationId="ConfirmDeleteToggle"
+                                AutomationProperties.Name="Confirm before deleting history"
                                 Grid.Column="1"
                                 OnContent=""
                                 OffContent=""
@@ -941,6 +970,7 @@
                             Style="{StaticResource TitleTextBlockStyle}" />
                         <TextBlock
                             x:Name="AboutVersionText"
+                            AutomationProperties.AutomationId="AboutVersion"
                             Text="Version"
                             HorizontalAlignment="Center"
                             Style="{StaticResource BodyTextBlockStyle}"
@@ -972,6 +1002,7 @@
                                 Visibility="Collapsed" />
                             <TextBlock
                                 x:Name="UpdateStatusText"
+                                AutomationProperties.AutomationId="UpdateStatus"
                                 Text=""
                                 VerticalAlignment="Center"
                                 TextAlignment="Center"
@@ -981,6 +1012,7 @@
                                 Visibility="Collapsed" />
                             <Button
                                 x:Name="CheckUpdatesBtn"
+                                AutomationProperties.AutomationId="CheckUpdatesButton"
                                 Content="Check for Updates"
                                 Style="{StaticResource AccentButtonStyle}"
                                 Padding="16,6"
@@ -1001,6 +1033,7 @@
                             </Button>
                             <Button
                                 x:Name="InstallUpdateBtn"
+                                AutomationProperties.AutomationId="InstallUpdateButton"
                                 Content="Update"
                                 Padding="16,6"
                                 Style="{StaticResource AccentButtonStyle}"

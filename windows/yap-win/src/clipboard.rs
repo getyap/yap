@@ -40,6 +40,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_RENDERFORMAT, WNDCLASSW,
 };
 
+use crate::test_seams::{self, Fault};
+
 // Standard Win32 clipboard format identifiers (defined here so we don't require Win32_System_Ole).
 const CF_TEXT: u32 = 1;
 const CF_TIFF: u32 = 6;
@@ -79,6 +81,9 @@ struct ClipboardGuard;
 
 impl ClipboardGuard {
     fn open_with_retry(hwnd: HWND) -> Option<Self> {
+        if test_seams::fault(Fault::ClipboardBusy) {
+            return None;
+        }
         for attempt in 0..12 {
             let ok = unsafe { OpenClipboard(hwnd).is_ok() };
             if ok {
@@ -169,12 +174,13 @@ impl ClipboardPaster {
         );
 
         // 2. Optionally inspect surrounding text around the focused caret via UI Automation.
-        let text_to_paste = if smart_context {
-            let (before, after) = read_cursor_context();
-            yap_core::text_context::format(text, before.as_deref(), after.as_deref())
+        let (before, after) = if smart_context {
+            read_cursor_context()
         } else {
-            text.to_string()
+            (None, None)
         };
+        let text_to_paste =
+            yap_core::text_context::format(text, before.as_deref(), after.as_deref());
 
         // 3. Snapshot the current clipboard formats (safe HGLOBAL formats only).
         let saved = snapshot_clipboard();
@@ -303,7 +309,10 @@ impl ClipboardPaster {
         // 7. Restore the saved clipboard snapshot if nobody else replaced the clipboard.
         let still_owner = !lost_before_restore && unsafe { GetClipboardOwner() == Ok(hwnd) };
         if still_owner {
-            restore_clipboard(&saved);
+            let restored = restore_clipboard(&saved);
+            test_seams::emit("clipboard_restored", || {
+                serde_json::json!({ "ok": restored, "formats": saved.len() })
+            });
         }
 
         // 8. Destroy the hidden HWND (state stays alive on stack until DestroyWindow returns).
@@ -320,6 +329,16 @@ impl ClipboardPaster {
             fg_class
         );
 
+        if let Some(fetched_at) = state.fetched_at {
+            test_seams::paste_done(
+                text,
+                &text_to_paste,
+                smart_context,
+                before.as_deref(),
+                after.as_deref(),
+                fetched_at,
+            );
+        }
         fetched
     }
 
@@ -378,6 +397,9 @@ fn make_key_input(vk: VIRTUAL_KEY, key_up: bool) -> INPUT {
 }
 
 fn send_ctrl_v() -> u32 {
+    if test_seams::fault(Fault::PasteUnavailable) {
+        return 0;
+    }
     let inputs = [
         make_key_input(VK_CONTROL, false),
         make_key_input(VK_V, false),
@@ -555,17 +577,20 @@ fn snapshot_clipboard() -> Vec<SavedFormat> {
     saved
 }
 
-fn restore_clipboard(saved: &[SavedFormat]) {
+/// Returns whether every saved format is back on the clipboard.
+fn restore_clipboard(saved: &[SavedFormat]) -> bool {
     let Some(_guard) = ClipboardGuard::open_with_retry(HWND::default()) else {
-        return;
+        return false;
     };
     unsafe {
         if EmptyClipboard().is_err() {
-            return;
+            return false;
         }
+        let mut all = true;
         for item in saved {
-            let _ = set_clipboard_bytes(item.format, &item.bytes);
+            all &= set_clipboard_bytes(item.format, &item.bytes);
         }
+        all
     }
 }
 

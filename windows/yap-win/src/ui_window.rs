@@ -51,12 +51,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_CHILD, WS_CLIPCHILDREN, WS_EX_CLIENTEDGE, WS_MINIMIZEBOX, WS_OVERLAPPED,
     WS_OVERLAPPEDWINDOW, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
-use yap_core::config::{AppConfig, AppPaths};
+use yap_core::config::AppConfig;
 use yap_core::history::HistoryEntry;
 use yap_core::local_asr::{self, TranscriptionModelId};
 use yap_core::shortcut::{ModifierFlags, ShortcutBinding};
 
 use crate::audio::AudioInputDevice;
+use crate::paths;
+use crate::test_seams;
 use crate::tray::autostart;
 use crate::ui_proto::MainTab;
 use crate::updater::{self, UpdateState, CURRENT_VERSION};
@@ -451,6 +453,19 @@ impl UiWindows {
         }
         if !self.inner.borrow().main_hwnd.0.is_null() {
             sync_history_buttons(&self.inner);
+        }
+    }
+
+    /// Closes the windows the way the user does, which keeps them for the next time.
+    pub fn hide_all(&self) {
+        let (main, onboarding) = {
+            let st = self.inner.borrow();
+            (st.main_hwnd, st.onb_hwnd)
+        };
+        for hwnd in [main, onboarding] {
+            if !hwnd.0.is_null() && unsafe { IsWindowVisible(hwnd) }.as_bool() {
+                unsafe { SendMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0)) };
+            }
         }
     }
 
@@ -1379,7 +1394,7 @@ fn sync_all_main_views(inner: &Rc<RefCell<UiInner>>) {
 
 /// Lists Yap Cloud, the downloaded models, and the chosen one even if its files are gone.
 fn sync_models_view(inner: &Rc<RefCell<UiInner>>) {
-    let data_dir = AppPaths::data_dir();
+    let data_dir = paths::data_dir();
     let (combo, choices, selected) = {
         let mut st = inner.borrow_mut();
         let selected = st.config.transcription_model;
@@ -1939,6 +1954,7 @@ unsafe extern "system" fn main_wnd_proc(
                 stop_shortcut_capture(&inner);
             }
             let _ = ShowWindow(hwnd, SW_HIDE);
+            test_seams::emit("window_closed", || serde_json::json!({ "ui": "win32" }));
             LRESULT(0)
         }
         WM_SIZE => {
@@ -2299,6 +2315,7 @@ unsafe extern "system" fn onboarding_wnd_proc(
     match msg {
         WM_CLOSE => {
             let _ = ShowWindow(hwnd, SW_HIDE);
+            test_seams::emit("window_closed", || serde_json::json!({ "ui": "win32" }));
             LRESULT(0)
         }
         WM_SIZE => {
@@ -2417,7 +2434,7 @@ fn reveal_in_explorer(audio_path: &PathBuf) {
         let arg = format!("/select,\"{}\"", audio_path.display());
         let _ = Command::new("explorer.exe").arg(arg).spawn();
     } else {
-        let dir = AppPaths::history_dir();
+        let dir = paths::history_dir();
         let _ = Command::new("explorer.exe").arg(dir).spawn();
     }
 }

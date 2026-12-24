@@ -1,8 +1,8 @@
 using System.Diagnostics;
 using YapUI.Tests;
 
-// Each instance has its own pipe, so a running Yap is never touched. IpcClient reads this once.
-Environment.SetEnvironmentVariable("YAP_PIPE_NAME", IpcTests.PipeName);
+// So that a client without a pipe name of its own never reaches a running Yap.
+Environment.SetEnvironmentVariable("YAP_PIPE_NAME", $"yap-ui-tests-{Environment.ProcessId}");
 
 var tests = new Suite();
 FuzzySearchTests.Register(tests);

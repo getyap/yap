@@ -38,14 +38,14 @@ pub(super) const SPAN_NAMES: [&str; 11] = [
     "I_UNIT",
 ];
 
-#[derive(Clone, Copy, Debug, Default, Deserialize)]
+/// The kind of speech recognizer a transcript came from; each has its own cleanup policy.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub(super) enum Asr {
+pub enum Asr {
+    /// Yap Cloud, Cohere and other recognizers that punctuate like them.
     #[default]
     Qwen3,
-    #[allow(dead_code)]
     Parakeet,
-    #[allow(dead_code)]
     Apple,
 }
 
@@ -58,7 +58,6 @@ impl Asr {
         }
     }
 
-    #[allow(dead_code)]
     pub fn punctuated(self) -> bool {
         !matches!(self, Self::Parakeet)
     }

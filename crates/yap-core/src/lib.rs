@@ -1,9 +1,12 @@
 pub mod audio_utils;
 pub mod cleanup;
 pub mod config;
+mod download;
+pub mod fuzzy_search;
 pub mod google_speech;
 pub mod history;
 pub mod hud_render;
+pub mod local_asr;
 pub mod shortcut;
 pub mod sound_synth;
 pub mod text_context;

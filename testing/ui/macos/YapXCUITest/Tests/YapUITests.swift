@@ -82,12 +82,14 @@ final class YapUITests: XCTestCase {
 
     func testConfirmBeforeDeletingIsSaved() throws {
         openMainWindow()
-        let toggle = app.windows["Settings"].descendants(matching: .any).matching(NSPredicate(
-            format: "(label == %@ OR title == %@) AND (elementType == %d OR elementType == %d)",
-            "Confirm before deleting", "Confirm before deleting",
-            XCUIElement.ElementType.switch.rawValue, XCUIElement.ElementType.checkBox.rawValue
-        )).firstMatch
+        let settings = app.windows["Settings"]
+        // SwiftUI names a switch in a form only through the text beside it, so its own label is empty.
+        let toggle = settings.switches["confirm-before-deleting"].firstMatch
         expect(toggle, "the Confirm before deleting switch")
+        // It starts below the fold, where a click can't reach it.
+        for _ in 0..<5 where !toggle.isHittable {
+            settings.scrollViews.firstMatch.scroll(byDeltaX: 0, deltaY: -100)
+        }
         toggle.click()
 
         let file = dataDir.appendingPathComponent("config.json")
@@ -104,9 +106,10 @@ final class YapUITests: XCTestCase {
     func testModelsAndAboutTabs() {
         openMainWindow()
         open(tab: "Models")
-        let model = app.windows["Models"].descendants(matching: .any).matching(NSPredicate(
-            format: "label CONTAINS %@ OR value CONTAINS %@", "Parakeet Ultra", "Parakeet Ultra"
-        )).firstMatch
+        // Each row is one button whose label starts with the model's name. Don't use CONTAINS on `value`:
+        // a scroll bar's value is a number, so the predicate throws, and that query hung for two minutes.
+        let model = app.windows["Models"].buttons
+            .matching(NSPredicate(format: "label CONTAINS %@", "Parakeet Ultra")).firstMatch
         expect(model, "Parakeet Ultra")
         open(tab: "About")
         app.buttons["Check for Updates"].firstMatch.click()

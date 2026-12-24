@@ -1073,6 +1073,7 @@ private struct SettingsView: View {
                     get: { vm.config.confirmDelete },
                     set: { val in vm.updateConfig { $0.confirmDelete = val } }
                 ))
+                .accessibilityIdentifier("confirm-before-deleting")
             }
 
             Section {

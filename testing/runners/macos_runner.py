@@ -534,6 +534,22 @@ class Yap:
                 raise RunError(f"no {' or '.join(names)} within {timeout:.0f} s")
             time.sleep(0.003)
 
+    def shown(self, *names: str, timeout: float = 5) -> str:
+        """The first of these controls to appear in the open window.
+
+        SwiftUI names a button through its accessibility label and leaves the title empty. AppKit does both.
+        """
+        end = time.monotonic() + timeout
+        while True:
+            nodes = self.send("inspect_window")["nodes"]
+            present = {node.get(key) for node in nodes for key in ("title", "label")}
+            for name in names:
+                if name in present:
+                    return name
+            if time.monotonic() > end:
+                raise RunError(f"no {' or '.join(names)} in the window within {timeout:.0f} s")
+            time.sleep(0.02)
+
     def record(self, clip: str, mode: str = "hold") -> None:
         self.drain()
         self.send("start_recording", mode=mode, wav=str(AUDIO / clip))
@@ -1031,8 +1047,8 @@ class Replay(Suite):
         expect = scenario["expect"]
         with self.app(onboarded=False) as yap:
             checks.equal("onboarding shown on first launch", yap.send("status")["window"], "Welcome to Yap")
-            names = [node.get("title") for node in yap.send("inspect_window")["nodes"]]
-            yap.send("press", label="Start Using Yap" if "Start Using Yap" in names else "Skip for Now")
+            # Which button there is depends on whether this Mac has granted both permissions.
+            yap.send("press", label=yap.shown("Start Using Yap", "Skip for Now"))
             changed = {"keyCode": KEYS["changed_hands_free"], "modifiers": 0, "isModifierOnly": False}
             patch = {name: value for name, value in app_config(config).items() if name not in ("pushToTalk", "pasteLast")}
             yap.send("set_config", patch={**patch, "handsFree": changed})

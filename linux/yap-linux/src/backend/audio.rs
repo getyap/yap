@@ -20,6 +20,7 @@ use yap_core::google_speech::AudioSender;
 use yap_core::sound_synth;
 
 use crate::config;
+use crate::telemetry::{self, Fault};
 
 /// Less than ~30 ms of audio means the mic never delivered anything.
 const MIN_PCM_BYTES: usize = 1024;
@@ -35,10 +36,17 @@ pub struct AudioInputDevice {
     pub is_default: bool,
 }
 
+/// How much a microphone delivers before a test disconnects it: half a second.
+const PCM_BEFORE_DISCONNECT: usize = 16_000;
+
 /// Active PipeWire microphone recording.
-pub struct Recording {
-    child: Child,
-    reader: JoinHandle<std::io::Result<Vec<u8>>>,
+pub enum Recording {
+    Microphone {
+        child: Child,
+        reader: JoinHandle<std::io::Result<Vec<u8>>>,
+    },
+    /// Audio from a file, only in a test.
+    File(Vec<u8>),
 }
 
 impl Recording {
@@ -49,6 +57,24 @@ impl Recording {
         audio: Option<AudioSender>,
         on_level: impl Fn(f32) + Send + 'static,
     ) -> Result<Self> {
+        telemetry::check(Fault::PermissionDenied)?;
+        let disconnects = telemetry::fails(Fault::MicDisconnect);
+        let stalls = telemetry::fails(Fault::MicStall);
+        if let Some(wav) = telemetry::wav() {
+            let mut pcm = telemetry::read_wav(&wav)?;
+            if disconnects {
+                pcm.truncate(PCM_BEFORE_DISCONNECT);
+            } else if stalls {
+                pcm.clear();
+            }
+            on_level(audio_utils::level_le_bytes(&pcm));
+            if let Some(audio) = &audio {
+                // In pieces of 100 ms, as the microphone delivers small ones too.
+                pcm.chunks(3200).for_each(|chunk| audio.send(chunk.to_vec()));
+            }
+            return Ok(Self::File(pcm));
+        }
+
         let mut cmd = Command::new("stdbuf");
         cmd.args(["-o0", "pw-record"]);
         if let Some(flag) = raw_flag() {
@@ -73,8 +99,14 @@ impl Recording {
             let mut metered = 0usize;
             loop {
                 pcm.reserve(4096);
-                if stdout.read_buf(&mut pcm).await? == 0 {
+                if stdout.read_buf(&mut pcm).await? == 0
+                    || (disconnects && pcm.len() >= PCM_BEFORE_DISCONNECT)
+                {
                     return Ok(pcm);
+                }
+                if stalls {
+                    pcm.clear();
+                    continue;
                 }
                 let end = pcm.len() & !1;
                 if end > metered {
@@ -87,16 +119,21 @@ impl Recording {
                 }
             }
         });
-        Ok(Self { child, reader })
+        Ok(Self::Microphone { child, reader })
     }
 
     /// Stops recording cleanly (`SIGINT` so `pw-record` flushes trailing samples) and returns all 16 kHz mono PCM samples.
     pub async fn stop(self) -> Result<Vec<i16>> {
-        if let Some(pid) = self.child.id() {
+        let (child, reader) = match self {
+            Self::Microphone { child, reader } => (child, reader),
+            Self::File(pcm) if pcm.len() < MIN_PCM_BYTES => bail!("recording was empty"),
+            Self::File(pcm) => return Ok(audio_utils::pcm_le_bytes_to_i16(&pcm)),
+        };
+        if let Some(pid) = child.id() {
             unsafe { libc::kill(pid as i32, libc::SIGINT) };
         }
-        let out = self.child.wait_with_output().await?;
-        let pcm = self.reader.await?.context("reading audio from pw-record")?;
+        let out = child.wait_with_output().await?;
+        let pcm = reader.await?.context("reading audio from pw-record")?;
         if pcm.len() < MIN_PCM_BYTES {
             let err = String::from_utf8_lossy(&out.stderr);
             if !out.status.success() && !err.trim().is_empty() {

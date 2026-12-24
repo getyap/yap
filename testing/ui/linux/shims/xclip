@@ -1,0 +1,36 @@
+#!/usr/bin/python3
+"""Does what Yap and the tests need of xclip, for machines without it. Reports say when it is used."""
+import os
+import subprocess
+import sys
+
+import gi
+
+gi.require_version("Gdk", "3.0")
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gdk, Gtk  # noqa: E402
+
+
+def serve(text):
+    """Offers `text` until something else is copied."""
+    owner = Gtk.Invisible()
+    owner.realize()
+    clipboard = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+    clipboard.set_text(text, -1)
+    owner.get_display().sync()
+    clipboard.connect("owner-change", lambda c, _: c.wait_for_text() == text or Gtk.main_quit())
+    print("ready", flush=True)
+    os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+    Gtk.main()
+
+
+if "--serve" in sys.argv:
+    serve(sys.stdin.buffer.read().decode("utf-8", "replace"))
+elif "-o" in sys.argv:
+    sys.stdout.write(Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).wait_for_text() or "")
+else:
+    server = subprocess.Popen([sys.executable, __file__, "--serve"], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+    server.stdin.write(sys.stdin.buffer.read())
+    server.stdin.close()
+    sys.exit(0 if server.stdout.readline() == b"ready\n" else 1)

@@ -477,7 +477,34 @@ impl qobject::History {
             return false;
         };
         let dest = to.to_local_file_or_default().to_string();
-        !dest.is_empty() && std::fs::copy(&entry.audio_path, dest).is_ok()
+        if dest.is_empty() {
+            return false;
+        }
+        let Ok(raw) = std::fs::read(&entry.audio_path) else {
+            return false;
+        };
+        let Some(pcm) = yap_core::audio_utils::decode_wav_to_pcm_wav(&raw) else {
+            return false;
+        };
+        let dest_path = std::path::Path::new(&dest);
+        let parent = dest_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| std::path::Path::new("."));
+        let tmp = parent.join(format!(
+            ".yap-export-{}-{}.tmp",
+            std::process::id(),
+            entry.id
+        ));
+        if std::fs::write(&tmp, pcm).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+            return false;
+        }
+        if std::fs::rename(&tmp, dest_path).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+            return false;
+        }
+        true
     }
 
     fn remove(mut self: Pin<&mut Self>, id: &QString) -> bool {

@@ -1,6 +1,8 @@
 mod backend;
+mod bench;
 mod config;
 mod control;
+mod telemetry;
 mod updater;
 mod window;
 
@@ -8,13 +10,14 @@ use std::collections::VecDeque;
 use std::future::Future;
 use std::path::Path;
 use std::sync::{
-    Arc,
+    Arc, Mutex, PoisonError,
     atomic::{AtomicBool, Ordering},
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use ksni::TrayMethods;
+use serde_json::json;
 use tokio::sync::mpsc;
 use yap_core::audio_utils;
 use yap_core::google_speech::GoogleSpeechSession;
@@ -36,7 +39,20 @@ With no options, starts the Yap background daemon (tray icon, HUD, global shortc
   --toggle                      Start or stop recording in the running Yap daemon.
   --window [history|models|settings|about|onboarding]
                                 Open or focus the Yap window on the chosen page.
-  --version                     Print version information.";
+  --start-recording [--hold]    Start recording unless Yap already does. With --hold, as if the
+                                push-to-talk shortcut were held.
+  --stop-recording              Stop recording and paste the transcript.
+  --open-tab [PAGE]             Like --window, but the running daemon opens it.
+  --close-window                Close the Yap window.
+  --status                      Print what the running daemon is doing, as JSON.
+  --version                     Print version information.
+
+For Yap's test suites, see testing/README.md:
+  --start-recording --wav FILE  Record from FILE from now on, or from the microphone if it is empty.
+  --set-fault NAME              Make something fail in the running daemon. \"none\" stops that.
+  --test-action NAME            Do what a shortcut or HUD button does: hold, release, hands-free,
+                                dismiss, retry, paste-last or copy-last.
+  --bench-components FILE       Time parts of Yap by themselves and write the results as JSON.";
 
 const TRAY_ICON_SIZE: u32 = 64;
 /// Lets the start chime finish before output is muted, as on macOS and Windows.
@@ -47,6 +63,8 @@ const UPDATE_CHECK_DELAY: Duration = Duration::from_secs(6);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
     Toggle,
+    /// Starts hands-free recording. Unlike `Toggle`, never stops one.
+    Start,
     StartHold,
     StopHold,
     StopHud,
@@ -75,6 +93,7 @@ impl Event {
         matches!(
             self,
             Self::Toggle
+                | Self::Start
                 | Self::StartHold
                 | Self::StopHold
                 | Self::StopHud
@@ -125,6 +144,48 @@ enum State {
     Recording { hands_free: bool },
     Transcribing,
     Failed { why: HudFailure },
+}
+
+impl State {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Recording { hands_free: false } => "recording",
+            Self::Recording { hands_free: true } => "recording_hands_free",
+            Self::Transcribing => "transcribing",
+            Self::Failed { .. } => "failed",
+        }
+    }
+}
+
+/// The current state's name, for `yap --status`.
+static STATE: Mutex<&str> = Mutex::new("starting");
+
+fn set_state_name(name: &'static str) {
+    *STATE.lock().unwrap_or_else(PoisonError::into_inner) = name;
+}
+
+/// What `yap --status` prints.
+pub fn status() -> serde_json::Value {
+    let usage = telemetry::usage();
+    let history = config::history_dir().ok().and_then(|dir| std::fs::read_dir(dir).ok());
+    let transcripts = history.map_or(0, |entries| {
+        let ids = entries.flatten().filter_map(|entry| entry.file_name().into_string().ok());
+        ids.filter(|name| name.strip_suffix(".txt").is_some_and(HistoryStore::is_valid_id))
+            .count()
+    });
+    json!({
+        "pid": std::process::id(),
+        "version": VERSION,
+        "state": *STATE.lock().unwrap_or_else(PoisonError::into_inner),
+        "rss_kb": usage.rss_kb,
+        "threads": usage.threads,
+        "open_fds": usage.open_fds,
+        "history_count": transcripts,
+        "test_hooks": telemetry::is_active(),
+        "fault": telemetry::fault_name(),
+        "audio_source": telemetry::audio_source(),
+    })
 }
 
 struct YapTray {
@@ -413,6 +474,7 @@ struct Ui {
 impl Ui {
     async fn set(&mut self, state: State) {
         self.state = state;
+        set_state_name(state.name());
         self.offering = false;
         self.tray.update(|t| t.state = state).await;
         match state {
@@ -425,6 +487,7 @@ impl Ui {
 
     async fn offer(&mut self, text: &str) {
         self.state = State::Idle;
+        set_state_name("offering");
         self.offering = true;
         self.tray.update(|t| t.state = State::Idle).await;
         if self.hud.is_available() {
@@ -528,6 +591,7 @@ async fn transcribe_on_device(
     samples: &Samples,
 ) -> Result<String> {
     let (dir, samples) = (data_dir.to_owned(), Arc::clone(samples));
+    telemetry::check(telemetry::Fault::ModelCorrupt)?;
     Ok(tokio::task::spawn_blocking(move || {
         local_asr::transcribe_samples(&dir, model, &samples)
     })
@@ -545,6 +609,10 @@ async fn transcribe(
     if check_speech && !audio_utils::has_speech(samples, HistoryStore::SAMPLE_RATE as usize) {
         return Ok(None);
     }
+    let started = Instant::now();
+    telemetry::event("transcribe_start", || {
+        json!({ "engine": engine(plan.primary), "model": plan.primary.as_str(), "samples": samples.len() })
+    });
     let (text, model) = match session {
         Some(session) => match (session.finish().await, plan.fallback) {
             (Ok(text), _) => (text, plan.primary),
@@ -561,6 +629,15 @@ async fn transcribe(
         ),
     };
     let trimmed = text.trim().to_string();
+    telemetry::event("transcribe_done", || {
+        json!({
+            "engine": engine(model),
+            "model": model.as_str(),
+            "text": trimmed,
+            "fallback_used": model != plan.primary,
+            "elapsed_ms": telemetry::millis(started.elapsed()),
+        })
+    });
     if trimmed.is_empty() {
         return Ok(None);
     }
@@ -571,19 +648,32 @@ async fn transcribe(
     }))
 }
 
+fn engine(model: TranscriptionModelId) -> &'static str {
+    if model.is_on_device() { "local" } else { "cloud" }
+}
+
 /// Returns `text` as it is if the cleanup model isn't installed, fails, or takes too long.
 async fn clean_up(data_dir: &Path, text: String, model: TranscriptionModelId) -> String {
     if !yap_core::cleanup::installed(data_dir) {
         return text;
     }
+    let started = Instant::now();
     let (dir, raw) = (data_dir.to_owned(), text.clone());
     let work = tokio::task::spawn_blocking(move || {
         yap_core::cleanup::clean_for(&dir, &raw, model.cleanup_asr())
     });
-    match tokio::time::timeout(Duration::from_secs(10), work).await {
+    let cleaned = match tokio::time::timeout(Duration::from_secs(10), work).await {
         Ok(Ok(cleaned)) => cleaned,
-        _ => text,
-    }
+        _ => text.clone(),
+    };
+    telemetry::event("cleanup_done", || {
+        json!({
+            "raw_text": text,
+            "text": cleaned,
+            "elapsed_ms": telemetry::millis(started.elapsed()),
+        })
+    });
+    cleaned
 }
 
 async fn settle(
@@ -597,22 +687,38 @@ async fn settle(
     let (why, problem) = match result {
         Ok(Some(text)) => {
             ui.tray.update(|t| t.has_last = true).await;
-            if let Ok(hist_dir) = config::history_dir() {
+            let saving = config::history_dir().ok().map(|hist_dir| {
                 let text_clone = text.clone();
                 let samples = failed.samples;
                 tokio::task::spawn_blocking(move || {
-                    if let Err(e) = HistoryStore::save_in(&text_clone, &samples, &hist_dir) {
-                        config::log_line(&format!("couldn't save history: {e}"));
-                    }
-                });
+                    HistoryStore::save_in(&text_clone, &samples, &hist_dir)
+                        .inspect_err(|e| config::log_line(&format!("couldn't save history: {e}")))
+                        .ok()
+                        .map(|entry| entry.id)
+                })
+            });
+            let pasted = deliver(ui, paster, context, &text).await;
+            if telemetry::is_logging() {
+                let saved = match saving {
+                    Some(saving) => saving.await.ok().flatten(),
+                    None => None,
+                };
+                telemetry::paste_done(&text, pasted, saved);
             }
-            deliver(ui, paster, context, &text).await;
             *last = Some(text);
             return None;
         }
         Ok(None) => (HudFailure::NoSpeech, "no speech detected".to_string()),
         Err(e) => (HudFailure::Error, format!("{e:#}")),
     };
+    telemetry::event("transcribe_failed", || {
+        json!({
+            "engine": engine(failed.recorded_for),
+            "error": problem,
+            "no_speech": why == HudFailure::NoSpeech,
+            "retained_for_retry": !failed.samples.is_empty(),
+        })
+    });
     config::log_line(&problem);
     if !ui.hud.is_available() {
         desktop::notify("Transcription failed", &problem);
@@ -623,6 +729,7 @@ async fn settle(
 
 async fn cancel(ui: &mut Ui, failed: FailedRecording) -> Option<FailedRecording> {
     config::log_line("dictation cancelled");
+    telemetry::event("cancelled", || json!({ "retained_for_retry": !failed.samples.is_empty() }));
     ui.set(State::Failed {
         why: HudFailure::Cancelled,
     })
@@ -650,20 +757,56 @@ async fn unless_dismissed<T>(
 }
 
 /// `context` only affects what is pasted. History, Paste Last and the copy card keep `text` as it is.
+/// Returns whether an app took the text.
 async fn deliver(
     ui: &mut Ui,
     paster: &mut Paster,
     context: Option<&FocusWatcher>,
     text: &str,
-) {
+) -> bool {
     match paster.paste(text, context).await {
-        Ok(true) => ui.set(State::Idle).await,
+        Ok(true) => {
+            ui.set(State::Idle).await;
+            return true;
+        }
         Ok(false) => ui.offer(text).await,
         Err(e) => {
             config::log_line(&format!("paste failed: {e:#}"));
             ui.offer(text).await;
         }
     }
+    false
+}
+
+/// Tells a test that the main loop listens to commands again.
+fn log_ready_for_commands() {
+    telemetry::event("idle", || json!({}));
+}
+
+/// Runs one request to the daemon.
+fn ask(request: impl Future<Output = Result<()>>) -> Result<()> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(request)
+}
+
+fn start_recording(args: impl Iterator<Item = String>) -> Result<()> {
+    let (mut hold, mut wav) = (false, None);
+    let mut args = args;
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--hold" => hold = true,
+            "--wav" => wav = Some(args.next().context("--wav needs a file")?),
+            _ => anyhow::bail!("unknown option {arg}"),
+        }
+    }
+    // The daemon may run in another folder.
+    let wav = match wav {
+        Some(wav) if !wav.is_empty() => Some(std::path::absolute(wav)?.to_string_lossy().into_owned()),
+        wav => wav,
+    };
+    ask(control::start_recording(hold, wav))
 }
 
 fn main() -> Result<()> {
@@ -674,10 +817,18 @@ fn main() -> Result<()> {
             .enable_all()
             .build()?
             .block_on(run_daemon()),
-        Some("--toggle") => tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?
-            .block_on(control::toggle()),
+        Some("--toggle") => ask(control::toggle()),
+        Some("--start-recording") => start_recording(args),
+        Some("--stop-recording") => ask(control::stop_recording()),
+        Some("--open-tab") => ask(control::open_tab(args.next().unwrap_or_default())),
+        Some("--close-window") => ask(window::close()),
+        Some("--status") => ask(async {
+            println!("{}", control::status().await?);
+            Ok(())
+        }),
+        Some("--set-fault") => ask(control::set_fault(args.next().context("which fault?")?)),
+        Some("--test-action") => ask(control::test_action(args.next().context("which action?")?)),
+        Some("--bench-components") => bench::run(Path::new(&args.next().context("which file?")?)),
         Some("--window") => {
             let tab = args.next().unwrap_or_else(|| "history".to_string());
             window::run(&tab)
@@ -843,6 +994,18 @@ async fn run_daemon() -> Result<()> {
     });
 
     let mut quit = inbox.drain();
+    set_state_name(State::Idle.name());
+    telemetry::event("app_ready", || {
+        json!({
+            "startup_ms": telemetry::since_process_start().map(telemetry::millis),
+            "rss_kb": telemetry::usage().rss_kb,
+            "version": VERSION,
+            "onboarding": !cfg.has_completed_onboarding,
+            "shortcuts": shortcut.is_some(),
+            "hud": ui.hud.is_available(),
+            "uinput": paster.has_uinput(),
+        })
+    });
     if !quit && !cfg.has_completed_onboarding {
         window::open("onboarding");
     }
@@ -944,7 +1107,7 @@ async fn run_daemon() -> Result<()> {
                 failed = None;
                 active = start_dictation(&mut ui, &muter, &cfg, &data_dir, false).await;
             }
-            (Event::Toggle | Event::ToggleHandsFree, None) => {
+            (Event::Start | Event::Toggle | Event::ToggleHandsFree, None) => {
                 failed = None;
                 active = start_dictation(&mut ui, &muter, &cfg, &data_dir, true).await;
             }
@@ -989,7 +1152,7 @@ async fn run_daemon() -> Result<()> {
                 )
                 .await;
             }
-            (Event::StartHold | Event::Retry | Event::PasteLast, Some(rec)) => {
+            (Event::Start | Event::StartHold | Event::Retry | Event::PasteLast, Some(rec)) => {
                 active = Some(rec);
             }
             (Event::StopHold | Event::StopHud, None) => {}
@@ -1003,6 +1166,7 @@ async fn run_daemon() -> Result<()> {
                 let recorded_for = rec.plan.primary;
                 match rec.recording.stop().await {
                     Ok(samples) => {
+                        log_recorded(&samples);
                         failed = cancel(
                             &mut ui,
                             FailedRecording {
@@ -1022,8 +1186,10 @@ async fn run_daemon() -> Result<()> {
                 let Some(text) = last.clone() else {
                     continue;
                 };
-                deliver(&mut ui, &mut paster, context.as_ref(), &text).await;
+                let pasted = deliver(&mut ui, &mut paster, context.as_ref(), &text).await;
+                telemetry::paste_done(&text, pasted, None);
                 quit |= inbox.drain();
+                log_ready_for_commands();
             }
             (Event::CopyLast, cur) => {
                 active = cur;
@@ -1069,6 +1235,7 @@ async fn run_daemon() -> Result<()> {
                     None => cancel(&mut ui, prev).await,
                 };
                 quit |= inbox.drain();
+                log_ready_for_commands();
             }
         }
     }
@@ -1150,6 +1317,13 @@ async fn start_dictation(
             // Loads the model while the user speaks. Does nothing for Yap Cloud.
             local_asr::prewarm(data_dir, plan.primary);
             ui.set(State::Recording { hands_free }).await;
+            telemetry::event("record_start", || {
+                json!({
+                    "mode": if hands_free { "hands_free" } else { "hold" },
+                    "audio_source": telemetry::audio_source(),
+                    "engine": engine(plan.primary),
+                })
+            });
             Some(ActiveRecording {
                 recording,
                 session,
@@ -1163,6 +1337,7 @@ async fn start_dictation(
             }
             muter.restore();
             config::log_line(&format!("couldn't start recording: {e:#}"));
+            telemetry::event("record_failed", || json!({ "error": format!("{e:#}") }));
             desktop::notify("Couldn't start recording", &format!("{e:#}"));
             None
         }
@@ -1182,6 +1357,7 @@ async fn finish_dictation(
     inbox: &mut Inbox,
     quit: &mut bool,
 ) -> Option<FailedRecording> {
+    telemetry::mark_release();
     muter.restore();
     if cfg.sound_effects_enabled {
         audio::play_chime(false);
@@ -1191,6 +1367,7 @@ async fn finish_dictation(
     let failed = match rec.recording.stop().await {
         Ok(samples) => {
             let samples = Arc::new(samples);
+            log_recorded(&samples);
             let work = transcribe(
                 data_dir,
                 rec.session,
@@ -1212,13 +1389,24 @@ async fn finish_dictation(
         Err(e) => {
             // Dropping the session cancels it.
             config::log_line(&format!("recording failed: {e:#}"));
+            telemetry::event("record_failed", || json!({ "error": format!("{e:#}") }));
             desktop::notify("Recording failed", &format!("{e:#}"));
             ui.set(State::Idle).await;
             None
         }
     };
     *quit |= inbox.drain();
+    log_ready_for_commands();
     failed
+}
+
+fn log_recorded(samples: &[i16]) {
+    telemetry::event("record_stop", || {
+        json!({
+            "samples": samples.len(),
+            "duration_ms": samples.len() as f64 * 1000.0 / f64::from(HistoryStore::SAMPLE_RATE),
+        })
+    });
 }
 
 #[cfg(test)]

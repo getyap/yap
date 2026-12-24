@@ -2,6 +2,8 @@
 //!
 //! Config lives at `$XDG_CONFIG_HOME/yap/config.json` (`~/.config/yap/config.json`).
 //! History recordings, portal tokens, and logs live under `$XDG_DATA_HOME/yap` (`~/.local/share/yap`).
+//! `YAP_DATA_DIR` replaces both folders, and the autostart one, so that a test run can't reach the
+//! user's own files.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -97,14 +99,53 @@ impl Default for LinuxConfig {
     }
 }
 
+/// Where Yap keeps its files.
+struct Folders {
+    /// `$YAP_DATA_DIR`, which holds everything.
+    own: Option<PathBuf>,
+    /// `$XDG_CONFIG_HOME`
+    config: Option<PathBuf>,
+    /// `$XDG_DATA_HOME`
+    data: Option<PathBuf>,
+}
+
+impl Folders {
+    fn from_vars(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Self {
+        let dir = |name| var(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+        let in_home = |path| dir("HOME").map(|home| home.join(path));
+        Self {
+            own: dir("YAP_DATA_DIR"),
+            config: dir("XDG_CONFIG_HOME").or_else(|| in_home(".config")),
+            data: dir("XDG_DATA_HOME").or_else(|| in_home(".local/share")),
+        }
+    }
+
+    fn current() -> Self {
+        Self::from_vars(|name| std::env::var_os(name))
+    }
+
+    fn config_dir(&self) -> Option<PathBuf> {
+        self.own.clone().or_else(|| Some(self.config.as_ref()?.join("yap")))
+    }
+
+    fn data_dir(&self) -> Option<PathBuf> {
+        self.own.clone().or_else(|| Some(self.data.as_ref()?.join("yap")))
+    }
+
+    fn autostart_dir(&self) -> Option<PathBuf> {
+        Some(self.own.as_ref().or(self.config.as_ref())?.join("autostart"))
+    }
+
+    fn data_home(&self) -> Option<PathBuf> {
+        self.own.clone().or_else(|| self.data.clone())
+    }
+}
+
 /// `$XDG_CONFIG_HOME/yap` (defaults to `~/.config/yap`).
 pub fn config_dir() -> Result<PathBuf> {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-        .ok_or_else(|| anyhow::anyhow!("neither XDG_CONFIG_HOME nor HOME is set"))?;
-    Ok(base.join("yap"))
+    Folders::current()
+        .config_dir()
+        .context("neither XDG_CONFIG_HOME nor HOME is set")
 }
 
 /// `$XDG_CONFIG_HOME/yap/config.json`.
@@ -114,12 +155,16 @@ pub fn config_path() -> Result<PathBuf> {
 
 /// `$XDG_DATA_HOME/yap` (defaults to `~/.local/share/yap`).
 pub fn data_dir() -> Result<PathBuf> {
-    let base = std::env::var_os("XDG_DATA_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
-        .ok_or_else(|| anyhow::anyhow!("neither XDG_DATA_HOME nor HOME is set"))?;
-    Ok(base.join("yap"))
+    Folders::current()
+        .data_dir()
+        .context("neither XDG_DATA_HOME nor HOME is set")
+}
+
+/// `$XDG_DATA_HOME`, where `install.sh --user` puts the launcher entry and icon.
+pub fn data_home() -> Result<PathBuf> {
+    Folders::current()
+        .data_home()
+        .context("neither XDG_DATA_HOME nor HOME is set")
 }
 
 /// `$XDG_DATA_HOME/yap/history`.
@@ -134,12 +179,10 @@ pub fn log_path() -> Result<PathBuf> {
 
 /// `$XDG_CONFIG_HOME/autostart/io.github.mohiwalla.yap.desktop`.
 pub fn autostart_path() -> Result<PathBuf> {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-        .ok_or_else(|| anyhow::anyhow!("neither XDG_CONFIG_HOME nor HOME is set"))?;
-    Ok(base.join("autostart").join(format!("{APP_ID}.desktop")))
+    let dir = Folders::current()
+        .autostart_dir()
+        .context("neither XDG_CONFIG_HOME nor HOME is set")?;
+    Ok(dir.join(format!("{APP_ID}.desktop")))
 }
 
 pub fn load() -> LinuxConfig {
@@ -291,6 +334,31 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_test_folder_replaces_all_of_the_users_folders() {
+        let folders = |vars: &'static [(&str, &str)]| {
+            Folders::from_vars(|name| {
+                let (_, value) = vars.iter().find(|(var, _)| *var == name)?;
+                Some((*value).into())
+            })
+        };
+        let path = |path: &str| Some(PathBuf::from(path));
+
+        let user = folders(&[("HOME", "/home/me"), ("XDG_DATA_HOME", "/data"), ("YAP_DATA_DIR", "")]);
+        assert_eq!(user.config_dir(), path("/home/me/.config/yap"));
+        assert_eq!(user.data_dir(), path("/data/yap"));
+        assert_eq!(user.data_home(), path("/data"));
+        assert_eq!(user.autostart_dir(), path("/home/me/.config/autostart"));
+
+        let test = folders(&[("HOME", "/home/me"), ("XDG_DATA_HOME", "/data"), ("YAP_DATA_DIR", "/t")]);
+        assert_eq!(test.config_dir(), path("/t"));
+        assert_eq!(test.data_dir(), path("/t"));
+        assert_eq!(test.data_home(), path("/t"));
+        assert_eq!(test.autostart_dir(), path("/t/autostart"));
+
+        assert_eq!(folders(&[]).config_dir(), None);
     }
 
     #[test]

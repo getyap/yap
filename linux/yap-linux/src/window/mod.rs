@@ -15,7 +15,7 @@ use anyhow::Result;
 use zbus::fdo::{RequestNameFlags, RequestNameReply};
 
 use crate::backend::desktop;
-use crate::config;
+use crate::{config, telemetry};
 
 const BUS_NAME: &str = "io.github.mohiwalla.yap.Window";
 const PATH: &str = "/io/github/mohiwalla/yap/Window";
@@ -78,6 +78,10 @@ impl Service {
     fn activate(&self, tab: &str) {
         app::ffi::activate_window(normalize_tab(tab));
     }
+
+    fn close(&self) {
+        app::ffi::close_window();
+    }
 }
 
 #[zbus::proxy(
@@ -87,6 +91,27 @@ impl Service {
 )]
 trait Window {
     fn activate(&self, tab: &str) -> zbus::Result<()>;
+    fn close(&self) -> zbus::Result<()>;
+}
+
+/// Closes the window as its close button does. Does nothing without one.
+pub async fn close() -> Result<()> {
+    if is_open().await {
+        let conn = zbus::Connection::session().await?;
+        WindowProxy::new(&conn).await?.close().await?;
+    }
+    Ok(())
+}
+
+/// Called from C++ once the window shows its first page.
+fn log_opened(tab: &str) {
+    telemetry::event("window_opened", || {
+        serde_json::json!({
+            "tab": tab,
+            "open_ms": telemetry::since_process_start().map(telemetry::millis),
+            "rss_kb": telemetry::usage().rss_kb,
+        })
+    });
 }
 
 /// Runs the Qt/Kirigami window, or raises & switches tabs in the existing window.
@@ -106,7 +131,9 @@ pub fn run(initial_tab: &str) -> Result<()> {
 
     cxx_qt::init_crate!(cxx_qt_lib);
     cxx_qt::init_qml_module!("io.github.mohiwalla.yap");
-    match app::ffi::run_window(tab) {
+    let code = app::ffi::run_window(tab);
+    telemetry::event("window_closed", || serde_json::json!({ "code": code }));
+    match code {
         0 => Ok(()),
         code => anyhow::bail!("Yap window exited with code {code}"),
     }

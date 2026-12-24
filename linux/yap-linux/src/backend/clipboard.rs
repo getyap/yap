@@ -14,6 +14,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+use serde_json::json;
 use smithay_client_toolkit::reexports::{
     client::{
         Connection, Dispatch, EventQueue, Proxy, QueueHandle,
@@ -32,6 +33,8 @@ use smithay_client_toolkit::reexports::{
         ext_data_control_source_v1::{self, ExtDataControlSourceV1},
     },
 };
+
+use crate::telemetry::{self, Fault};
 
 const SECRET_HINT: &str = "x-kde-passwordManagerHint";
 const TEXT_TYPES: [&str; 5] = [
@@ -70,6 +73,7 @@ pub struct Lease {
 
 /// Saves the clipboard and places `text` on it ready for `Ctrl+V`.
 pub fn lend(text: &str) -> Result<Lease> {
+    telemetry::check(Fault::ClipboardBusy)?;
     let conn = Connection::connect_to_env().context("connecting to Wayland")?;
     let (globals, mut queue) = registry_queue_init::<State>(&conn)?;
     let qh = queue.handle();
@@ -84,6 +88,7 @@ pub fn lend(text: &str) -> Result<Lease> {
         selection: None,
         sources: HashMap::new(),
         fetched: None,
+        first_fetched: None,
         finished: false,
     };
     queue.roundtrip(&mut state)?;
@@ -114,6 +119,7 @@ pub fn lend(text: &str) -> Result<Lease> {
     let lent = state.offer(&qh, Arc::new(contents));
     dispatch_for(&mut queue, &mut state, SETTLE)?;
     state.fetched = None;
+    state.first_fetched = None;
     Ok(Lease {
         queue,
         state,
@@ -123,6 +129,23 @@ pub fn lend(text: &str) -> Result<Lease> {
 }
 
 impl Lease {
+    /// Tells a test when the text was fetched, and what happens to the old clipboard. It isn't put
+    /// back if something else was copied in the meantime.
+    fn report(&self, restored: bool) {
+        if let Some(first) = self.state.first_fetched {
+            telemetry::note_landed(first);
+        }
+        telemetry::event("clipboard_restored", || {
+            let saved = self.saved.as_deref().map_or(&[][..], Vec::as_slice);
+            json!({
+                "restored": restored,
+                "preserved_bytes": saved.iter().map(|(_, data)| data.len()).sum::<usize>(),
+                "preserved_types": saved.len(),
+                "retries": 0,
+            })
+        });
+    }
+
     /// Waits for an app to fetch the text after `Ctrl+V`, then restores the old clipboard.
     /// Returns `true` if any app fetched the text.
     pub fn give_back(mut self) -> bool {
@@ -130,6 +153,7 @@ impl Lease {
         loop {
             // Cancelled sources are removed, so a missing one means something else was copied.
             if !self.state.sources.contains_key(&self.lent.id()) || self.state.finished {
+                self.report(false);
                 return self.state.fetched.is_some();
             }
             let waited = match self.state.fetched {
@@ -143,6 +167,7 @@ impl Lease {
             }
         }
         let pasted = self.state.fetched.is_some();
+        self.report(true);
         let qh = self.queue.handle();
         *RESTORED.lock().unwrap() = self.saved.clone();
         match self.saved.take() {
@@ -181,6 +206,7 @@ struct State {
     /// Sources still offered to the compositor. Cancelled ones are removed to free their data.
     sources: HashMap<ObjectId, Contents>,
     fetched: Option<Instant>,
+    first_fetched: Option<Instant>,
     finished: bool,
 }
 
@@ -401,7 +427,9 @@ impl Dispatch<ExtDataControlSourceV1, ()> for State {
                     return;
                 };
                 if mime_type != SECRET_HINT {
-                    state.fetched = Some(Instant::now());
+                    let now = Instant::now();
+                    state.fetched = Some(now);
+                    state.first_fetched.get_or_insert(now);
                 }
                 let data = contents.clone();
                 std::thread::spawn(move || write_type(fd, &data, &mime_type));

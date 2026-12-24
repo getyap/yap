@@ -334,12 +334,15 @@ impl Shortcut {
         });
 
         let mut rebound = accel.receive_your_shortcuts_changed().await?;
-        let rebind_task = tokio::spawn(async move {
-            while let Some(signal) = rebound.next().await {
-                if let Ok(args) = signal.args() {
-                    if args.action_id.first().is_some_and(|c| c == COMPONENT) {
-                        if let Some(action) = args.action_id.get(1) {
-                            bindings.send_modify(|b| b.set(action, &args.new_keys));
+        let rebind_task = tokio::spawn({
+            let bindings = bindings.clone();
+            async move {
+                while let Some(signal) = rebound.next().await {
+                    if let Ok(args) = signal.args() {
+                        if args.action_id.first().is_some_and(|c| c == COMPONENT) {
+                            if let Some(action) = args.action_id.get(1) {
+                                bindings.send_modify(|b| b.set(action, &args.new_keys));
+                            }
                         }
                     }
                 }
@@ -347,13 +350,28 @@ impl Shortcut {
         });
 
         accel.do_register(&DISMISS_ID).await?;
+        let dismiss_keys = |bound: &Bindings| -> Vec<(Vec<i32>,)> {
+            const MOD_MASK: i32 = 0x1E00_0000; // Shift | Ctrl | Alt | Meta
+            let mut keys = vec![(vec![ESC],)];
+            for &code in bound.get(PUSH_TO_TALK) {
+                let mods = code & MOD_MASK;
+                if mods != 0 {
+                    let combo = (vec![mods | ESC],);
+                    if !keys.contains(&combo) {
+                        keys.push(combo);
+                    }
+                }
+            }
+            keys
+        };
+        let initial_dismiss = dismiss_keys(&bindings.borrow());
         accel
-            .set_shortcut_keys(&DISMISS_ID, &[(vec![ESC],)], IS_DEFAULT)
+            .set_shortcut_keys(&DISMISS_ID, &initial_dismiss, IS_DEFAULT)
             .await?;
         let initial_shown = *hud_visible.borrow_and_update();
         if initial_shown {
             accel
-                .set_shortcut_keys(&DISMISS_ID, &[(vec![ESC],)], SET_PRESENT)
+                .set_shortcut_keys(&DISMISS_ID, &initial_dismiss, SET_PRESENT | NO_AUTOLOADING)
                 .await?;
         } else {
             accel.set_inactive(&DISMISS_ID).await?;
@@ -361,12 +379,14 @@ impl Shortcut {
 
         let esc_task = tokio::spawn({
             let accel = accel.clone();
+            let bindings = bindings.clone();
             async move {
                 while hud_visible.changed().await.is_ok() {
                     let shown = *hud_visible.borrow_and_update();
                     let res = if shown {
+                        let keys = dismiss_keys(&bindings.borrow());
                         accel
-                            .set_shortcut_keys(&DISMISS_ID, &[(vec![ESC],)], SET_PRESENT)
+                            .set_shortcut_keys(&DISMISS_ID, &keys, SET_PRESENT | NO_AUTOLOADING)
                             .await
                             .map(drop)
                     } else {
@@ -486,6 +506,25 @@ fn handle_signal(
         }
         _ => None,
     }
+}
+
+/// Average time to handle one key press and release of every shortcut, for `yap --bench-components`.
+pub fn time_signals(rounds: u32) -> Duration {
+    let mut state = ShortcutState::default();
+    let started = std::time::Instant::now();
+    for _ in 0..rounds {
+        for shortcut in [PUSH_TO_TALK, HANDS_FREE, PASTE_LAST, DISMISS] {
+            for signal in [ShortcutSignal::Pressed, ShortcutSignal::Released] {
+                std::hint::black_box(handle_signal(
+                    signal,
+                    std::hint::black_box(shortcut),
+                    false,
+                    &mut state,
+                ));
+            }
+        }
+    }
+    started.elapsed() / (rounds * 4)
 }
 
 async fn is_kde(conn: &zbus::Connection) -> bool {

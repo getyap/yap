@@ -6,8 +6,24 @@ namespace YapUI;
 
 public sealed class IpcClient : IDisposable
 {
-    private const string PipeName = "io.github.mohiwalla.yap.ui";
+    private const string DefaultPipeName = "io.github.mohiwalla.yap.ui";
 
+    /// yap.exe sets `YAP_PIPE_NAME` for a companion that belongs to an isolated test instance.
+    public IpcClient() : this(Environment.GetEnvironmentVariable("YAP_PIPE_NAME"))
+    {
+    }
+
+    internal IpcClient(string? pipeName) => _pipeName = ResolvePipeName(pipeName);
+
+    internal static string ResolvePipeName(string? configured)
+    {
+        const string prefix = @"\\.\pipe\";
+        var name = configured?.Trim() ?? "";
+        if (name.StartsWith(prefix, StringComparison.Ordinal)) name = name[prefix.Length..];
+        return name.Length > 0 ? name : DefaultPipeName;
+    }
+
+    private readonly string _pipeName;
     private readonly CancellationTokenSource _cts = new();
     private readonly SemaphoreSlim _writeLock = new(1, 1);
     private NamedPipeClientStream? _pipe;
@@ -24,7 +40,9 @@ public sealed class IpcClient : IDisposable
 
     public void Start()
     {
-        _ = Task.Run(() => RunLoopAsync(_cts.Token));
+        // Read here: by the time the task runs, Dispose() may have disposed _cts.
+        var ct = _cts.Token;
+        _ = Task.Run(() => RunLoopAsync(ct));
     }
 
     private async Task RunLoopAsync(CancellationToken ct)
@@ -35,7 +53,7 @@ public sealed class IpcClient : IDisposable
             {
                 using var pipe = new NamedPipeClientStream(
                     ".",
-                    PipeName,
+                    _pipeName,
                     PipeDirection.InOut,
                     PipeOptions.Asynchronous);
 

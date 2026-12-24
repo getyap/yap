@@ -1,0 +1,3 @@
+# 320 KB, so generated on demand: python3 testing/fixtures/generate_fixtures.py
+bench_10s.wav
+*.part

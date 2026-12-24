@@ -133,8 +133,15 @@ public struct AppConfig: Codable, Equatable, Sendable {
 }
 
 public enum AppPaths {
+    /// `UserDefaults.standard`, or a plist inside `YAP_DATA_DIR` when that is set.
+    public static var defaults: UserDefaults {
+        guard let dir = TestSeams.dataDir else { return .standard }
+        return UserDefaults(suiteName: dir.appendingPathComponent("defaults").path) ?? .standard
+    }
+
     /// `~/Library/Application Support/Yap`
     public static func dataDir(fileManager: FileManager = .default) -> URL {
+        if let override = TestSeams.dataDir { return override }
         let base = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? fileManager.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
         return base.appendingPathComponent("Yap", isDirectory: true)
@@ -142,6 +149,7 @@ public enum AppPaths {
 
     /// One-time migration from legacy `~/Library/Application Support/fishpr` to `Yap`.
     public static func migrateLegacyDataIfNeeded(fileManager: FileManager = .default) {
+        guard TestSeams.dataDir == nil else { return }
         let base = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? fileManager.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
         let newDir = base.appendingPathComponent("Yap", isDirectory: true)

@@ -1,0 +1,338 @@
+{
+  "about": "Limits for evaluate_gate.py. A metric fails if it is missing, above `max`, below `min`, or worse than its baseline by more than both `max_regression_pct` and `noise` (in the metric's unit). `max` is a backstop sized for shared CI machines; the baseline comparison is what catches ordinary regressions. Change a limit only with the reason in its rationale.",
+  "behavior": {
+    "failed": {
+      "max": 0,
+      "rationale": "A replay scenario is something people rely on, so one that fails is a release blocker."
+    },
+    "skipped": {
+      "max": 0,
+      "rationale": "In any suite. A skipped test proves nothing, so it can't count towards a release."
+    },
+    "missing_scenarios": {
+      "max": 0,
+      "rationale": "Every ID in scenarios.json must be reported, or a runner could pass by dropping a hard one."
+    },
+    "cloud_requests_during_local": {
+      "max": 0,
+      "rationale": "Someone who picks an on-device model was promised that audio stays on the computer. Counted by the mock server while its tripwire is armed."
+    },
+    "ui_failed": {
+      "max": 0,
+      "rationale": "The windows must work through the platform's accessibility API, which people with screen readers depend on."
+    },
+    "faults_failed": {
+      "max": 0,
+      "rationale": "Yap must recover from each fault without losing the recording or the clipboard."
+    },
+    "soak_crashes": {
+      "max": 0,
+      "rationale": "One crash in a soak is many a day across everyone who uses Yap."
+    },
+    "soak_failed_dictations": {
+      "max": 0,
+      "rationale": "The soak injects no faults, so every dictation must arrive."
+    }
+  },
+  "soak_minimums": {
+    "smoke": {
+      "dictations": 100,
+      "window_cycles": 20,
+      "rationale": "The macOS cache leak kept about 34 KB per cloud response, several per dictation. 100 dictations grow memory by over 15 MB at that rate, well clear of noise."
+    },
+    "extended": {
+      "dictations": 1000,
+      "window_cycles": 100,
+      "rationale": "Long enough to tell a slow leak of a few KB per dictation from allocator noise."
+    }
+  },
+  "whole_app": {
+    "cold_startup_ms.median": {
+      "unit": "ms",
+      "max": {
+        "macos": 2000,
+        "linux": 1500,
+        "windows": 2000
+      },
+      "min": {
+        "macos": 0.001,
+        "linux": 0.001,
+        "windows": 0.001
+      },
+      "max_regression_pct": 25,
+      "noise": 75,
+      "rationale": "Yap starts at login, next to everything else. Median, because a CI machine's first launch also pays for a cold disk cache."
+    },
+    "idle_rss_mb": {
+      "unit": "MB",
+      "max": {
+        "macos": 150,
+        "linux": 90,
+        "windows": 80
+      },
+      "min": {
+        "macos": 1,
+        "linux": 1,
+        "windows": 1
+      },
+      "max_regression_pct": 15,
+      "noise": 5,
+      "rationale": "Yap sits in the background all day. The macOS limit is higher because AppKit's shared pages count towards RSS."
+    },
+    "idle_cpu_pct": {
+      "unit": "%",
+      "max": {
+        "macos": 1.0,
+        "linux": 1.0,
+        "windows": 1.0
+      },
+      "min": {
+        "macos": 0,
+        "linux": 0,
+        "windows": 0
+      },
+      "max_regression_pct": 50,
+      "noise": 0.5,
+      "rationale": "Idle must mean idle, or laptops lose battery. The old hovered HUD, redrawn at 60 Hz, used about 17%."
+    },
+    "idle_wakeups_per_sec": {
+      "unit": "/s",
+      "max": {
+        "macos": 20,
+        "linux": 20,
+        "windows": 20
+      },
+      "min": {
+        "macos": 0,
+        "linux": 0,
+        "windows": 0
+      },
+      "max_regression_pct": 50,
+      "noise": 5,
+      "rationale": "Wakeups keep the CPU out of deep sleep even at 0% CPU. A 60 Hz loop makes at least 60 a second."
+    },
+    "idle_threads": {
+      "unit": "threads",
+      "max": {
+        "macos": 30,
+        "linux": 10,
+        "windows": 30
+      },
+      "min": {
+        "macos": 1,
+        "linux": 1,
+        "windows": 1
+      },
+      "max_regression_pct": 25,
+      "noise": 2,
+      "rationale": "Linux idles at 4 threads after PR #27, down from 14. macOS and Windows add system pool threads that Yap doesn't control."
+    },
+    "release_to_paste_ms.median": {
+      "unit": "ms",
+      "max": {
+        "macos": 800,
+        "linux": 800,
+        "windows": 800
+      },
+      "min": {
+        "macos": 0.001,
+        "linux": 0.001,
+        "windows": 0.001
+      },
+      "max_regression_pct": 20,
+      "noise": 40,
+      "rationale": "The wait people feel on every dictation. The mock server answers at once, so this is Yap's own share."
+    },
+    "release_to_paste_ms.p95": {
+      "unit": "ms",
+      "max": {
+        "macos": 1500,
+        "linux": 1500,
+        "windows": 1500
+      },
+      "min": {
+        "macos": 0.001,
+        "linux": 0.001,
+        "windows": 0.001
+      },
+      "max_regression_pct": 30,
+      "noise": 80,
+      "rationale": "One dictation in twenty. Catches retries and timers that a median hides."
+    },
+    "release_to_paste_ms.p99": {
+      "unit": "ms",
+      "max": {
+        "macos": 2500,
+        "linux": 2500,
+        "windows": 2500
+      },
+      "min": {
+        "macos": 0.001,
+        "linux": 0.001,
+        "windows": 0.001
+      },
+      "max_regression_pct": 50,
+      "noise": 150,
+      "rationale": "Rare stalls. Loose, because with few iterations it is the single slowest one."
+    },
+    "recording_storage_bytes_per_10s": {
+      "unit": "bytes",
+      "max": {
+        "macos": 45000,
+        "linux": 90000,
+        "windows": 90000
+      },
+      "min": {
+        "macos": 15000,
+        "linux": 70000,
+        "windows": 70000
+      },
+      "max_regression_pct": 10,
+      "noise": 1000,
+      "rationale": "Ten seconds are 320 KB as PCM, about 33 KB as AAC (macOS) and 81 KB as IMA ADPCM. The minimum catches truncated audio."
+    },
+    "leak_growth_mb_per_100_cycles": {
+      "unit": "MB",
+      "max": {
+        "macos": 6,
+        "linux": 6,
+        "windows": 6
+      },
+      "max_regression_pct": 50,
+      "noise": 3,
+      "rationale": "The macOS cache leak grew by at least 15 MB per 100 dictations. Smaller growth is within allocator noise over so few cycles; the soak looks closer."
+    }
+  },
+  "soak": {
+    "smoke": {
+      "rss_growth_mb_per_1000_dictations": {
+        "unit": "MB",
+        "max": {
+          "macos": 50,
+          "linux": 50,
+          "windows": 50
+        },
+        "max_regression_pct": 50,
+        "noise": 25,
+        "rationale": "Extrapolated from about 100 dictations, so 5 MB of real growth reads as 50. The macOS cache leak would read as 150 or more."
+      },
+      "latency_drift_ms": {
+        "unit": "ms",
+        "max": {
+          "macos": 150,
+          "linux": 150,
+          "windows": 150
+        },
+        "max_regression_pct": 50,
+        "noise": 75,
+        "rationale": "Yap must not slow down as it runs. Compares the last quarter of dictations with the first after warm-up."
+      }
+    },
+    "extended": {
+      "rss_growth_mb_per_1000_dictations": {
+        "unit": "MB",
+        "max": {
+          "macos": 8,
+          "linux": 8,
+          "windows": 8
+        },
+        "max_regression_pct": 50,
+        "noise": 4,
+        "rationale": "At 100 dictations a day this is under 1 MB a day, so memory stays reasonable between restarts."
+      },
+      "latency_drift_ms": {
+        "unit": "ms",
+        "max": {
+          "macos": 100,
+          "linux": 100,
+          "windows": 100
+        },
+        "max_regression_pct": 50,
+        "noise": 50,
+        "rationale": "As in the smoke profile, with more samples and so less noise."
+      }
+    }
+  },
+  "components": {
+    "history_list_ms": {
+      "unit": "ms",
+      "max": {
+        "macos": 60,
+        "linux": 60,
+        "windows": 120
+      },
+      "min": {
+        "macos": 0,
+        "linux": 0,
+        "windows": 0
+      },
+      "max_regression_pct": 50,
+      "noise": 5,
+      "rationale": "Runs when the window opens. Past about 100 ms the window feels slow to open. Windows is slower at opening many small files."
+    },
+    "history_latest_ms": {
+      "unit": "ms",
+      "max": {
+        "macos": 15,
+        "linux": 15,
+        "windows": 25
+      },
+      "min": {
+        "macos": 0,
+        "linux": 0,
+        "windows": 0
+      },
+      "max_regression_pct": 50,
+      "noise": 1.5,
+      "rationale": "Runs at startup and for Paste Last, so it must not read the whole History."
+    },
+    "fuzzy_search_1500_ms": {
+      "unit": "ms",
+      "max": {
+        "macos": 16,
+        "linux": 16,
+        "windows": 25
+      },
+      "min": {
+        "macos": 0,
+        "linux": 0,
+        "windows": 0
+      },
+      "max_regression_pct": 50,
+      "noise": 2,
+      "rationale": "Runs on every keystroke in the search box. One 60 Hz frame is 16 ms."
+    },
+    "shortcut_engine_us": {
+      "unit": "µs",
+      "max": {
+        "macos": 5,
+        "linux": 5,
+        "windows": 5
+      },
+      "min": {
+        "macos": 0,
+        "linux": 0,
+        "windows": 0
+      },
+      "max_regression_pct": 50,
+      "noise": 0.5,
+      "rationale": "Runs on every key pressed in any app, and must not be noticeable."
+    },
+    "hud_render_us": {
+      "unit": "µs",
+      "max": {
+        "macos": 5000,
+        "linux": 1000,
+        "windows": 1000
+      },
+      "min": {
+        "macos": 0,
+        "linux": 0,
+        "windows": 0
+      },
+      "max_regression_pct": 50,
+      "noise": 150,
+      "rationale": "Drawn up to 60 times a second while recording. Without the layer cache of PR #27 a frame took 744 µs on a fast desktop, up from 42. macOS draws through AppKit, so its number isn't comparable."
+    }
+  }
+}

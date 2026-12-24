@@ -1,0 +1,33 @@
+<Project>
+  <Import Project="Sdk.props" Sdk="Microsoft.NET.Sdk" />
+
+  <!-- Tests of YapUI's own source files that need neither WinUI, Windows nor NuGet packages.
+       `dotnet test windows/YapUI.Tests` runs them, as does `dotnet run` in this folder. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <RootNamespace>YapUI.Tests</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="../YapUI/FuzzySearch.cs" Link="YapUI/FuzzySearch.cs" />
+    <Compile Include="../YapUI/IpcClient.cs" Link="YapUI/IpcClient.cs" />
+    <Compile Include="../YapUI/Models.cs" Link="YapUI/Models.cs" />
+    <Compile Include="../YapUI/SearchHighlight.cs" Link="YapUI/SearchHighlight.cs" />
+    <Content Include="Golden/*.json" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../../testing/fixtures/scenarios.json" Link="Fixtures/scenarios.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" />
+
+  <!-- Without the Microsoft.NET.Test.Sdk package, `dotnet test` runs nothing and still succeeds. Run
+       the tests instead. This has to come after Sdk.targets, which defines the same target. -->
+  <Target Name="VSTest" DependsOnTargets="Build">
+    <Exec Command="dotnet &quot;$(TargetPath)&quot;" />
+  </Target>
+</Project>

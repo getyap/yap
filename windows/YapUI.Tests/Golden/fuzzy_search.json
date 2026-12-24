@@ -1,0 +1,5868 @@
+[
+  {
+    "query": "prox",
+    "ranges": [
+      [
+        4,
+        8
+      ]
+    ],
+    "score": 114,
+    "text": "The proxy selects this account"
+  },
+  {
+    "query": "gh pr",
+    "ranges": [
+      [
+        9,
+        10
+      ],
+      [
+        12,
+        13
+      ],
+      [
+        16,
+        18
+      ]
+    ],
+    "score": 102,
+    "text": "Open the GitHub PR now"
+  },
+  {
+    "query": "xyz",
+    "ranges": null,
+    "score": null,
+    "text": "proxy"
+  },
+  {
+    "query": "",
+    "ranges": null,
+    "score": null,
+    "text": "anything"
+  },
+  {
+    "query": "run",
+    "ranges": [
+      [
+        13,
+        16
+      ]
+    ],
+    "score": 88,
+    "text": "a brunch and run"
+  },
+  {
+    "query": "shorcut",
+    "ranges": [
+      [
+        8,
+        12
+      ],
+      [
+        13,
+        16
+      ]
+    ],
+    "score": 167,
+    "text": "set the shortcut for it"
+  },
+  {
+    "query": "caf",
+    "ranges": [
+      [
+        3,
+        6
+      ]
+    ],
+    "score": 88,
+    "text": "👍 Café"
+  },
+  {
+    "query": "é",
+    "ranges": null,
+    "score": null,
+    "text": "cafe"
+  },
+  {
+    "query": "istanbul",
+    "ranges": [
+      [
+        8,
+        16
+      ]
+    ],
+    "score": 218,
+    "text": "Trip to İstanbul"
+  },
+  {
+    "query": "会議は",
+    "ranges": [
+      [
+        3,
+        6
+      ]
+    ],
+    "score": 56,
+    "text": "明日の会議は何時"
+  },
+  {
+    "query": "👍",
+    "ranges": [
+      [
+        3,
+        5
+      ]
+    ],
+    "score": 36,
+    "text": "ok 👍 done"
+  },
+  {
+    "query": "नमस्ते",
+    "ranges": [
+      [
+        4,
+        10
+      ]
+    ],
+    "score": 166,
+    "text": "अरे नमस्ते दोस्त"
+  },
+  {
+    "query": "b",
+    "ranges": [
+      [
+        3,
+        4
+      ]
+    ],
+    "score": 36,
+    "text": "a\r\nb"
+  },
+  {
+    "query": "dply",
+    "ranges": [
+      [
+        9,
+        10
+      ],
+      [
+        11,
+        13
+      ],
+      [
+        14,
+        15
+      ]
+    ],
+    "score": 82,
+    "text": "And then deploy it."
+  },
+  {
+    "query": "wensday",
+    "ranges": [
+      [
+        14,
+        16
+      ],
+      [
+        17,
+        18
+      ],
+      [
+        19,
+        23
+      ]
+    ],
+    "score": 148,
+    "text": "Let's meet on Wednesday."
+  },
+  {
+    "query": "AAd/",
+    "ranges": null,
+    "score": null,
+    "text": "é.-1ecx1éé eé xé.1xdcéxxBe"
+  },
+  {
+    "query": "xaa",
+    "ranges": [
+      [
+        0,
+        1
+      ],
+      [
+        4,
+        5
+      ],
+      [
+        8,
+        9
+      ]
+    ],
+    "score": 68,
+    "text": "xBAéa-é aec-cdaaAc"
+  },
+  {
+    "query": "aabxa",
+    "ranges": [
+      [
+        13,
+        15
+      ],
+      [
+        16,
+        17
+      ],
+      [
+        19,
+        21
+      ]
+    ],
+    "score": 91,
+    "text": "-..-/ed dcedBaa babxaac/Aca c -aa/.de"
+  },
+  {
+    "query": "a- //",
+    "ranges": [
+      [
+        6,
+        8
+      ],
+      [
+        10,
+        12
+      ]
+    ],
+    "score": 96,
+    "text": "1bA d.A-da//acx-Ae.c d c/ Aa /eeaé a aaA"
+  },
+  {
+    "query": " A",
+    "ranges": [
+      [
+        11,
+        12
+      ]
+    ],
+    "score": 34,
+    "text": "d-BaBeA ee-a/éAc c /d-/x-  "
+  },
+  {
+    "query": ".eBcd ",
+    "ranges": null,
+    "score": null,
+    "text": "eeéc aa bée/aaé.a"
+  },
+  {
+    "query": "x ",
+    "ranges": [
+      [
+        5,
+        6
+      ]
+    ],
+    "score": 36,
+    "text": "AAAa x-.ac.  é-/.eé/dc eAc"
+  },
+  {
+    "query": "b A",
+    "ranges": [
+      [
+        17,
+        18
+      ],
+      [
+        20,
+        21
+      ]
+    ],
+    "score": 48,
+    "text": "AaAbee ../c/cAaa béca .cx/é"
+  },
+  {
+    "query": "aB ",
+    "ranges": [
+      [
+        3,
+        4
+      ],
+      [
+        6,
+        7
+      ]
+    ],
+    "score": 38,
+    "text": "xbBab B a"
+  },
+  {
+    "query": "Ba",
+    "ranges": [
+      [
+        11,
+        13
+      ]
+    ],
+    "score": 62,
+    "text": "  xBééaa.a baéca aBAbd1é a/ééBxx"
+  },
+  {
+    "query": "Ba",
+    "ranges": [
+      [
+        14,
+        15
+      ],
+      [
+        16,
+        17
+      ]
+    ],
+    "score": 56,
+    "text": "/cAA/ac.b/-cA.b.A/aA1BB/aB1"
+  },
+  {
+    "query": "BB c",
+    "ranges": [
+      [
+        12,
+        13
+      ],
+      [
+        20,
+        22
+      ]
+    ],
+    "score": 73,
+    "text": "e.ae1b a/cé béxaxé-aBcc/1a1eBdabébéa."
+  },
+  {
+    "query": "é",
+    "ranges": [
+      [
+        7,
+        8
+      ]
+    ],
+    "score": 36,
+    "text": "dB-db- écéeacBA1Aa AA."
+  },
+  {
+    "query": "A",
+    "ranges": [
+      [
+        12,
+        13
+      ]
+    ],
+    "score": 36,
+    "text": "beccabaé-da Axc A /dé Bbé-c1."
+  },
+  {
+    "query": "a",
+    "ranges": [
+      [
+        8,
+        9
+      ]
+    ],
+    "score": 30,
+    "text": "ca/ db-éA/beéBAeb"
+  },
+  {
+    "query": "d-bxa",
+    "ranges": null,
+    "score": null,
+    "text": "d ea/Bd ABx//e/badaéBc1/axéa.b B/-AAA "
+  },
+  {
+    "query": "1",
+    "ranges": [
+      [
+        23,
+        24
+      ]
+    ],
+    "score": 30,
+    "text": " a  da.dcAaBx/Ba bdacbx1"
+  },
+  {
+    "query": " 1d",
+    "ranges": [
+      [
+        15,
+        17
+      ]
+    ],
+    "score": 53,
+    "text": "a/cxa1/dé bBa.B1dae a.aeaeaééé/ "
+  },
+  {
+    "query": "b",
+    "ranges": [
+      [
+        33,
+        34
+      ]
+    ],
+    "score": 30,
+    "text": "édéa AAééexABA x. .AA .eaacd-AdéaB.1"
+  },
+  {
+    "query": "/a/",
+    "ranges": [
+      [
+        0,
+        1
+      ],
+      [
+        2,
+        3
+      ],
+      [
+        4,
+        5
+      ]
+    ],
+    "score": 82,
+    "text": "/ a /ea/-c. ééxc-.é-a xé/éxAB AAé"
+  },
+  {
+    "query": "B",
+    "ranges": [
+      [
+        3,
+        4
+      ]
+    ],
+    "score": 34,
+    "text": "  -B1B1cé-d .bée"
+  },
+  {
+    "query": "e1A",
+    "ranges": [
+      [
+        8,
+        11
+      ]
+    ],
+    "score": 84,
+    "text": "e11a.dx.e1A-cbx"
+  },
+  {
+    "query": " A",
+    "ranges": [
+      [
+        15,
+        16
+      ]
+    ],
+    "score": 34,
+    "text": "dbaé/ba/.cbBae.aBB.1aAeeéa. c -cBe"
+  },
+  {
+    "query": " b",
+    "ranges": [
+      [
+        18,
+        19
+      ]
+    ],
+    "score": 34,
+    "text": "éaa-cAba ed xbAé..Bca.b./"
+  },
+  {
+    "query": "x",
+    "ranges": [
+      [
+        38,
+        39
+      ]
+    ],
+    "score": 34,
+    "text": "abeé-  - dAAdb /ccAc/1x/a-. /beéc/ c/-x"
+  },
+  {
+    "query": "-1 e",
+    "ranges": null,
+    "score": null,
+    "text": "/Bea-ddebac1éAé b1AAdA "
+  },
+  {
+    "query": "a",
+    "ranges": [
+      [
+        9,
+        10
+      ]
+    ],
+    "score": 36,
+    "text": "-xbBdcaé aea"
+  },
+  {
+    "query": "éé1",
+    "ranges": [
+      [
+        27,
+        28
+      ],
+      [
+        31,
+        33
+      ]
+    ],
+    "score": 70,
+    "text": " x d1aB1Aa  beB/- e. Aba.d é .aé1x11A xé"
+  },
+  {
+    "query": "/A e ",
+    "ranges": [
+      [
+        14,
+        16
+      ],
+      [
+        18,
+        19
+      ]
+    ],
+    "score": 74,
+    "text": "aBa1d/./ bé A /a.1e A/xbaé xé.eéb"
+  },
+  {
+    "query": ".1",
+    "ranges": [
+      [
+        18,
+        20
+      ]
+    ],
+    "score": 41,
+    "text": "a éddc-BAeaa-Baxec.1eéa-A BbaéB1  -xc1"
+  },
+  {
+    "query": "1xcx.a",
+    "ranges": null,
+    "score": null,
+    "text": "1a  ac-  -x éBb a1aB"
+  },
+  {
+    "query": " b",
+    "ranges": [
+      [
+        16,
+        17
+      ]
+    ],
+    "score": 34,
+    "text": "a-aA-Ae1a1aa-1e/B-aba/acc1x1dBdaa/-1.A"
+  },
+  {
+    "query": "a",
+    "ranges": [
+      [
+        0,
+        1
+      ]
+    ],
+    "score": 36,
+    "text": "a.1 .x1/-."
+  },
+  {
+    "query": " x.",
+    "ranges": [
+      [
+        2,
+        3
+      ],
+      [
+        4,
+        5
+      ]
+    ],
+    "score": 38,
+    "text": "aéx..dB-- /a- ebabéad aBe  caA./cbx/e"
+  },
+  {
+    "query": "B",
+    "ranges": [
+      [
+        0,
+        1
+      ]
+    ],
+    "score": 36,
+    "text": "Bbxc . /.dBa1 b..aeéBB/   de.cxab-"
+  },
+  {
+    "query": " A",
+    "ranges": [
+      [
+        15,
+        16
+      ]
+    ],
+    "score": 36,
+    "text": " cbAéc1-1Ax  B ae.Ab.B/a-./  a/d.eAa A"
+  },
+  {
+    "query": " éB",
+    "ranges": [
+      [
+        6,
+        8
+      ]
+    ],
+    "score": 39,
+    "text": "Bd-1aaéBxbé.aBaé1   "
+  },
+  {
+    "query": "c",
+    "ranges": [
+      [
+        24,
+        25
+      ]
+    ],
+    "score": 34,
+    "text": ".BaxaA é dB  ebA A/d.Aa-cA.  aéb/ dd "
+  },
+  {
+    "query": "a",
+    "ranges": [
+      [
+        7,
+        8
+      ]
+    ],
+    "score": 34,
+    "text": " . -1a-aadaéB1"
+  },
+  {
+    "query": "e   é",
+    "ranges": [
+      [
+        15,
+        16
+      ],
+      [
+        17,
+        18
+      ]
+    ],
+    "score": 58,
+    "text": "x/xax// ca B-e e-écBc .B e"
+  },
+  {
+    "query": "-aABxe",
+    "ranges": null,
+    "score": null,
+    "text": "Ba.b--é a .Aaa-A"
+  },
+  {
+    "query": "A",
+    "ranges": [
+      [
+        12,
+        13
+      ]
+    ],
+    "score": 36,
+    "text": "ed ca.B-A1a a.x a-déaBB.11-cab dA/deb"
+  },
+  {
+    "query": "11.b ",
+    "ranges": [
+      [
+        13,
+        14
+      ],
+      [
+        18,
+        19
+      ],
+      [
+        25,
+        27
+      ]
+    ],
+    "score": 80,
+    "text": ". A 1bBB Bd-x1c- é1-BeB-e.b1dxa-cx"
+  },
+  {
+    "query": "b",
+    "ranges": [
+      [
+        12,
+        13
+      ]
+    ],
+    "score": 36,
+    "text": "x1Ac-.de a  Bcéaeebx.aBA.-/1Béa1éc//"
+  },
+  {
+    "query": "1Ab",
+    "ranges": [
+      [
+        5,
+        6
+      ],
+      [
+        8,
+        9
+      ],
+      [
+        16,
+        17
+      ]
+    ],
+    "score": 69,
+    "text": " . c-1.-Axé/ d.cB.edaaxAbbéB-AB"
+  },
+  {
+    "query": " ",
+    "ranges": null,
+    "score": null,
+    "text": "b.A ed  x11dABc- abA -B/Bb  e/aa- xb "
+  },
+  {
+    "query": "d",
+    "ranges": [
+      [
+        9,
+        10
+      ]
+    ],
+    "score": 36,
+    "text": "xa béxxx d 1  /a1b"
+  },
+  {
+    "query": " a",
+    "ranges": [
+      [
+        0,
+        1
+      ]
+    ],
+    "score": 36,
+    "text": "A1a BééébxaéacAaBé/Bé/dB/a-d"
+  },
+  {
+    "query": " B/",
+    "ranges": [
+      [
+        7,
+        8
+      ],
+      [
+        15,
+        16
+      ]
+    ],
+    "score": 41,
+    "text": "cxac--/Bxaeca a/ a-e1A .AcB  exb/A/  .1"
+  },
+  {
+    "query": "A",
+    "ranges": [
+      [
+        21,
+        22
+      ]
+    ],
+    "score": 34,
+    "text": "Baeéc -e-- b -b x-bc.a-/ 1"
+  },
+  {
+    "query": "/b/c-A",
+    "ranges": null,
+    "score": null,
+    "text": "ca/--A/-é1xé"
+  },
+  {
+    "query": "a",
+    "ranges": [
+      [
+        2,
+        3
+      ]
+    ],
+    "score": 30,
+    "text": "BeAB/bc /d.c"
+  },
+  {
+    "query": "c",
+    "ranges": [
+      [
+        2,
+        3
+      ]
+    ],
+    "score": 36,
+    "text": "- c .é a.. x. aA /  /-"
+  },
+  {
+    "query": "Aex ",
+    "ranges": [
+      [
+        7,
+        9
+      ],
+      [
+        10,
+        11
+      ]
+    ],
+    "score": 84,
+    "text": "B.aBbc ae/x"
+  },
+  {
+    "query": "A",
+    "ranges": [
+      [
+        7,
+        8
+      ]
+    ],
+    "score": 34,
+    "text": "Bd/déa-Acae é -1 c-"
+  },
+  {
+    "query": "eBc",
+    "ranges": null,
+    "score": null,
+    "text": "b-éb/ac "
+  },
+  {
+    "query": " a.1-",
+    "ranges": [
+      [
+        5,
+        6
+      ],
+      [
+        11,
+        12
+      ],
+      [
+        16,
+        17
+      ],
+      [
+        18,
+        19
+      ]
+    ],
+    "score": 93,
+    "text": "1BdA-A- /x .aB-a1 -dc.1dB-1é d.A"
+  },
+  {
+    "query": "e",
+    "ranges": [
+      [
+        16,
+        17
+      ]
+    ],
+    "score": 36,
+    "text": "c/ béad/a dd1xc eBe"
+  },
+  {
+    "query": "é",
+    "ranges": [
+      [
+        0,
+        1
+      ]
+    ],
+    "score": 36,
+    "text": "ébx/aéa .e dé-d1"
+  },
+  {
+    "query": "é",
+    "ranges": [
+      [
+        1,
+        2
+      ]
+    ],
+    "score": 34,
+    "text": "/éabBédéaA/ecaa 11-dx 1addé/./1bdBcxA-é"
+  },
+  {
+    "query": "1// Aé",
+    "ranges": null,
+    "score": null,
+    "text": "éc /-Ad-- 11 é bd .a bAAb/é--/béB. /A"
+  },
+  {
+    "query": "é",
+    "ranges": [
+      [
+        12,
+        13
+      ]
+    ],
+    "score": 36,
+    "text": "1 xaa-1B bb éxe-"
+  },
+  {
+    "query": "ca",
+    "ranges": [
+      [
+        5,
+        6
+      ],
+      [
+        8,
+        9
+      ]
+    ],
+    "score": 38,
+    "text": " /ba1cd axaé  axA "
+  },
+  {
+    "query": "d",
+    "ranges": [
+      [
+        1,
+        2
+      ]
+    ],
+    "score": 34,
+    "text": "-daé x-/"
+  },
+  {
+    "query": "ec",
+    "ranges": [
+      [
+        6,
+        7
+      ],
+      [
+        10,
+        11
+      ]
+    ],
+    "score": 54,
+    "text": " .b1d.eeB/c1Be/1 a B deé.c.a- a.a"
+  },
+  {
+    "query": "-b.",
+    "ranges": null,
+    "score": null,
+    "text": "/déb/be"
+  },
+  {
+    "query": "c",
+    "ranges": [
+      [
+        16,
+        17
+      ]
+    ],
+    "score": 34,
+    "text": "x-aab bba/ b Aé/céc-aéA1 bd1.1B"
+  },
+  {
+    "query": "e1",
+    "ranges": [
+      [
+        8,
+        9
+      ],
+      [
+        10,
+        11
+      ]
+    ],
+    "score": 38,
+    "text": "A d aa.ée-1-"
+  },
+  {
+    "query": "A",
+    "ranges": [
+      [
+        5,
+        6
+      ]
+    ],
+    "score": 34,
+    "text": "d- 1/AeéceéA "
+  },
+  {
+    "query": "d",
+    "ranges": [
+      [
+        0,
+        1
+      ]
+    ],
+    "score": 36,
+    "text": "dbacBAbxc"
+  },
+  {
+    "query": "Bx-e",
+    "ranges": null,
+    "score": null,
+    "text": "éa 1Bbxé"
+  },
+  {
+    "query": "a ",
+    "ranges": [
+      [
+        1,
+        2
+      ]
+    ],
+    "score": 34,
+    "text": "/A-1/.baBc1bexdaAA-adéc "
+  },
+  {
+    "query": "a1a",
+    "ranges": [
+      [
+        5,
+        6
+      ],
+      [
+        13,
+        15
+      ]
+    ],
+    "score": 71,
+    "text": "aabA/aabxee-e1AaAd1eeaee1.é.-aaedaB/éx.b"
+  },
+  {
+    "query": " a",
+    "ranges": [
+      [
+        12,
+        13
+      ]
+    ],
+    "score": 34,
+    "text": "BxA B -B/bx-Abac1x-x.b"
+  },
+  {
+    "query": "-B",
+    "ranges": [
+      [
+        5,
+        6
+      ],
+      [
+        13,
+        14
+      ]
+    ],
+    "score": 52,
+    "text": "1.A  -/ é1ba.B/"
+  },
+  {
+    "query": "A a a/",
+    "ranges": [
+      [
+        4,
+        5
+      ],
+      [
+        7,
+        9
+      ],
+      [
+        18,
+        19
+      ]
+    ],
+    "score": 83,
+    "text": "/bcxAB aaé1 e-ea d/beB x aeBa-"
+  },
+  {
+    "query": "Baa",
+    "ranges": [
+      [
+        3,
+        6
+      ]
+    ],
+    "score": 76,
+    "text": "e.cBaA/. bBcaBA ddBe1/aacc.éB e é é"
+  },
+  {
+    "query": "a",
+    "ranges": [
+      [
+        20,
+        21
+      ]
+    ],
+    "score": 36,
+    "text": ".éBx /1/cadé/écaxa  Aa1dé BbBBa-Aéaa"
+  },
+  {
+    "query": "1",
+    "ranges": [
+      [
+        20,
+        21
+      ]
+    ],
+    "score": 34,
+    "text": "-x1b/b1da1ébA  b x/-1éAdA//ax cb B "
+  },
+  {
+    "query": "a",
+    "ranges": [
+      [
+        7,
+        8
+      ]
+    ],
+    "score": 30,
+    "text": "x/ é1cbA"
+  },
+  {
+    "query": "b.a",
+    "ranges": null,
+    "score": null,
+    "text": "be  é /é1dA/ .//  x-..A11.BAb eAB"
+  },
+  {
+    "query": "d.",
+    "ranges": [
+      [
+        10,
+        11
+      ],
+      [
+        12,
+        13
+      ]
+    ],
+    "score": 49,
+    "text": ".B Bée-ea dB.baa déxAxabéd 1caae b"
+  },
+  {
+    "query": "- ",
+    "ranges": [
+      [
+        0,
+        1
+      ]
+    ],
+    "score": 36,
+    "text": "-xxdéd.-"
+  },
+  {
+    "query": "B",
+    "ranges": [
+      [
+        20,
+        21
+      ]
+    ],
+    "score": 30,
+    "text": "1  éec.Aa-AAaxéaea-aBcd-A1b- /"
+  },
+  {
+    "query": "b",
+    "ranges": [
+      [
+        6,
+        7
+      ]
+    ],
+    "score": 34,
+    "text": "/édae-bé."
+  },
+  {
+    "query": "a",
+    "ranges": [
+      [
+        5,
+        6
+      ]
+    ],
+    "score": 36,
+    "text": "é  e AéaaéaB-a"
+  },
+  {
+    "query": "a",
+    "ranges": [
+      [
+        0,
+        1
+      ]
+    ],
+    "score": 36,
+    "text": "A/céc1c1aeccé.béa/b/BB aAed"
+  },
+  {
+    "query": "-",
+    "ranges": [
+      [
+        24,
+        25
+      ]
+    ],
+    "score": 34,
+    "text": "xxcab b1/e//b1.aaé1de/ .-dé.b"
+  },
+  {
+    "query": " BA1",
+    "ranges": [
+      [
+        23,
+        24
+      ],
+      [
+        26,
+        27
+      ],
+      [
+        33,
+        34
+      ]
+    ],
+    "score": 70,
+    "text": "Aa.é./e-ébd BédBdx x AaB/ AdAaA  1c é/dc"
+  },
+  {
+    "query": "edax",
+    "ranges": [
+      [
+        6,
+        8
+      ],
+      [
+        9,
+        10
+      ],
+      [
+        12,
+        13
+      ]
+    ],
+    "score": 104,
+    "text": "a/Aac.ed aa x1/ce A"
+  },
+  {
+    "query": "A.1",
+    "ranges": [
+      [
+        25,
+        27
+      ],
+      [
+        30,
+        31
+      ]
+    ],
+    "score": 56,
+    "text": "ebéBbab1  /A1xBxc/cxae-/xa. /-1c1 ed/ba"
+  },
+  {
+    "query": "dd",
+    "ranges": [
+      [
+        1,
+        2
+      ],
+      [
+        5,
+        6
+      ]
+    ],
+    "score": 54,
+    "text": "-déb/d.c/da bcaA ax1c -a/e-"
+  },
+  {
+    "query": "x/",
+    "ranges": [
+      [
+        16,
+        17
+      ],
+      [
+        23,
+        24
+      ]
+    ],
+    "score": 54,
+    "text": "-.aa11-aabb eB/ xcceeA /c.- d"
+  },
+  {
+    "query": "-a",
+    "ranges": [
+      [
+        0,
+        2
+      ]
+    ],
+    "score": 62,
+    "text": "-aéebAea/"
+  },
+  {
+    "query": "é-",
+    "ranges": [
+      [
+        2,
+        3
+      ],
+      [
+        5,
+        6
+      ]
+    ],
+    "score": 46,
+    "text": "1/é.B- Aaad.BaAeeA/a ad -/ba1BaBd "
+  },
+  {
+    "query": "éae",
+    "ranges": null,
+    "score": null,
+    "text": "d/1e-1xec-bx"
+  },
+  {
+    "query": "B A",
+    "ranges": [
+      [
+        7,
+        9
+      ]
+    ],
+    "score": 59,
+    "text": "ae  d.-BAbd--"
+  },
+  {
+    "query": " B",
+    "ranges": [
+      [
+        7,
+        8
+      ]
+    ],
+    "score": 34,
+    "text": "//abbA.Bd.AdaaéxxbbB  .--- a-b/1/"
+  },
+  {
+    "query": "-",
+    "ranges": [
+      [
+        24,
+        25
+      ]
+    ],
+    "score": 36,
+    "text": "ad/- bd/. a édx/ a  b-a -xéA.abaeéA1 1c"
+  },
+  {
+    "query": "/",
+    "ranges": [
+      [
+        23,
+        24
+      ]
+    ],
+    "score": 34,
+    "text": " xe.ébxb/ bBxB-.A/ae/b-/1é1c b."
+  },
+  {
+    "query": "-ex",
+    "ranges": null,
+    "score": null,
+    "text": "bBé./x1-aBbéxdxA  aé.é e 1"
+  },
+  {
+    "query": "b ",
+    "ranges": [
+      [
+        0,
+        1
+      ]
+    ],
+    "score": 36,
+    "text": "B-eé1d/1a1dd. eéa"
+  },
+  {
+    "query": "aaa1",
+    "ranges": [
+      [
+        4,
+        7
+      ],
+      [
+        11,
+        12
+      ]
+    ],
+    "score": 101,
+    "text": "c/B-aaaaaAa1éA-xx 1/aB1é/xéxe"
+  },
+  {
+    "query": "A ",
+    "ranges": [
+      [
+        0,
+        1
+      ]
+    ],
+    "score": 36,
+    "text": "aBbbb/b1.c"
+  },
+  {
+    "query": " A ",
+    "ranges": [
+      [
+        10,
+        11
+      ]
+    ],
+    "score": 30,
+    "text": "BB-/dé  cbA1"
+  },
+  {
+    "query": "d",
+    "ranges": null,
+    "score": null,
+    "text": "11Béé"
+  },
+  {
+    "query": " a",
+    "ranges": [
+      [
+        0,
+        1
+      ]
+    ],
+    "score": 36,
+    "text": "A/é c/edx1.a/Baéa cc1éceA"
+  },
+  {
+    "query": ".-",
+    "ranges": [
+      [
+        12,
+        14
+      ]
+    ],
+    "score": 41,
+    "text": "dxdd-aeé-d c.- "
+  },
+  {
+    "query": "d",
+    "ranges": [
+      [
+        9,
+        10
+      ]
+    ],
+    "score": 34,
+    "text": "eéx aab.-dacéc-cda"
+  },
+  {
+    "query": "ea",
+    "ranges": [
+      [
+        10,
+        12
+      ]
+    ],
+    "score": 39,
+    "text": " dAac. B xeAaAx/-d.dBBé.x-d xc Ac"
+  },
+  {
+    "query": "xce",
+    "ranges": null,
+    "score": null,
+    "text": "."
+  },
+  {
+    "query": "a",
+    "ranges": [
+      [
+        0,
+        1
+      ]
+    ],
+    "score": 36,
+    "text": "A-exeé  1.ba/c a/aBaé1Ax // /eddé/B ab /"
+  },
+  {
+    "query": "d a",
+    "ranges": [
+      [
+        9,
+        10
+      ],
+      [
+        16,
+        17
+      ]
+    ],
+    "score": 53,
+    "text": " BAé11e1 d1ada..abA"
+  },
+  {
+    "query": "ca",
+    "ranges": [
+      [
+        2,
+        3
+      ],
+      [
+        9,
+        10
+      ]
+    ],
+    "score": 53,
+    "text": "e c.1AB-/aa/-éd/a--B1"
+  },
+  {
+    "query": "BacA",
+    "ranges": [
+      [
+        18,
+        19
+      ],
+      [
+        22,
+        23
+      ],
+      [
+        24,
+        25
+      ],
+      [
+        29,
+        30
+      ]
+    ],
+    "score": 92,
+    "text": "aA.é/aba.a. aébb/dBxa.a ceda.a a"
+  },
+  {
+    "query": "x",
+    "ranges": [
+      [
+        0,
+        1
+      ]
+    ],
+    "score": 36,
+    "text": "xa a/Aaé .eeAeexa.aaxéc-bbAaé éaa"
+  },
+  {
+    "query": "a é ",
+    "ranges": [
+      [
+        7,
+        8
+      ],
+      [
+        10,
+        11
+      ]
+    ],
+    "score": 42,
+    "text": "//éeadéA/cédbAbcde"
+  },
+  {
+    "query": "b.    ",
+    "ranges": [
+      [
+        8,
+        9
+      ],
+      [
+        11,
+        12
+      ]
+    ],
+    "score": 42,
+    "text": "b/ é aeeB/A.-e xéa"
+  },
+  {
+    "query": "A",
+    "ranges": [
+      [
+        0,
+        1
+      ]
+    ],
+    "score": 36,
+    "text": "addédb.A.b-é11c..--A-cé1B-b-.A "
+  },
+  {
+    "query": "A",
+    "ranges": [
+      [
+        2,
+        3
+      ]
+    ],
+    "score": 34,
+    "text": "d-axcba.a 1-bb-/e"
+  },
+  {
+    "query": "e./",
+    "ranges": null,
+    "score": null,
+    "text": "   . dbaa1B-b aec..da -adAb"
+  },
+  {
+    "query": "xa",
+    "ranges": [
+      [
+        4,
+        5
+      ],
+      [
+        6,
+        7
+      ]
+    ],
+    "score": 56,
+    "text": ".xc xxA é/deexBé-d - aaBb/Béxéé"
+  },
+  {
+    "query": ". ",
+    "ranges": [
+      [
+        10,
+        11
+      ]
+    ],
+    "score": 36,
+    "text": "aeb.d aca ..ca.Aeabé-x.d "
+  },
+  {
+    "query": "bac. ",
+    "ranges": [
+      [
+        18,
+        19
+      ],
+      [
+        20,
+        21
+      ],
+      [
+        26,
+        27
+      ],
+      [
+        29,
+        30
+      ]
+    ],
+    "score": 88,
+    "text": " bABcé- 1.b  -xbA/b Aaabdace .AeAdAd-a- "
+  },
+  {
+    "query": " ac1",
+    "ranges": [
+      [
+        13,
+        14
+      ],
+      [
+        18,
+        19
+      ],
+      [
+        22,
+        23
+      ]
+    ],
+    "score": 62,
+    "text": "ccbA- -é-Bax.A.xéacb-é1.ex1d-cdbé111a"
+  },
+  {
+    "query": "Bdb/",
+    "ranges": null,
+    "score": null,
+    "text": "  cbeB..dae"
+  },
+  {
+    "query": "a",
+    "ranges": [
+      [
+        1,
+        2
+      ]
+    ],
+    "score": 36,
+    "text": " aéxaxa "
+  },
+  {
+    "query": "c",
+    "ranges": [
+      [
+        10,
+        11
+      ]
+    ],
+    "score": 34,
+    "text": "a/deaa.A /c-bA-aaa /BAexa-xA eedx abxA."
+  },
+  {
+    "query": "A",
+    "ranges": [
+      [
+        0,
+        1
+      ]
+    ],
+    "score": 36,
+    "text": "a./éd "
+  },
+  {
+    "query": "AbA B",
+    "ranges": [
+      [
+        0,
+        1
+      ],
+      [
+        10,
+        11
+      ],
+      [
+        12,
+        13
+      ],
+      [
+        14,
+        15
+      ]
+    ],
+    "score": 87,
+    "text": "Aaéccéec1éb a B1dA-c1-xéaA"
+  },
+  {
+    "query": "xc",
+    "ranges": null,
+    "score": null,
+    "text": "/becb / a"
+  },
+  {
+    "query": "d",
+    "ranges": [
+      [
+        2,
+        3
+      ]
+    ],
+    "score": 34,
+    "text": "é.dABb. xdc1aAc /acdaadaa"
+  },
+  {
+    "query": "a",
+    "ranges": [
+      [
+        15,
+        16
+      ]
+    ],
+    "score": 36,
+    "text": "ex.BéBx.Aeéd/B adBa"
+  },
+  {
+    "query": "a",
+    "ranges": [
+      [
+        1,
+        2
+      ]
+    ],
+    "score": 34,
+    "text": ".Adcc éc/dBdc.e /d  d-B"
+  },
+  {
+    "query": "a",
+    "ranges": [
+      [
+        12,
+        13
+      ]
+    ],
+    "score": 36,
+    "text": "dBeabB-abcb a/A/cxaxBaBddb cx./exeB"
+  },
+  {
+    "query": " ee/Bx",
+    "ranges": null,
+    "score": null,
+    "text": "x/é -b/1aé 1bae/a"
+  },
+  {
+    "query": "B ",
+    "ranges": [
+      [
+        3,
+        4
+      ]
+    ],
+    "score": 34,
+    "text": "éé-bdAAbbéd"
+  },
+  {
+    "query": " cb ",
+    "ranges": [
+      [
+        10,
+        11
+      ],
+      [
+        17,
+        18
+      ]
+    ],
+    "score": 49,
+    "text": ".Bccada b-ce  a.aBéAad-Adb/.b  éaa-A-"
+  },
+  {
+    "query": "ea",
+    "ranges": [
+      [
+        13,
+        15
+      ]
+    ],
+    "score": 39,
+    "text": "  é Aé1céBc-BeA"
+  },
+  {
+    "query": "B",
+    "ranges": [
+      [
+        6,
+        7
+      ]
+    ],
+    "score": 34,
+    "text": ".aa. /BAaBb/.1 abdbAa"
+  },
+  {
+    "query": "d.//éb",
+    "ranges": null,
+    "score": null,
+    "text": " bda-bé-é// Abbdc Bébxc- ddbabéx"
+  },
+  {
+    "query": "c",
+    "ranges": [
+      [
+        30,
+        31
+      ]
+    ],
+    "score": 36,
+    "text": "eAbb  .Bb1ea /-BeAA/Bécbb-.Be ce B/e"
+  },
+  {
+    "query": "d",
+    "ranges": [
+      [
+        0,
+        1
+      ]
+    ],
+    "score": 36,
+    "text": "daxexxxa1cédABbex1b1dd"
+  },
+  {
+    "query": "B-a a",
+    "ranges": [
+      [
+        9,
+        10
+      ],
+      [
+        12,
+        13
+      ],
+      [
+        14,
+        16
+      ]
+    ],
+    "score": 91,
+    "text": "B1 aA éBaBAb- aAé/é"
+  },
+  {
+    "query": "/",
+    "ranges": [
+      [
+        8,
+        9
+      ]
+    ],
+    "score": 36,
+    "text": "axB1..b /aé- éeae. a cdxé-é-"
+  },
+  {
+    "query": " eBé1",
+    "ranges": null,
+    "score": null,
+    "text": "ae1x. //a cB..é B   A1/d"
+  },
+  {
+    "query": "a 1d",
+    "ranges": [
+      [
+        2,
+        3
+      ],
+      [
+        4,
+        5
+      ],
+      [
+        6,
+        7
+      ]
+    ],
+    "score": 81,
+    "text": "  A 1.d- Bbeead ex-caa adAéab"
+  },
+  {
+    "query": " -  Be",
+    "ranges": [
+      [
+        1,
+        2
+      ],
+      [
+        10,
+        11
+      ],
+      [
+        12,
+        13
+      ]
+    ],
+    "score": 64,
+    "text": " -aa cbéa.Bxe--cxc-c1/x-e "
+  },
+  {
+    "query": "xé",
+    "ranges": [
+      [
+        12,
+        13
+      ],
+      [
+        17,
+        18
+      ]
+    ],
+    "score": 46,
+    "text": "cexx-e/ BA1 x AAbé.xa -/a "
+  },
+  {
+    "query": "aaa",
+    "ranges": [
+      [
+        13,
+        14
+      ],
+      [
+        18,
+        20
+      ]
+    ],
+    "score": 74,
+    "text": "/.a1A/1dbxAx-AédAcAAé/a 1dcB1a-a dx"
+  },
+  {
+    "query": " ",
+    "ranges": null,
+    "score": null,
+    "text": "  .caaBxa.dbcAd.aA/B1axe.Adé/ a"
+  },
+  {
+    "query": "e",
+    "ranges": [
+      [
+        0,
+        1
+      ]
+    ],
+    "score": 36,
+    "text": "eé1a.xA-/cBdbda/B-é./ad.-d/1éaA-a/b /A"
+  },
+  {
+    "query": "Aa",
+    "ranges": [
+      [
+        0,
+        1
+      ],
+      [
+        2,
+        3
+      ]
+    ],
+    "score": 56,
+    "text": "AdA/dcx11/"
+  },
+  {
+    "query": " -c",
+    "ranges": [
+      [
+        6,
+        8
+      ]
+    ],
+    "score": 62,
+    "text": "a Aae -cé1c eddcéA x/da dA-/éeB é1"
+  },
+  {
+    "query": "B",
+    "ranges": [
+      [
+        8,
+        9
+      ]
+    ],
+    "score": 34,
+    "text": "a1éx1Bé.b c  .aAx1 edA"
+  },
+  {
+    "query": "A1/",
+    "ranges": null,
+    "score": null,
+    "text": "eb ae"
+  },
+  {
+    "query": "B",
+    "ranges": [
+      [
+        6,
+        7
+      ]
+    ],
+    "score": 34,
+    "text": "/ a.x/b-/1-éxdb ceAeea /"
+  },
+  {
+    "query": "aB ",
+    "ranges": [
+      [
+        1,
+        2
+      ],
+      [
+        8,
+        9
+      ]
+    ],
+    "score": 51,
+    "text": " a xbaxéBeA/"
+  },
+  {
+    "query": "A",
+    "ranges": [
+      [
+        0,
+        1
+      ]
+    ],
+    "score": 36,
+    "text": "Ad"
+  },
+  {
+    "query": "Ac",
+    "ranges": [
+      [
+        15,
+        17
+      ]
+    ],
+    "score": 62,
+    "text": "- Bécea/ab /Bc acd1edB"
+  },
+  {
+    "query": "..1",
+    "ranges": null,
+    "score": null,
+    "text": " é"
+  },
+  {
+    "query": "a",
+    "ranges": [
+      [
+        0,
+        1
+      ]
+    ],
+    "score": 36,
+    "text": "a b é a -  -déa"
+  },
+  {
+    "query": "c a",
+    "ranges": [
+      [
+        12,
+        13
+      ],
+      [
+        14,
+        15
+      ]
+    ],
+    "score": 38,
+    "text": ".bc x-/ad .ac-A-baéb eb1bae-da. .-"
+  },
+  {
+    "query": "B",
+    "ranges": [
+      [
+        0,
+        1
+      ]
+    ],
+    "score": 36,
+    "text": "b   .xd"
+  },
+  {
+    "query": " da",
+    "ranges": [
+      [
+        32,
+        34
+      ]
+    ],
+    "score": 62,
+    "text": "A- é/.-bxd-é-e-acdxABBe xAaxBbd dA  xa.."
+  },
+  {
+    "query": "d-",
+    "ranges": null,
+    "score": null,
+    "text": "a.1bdAaa  acB e.x/éBaBea"
+  },
+  {
+    "query": "B",
+    "ranges": [
+      [
+        0,
+        1
+      ]
+    ],
+    "score": 36,
+    "text": "BeAéa 1a.d. 1Bc"
+  },
+  {
+    "query": "é A",
+    "ranges": [
+      [
+        14,
+        16
+      ]
+    ],
+    "score": 62,
+    "text": "dBa éB1/ a. - éaa1-1d."
+  },
+  {
+    "query": "b",
+    "ranges": [
+      [
+        24,
+        25
+      ]
+    ],
+    "score": 36,
+    "text": "acc-a aAce.Bxd/é/ééBedB bxAx baa.ba/-A"
+  },
+  {
+    "query": "1",
+    "ranges": [
+      [
+        17,
+        18
+      ]
+    ],
+    "score": 30,
+    "text": "e aac ceede bbAbA1a  .aexA-B"
+  },
+  {
+    "query": "x1",
+    "ranges": [
+      [
+        5,
+        7
+      ]
+    ],
+    "score": 59,
+    "text": ".aa1-x1ccbeaeb é"
+  },
+  {
+    "query": " b",
+    "ranges": [
+      [
+        15,
+        16
+      ]
+    ],
+    "score": 36,
+    "text": "1axdaéc11/ éA  B1.x/é-ceAAad"
+  },
+  {
+    "query": "b /e",
+    "ranges": [
+      [
+        25,
+        28
+      ]
+    ],
+    "score": 88,
+    "text": "xA 1xéba./xBd1x1bcxd1-éB B/exaABa"
+  },
+  {
+    "query": ".",
+    "ranges": [
+      [
+        6,
+        7
+      ]
+    ],
+    "score": 34,
+    "text": "a.1Bé/."
+  },
+  {
+    "query": "a",
+    "ranges": [
+      [
+        7,
+        8
+      ]
+    ],
+    "score": 34,
+    "text": "decxab-ABxA/ dBxAa/edea./.c"
+  },
+  {
+    "query": "Be-A",
+    "ranges": null,
+    "score": null,
+    "text": "c"
+  },
+  {
+    "query": " .",
+    "ranges": [
+      [
+        12,
+        13
+      ]
+    ],
+    "score": 36,
+    "text": "Ba  e.b.x - .Aa  eB/éAbaAbB.dBBaAA.eaB"
+  },
+  {
+    "query": "e",
+    "ranges": [
+      [
+        0,
+        1
+      ]
+    ],
+    "score": 36,
+    "text": "e--A.adxéc.BbdaAa1aB d1xéAa/é AABa/ "
+  },
+  {
+    "query": "ac",
+    "ranges": [
+      [
+        14,
+        15
+      ],
+      [
+        17,
+        18
+      ]
+    ],
+    "score": 55,
+    "text": "ax-ax1ba x.BA-Ax/c. b-. B"
+  },
+  {
+    "query": "a",
+    "ranges": [
+      [
+        10,
+        11
+      ]
+    ],
+    "score": 36,
+    "text": "d 1d1xBB/ A e- /b  /béx-cé"
+  },
+  {
+    "query": "-x",
+    "ranges": null,
+    "score": null,
+    "text": "./Bxac éda.a/"
+  },
+  {
+    "query": "ad",
+    "ranges": [
+      [
+        11,
+        12
+      ],
+      [
+        16,
+        17
+      ]
+    ],
+    "score": 49,
+    "text": "b dcc-exa.éA1xd-d-xad- Bceb/cd.é"
+  },
+  {
+    "query": "cca",
+    "ranges": [
+      [
+        3,
+        6
+      ]
+    ],
+    "score": 88,
+    "text": "é1 cca Adxdébad édx  d-aaed/B 1dc  "
+  },
+  {
+    "query": "cB",
+    "ranges": [
+      [
+        2,
+        4
+      ]
+    ],
+    "score": 39,
+    "text": "becBxd1Ab/éea/c AAac/  -eb.ax ABab 1.1B"
+  },
+  {
+    "query": "AAAab",
+    "ranges": [
+      [
+        15,
+        17
+      ],
+      [
+        19,
+        20
+      ],
+      [
+        23,
+        24
+      ],
+      [
+        29,
+        30
+      ]
+    ],
+    "score": 87,
+    "text": "dcd1/b 1  ce .éaaB.a/. A-.éxéb//1/1xdAa"
+  },
+  {
+    "query": "Ab1",
+    "ranges": [
+      [
+        21,
+        22
+      ],
+      [
+        25,
+        26
+      ],
+      [
+        28,
+        29
+      ]
+    ],
+    "score": 57,
+    "text": "B-.éc1 cac eb.décéaééaBb.bB.1 /a-/ c"
+  },
+  {
+    "query": "A.",
+    "ranges": [
+      [
+        12,
+        14
+      ]
+    ],
+    "score": 53,
+    "text": "1 aa 1aéé-écA. cxxbxd/aAédbBc/A/éA/éa"
+  },
+  {
+    "query": "B",
+    "ranges": [
+      [
+        7,
+        8
+      ]
+    ],
+    "score": 30,
+    "text": "1cé-.1bBAeAA "
+  },
+  {
+    "query": "A",
+    "ranges": [
+      [
+        4,
+        5
+      ]
+    ],
+    "score": 34,
+    "text": "éxA/a.cBb"
+  },
+  {
+    "query": "AA",
+    "ranges": [
+      [
+        37,
+        38
+      ],
+      [
+        39,
+        40
+      ]
+    ],
+    "score": 56,
+    "text": "éeA-A1ee da é  da.1 1 A- xx// .ddé ./a-a"
+  },
+  {
+    "query": "A a",
+    "ranges": [
+      [
+        1,
+        3
+      ]
+    ],
+    "score": 62,
+    "text": " aabbc"
+  },
+  {
+    "query": "b",
+    "ranges": [
+      [
+        9,
+        10
+      ]
+    ],
+    "score": 36,
+    "text": "/e-dc1bb B bBaa b/1 Béb/"
+  },
+  {
+    "query": "ca",
+    "ranges": [
+      [
+        14,
+        15
+      ],
+      [
+        17,
+        18
+      ]
+    ],
+    "score": 56,
+    "text": ". 1 xac.é. éc.cB Aba/Aadax/cc/cx"
+  },
+  {
+    "query": "c",
+    "ranges": [
+      [
+        0,
+        1
+      ]
+    ],
+    "score": 36,
+    "text": "cBé/ aé1é  ...cda .x a xBaB1é.dbéc.xaé"
+  },
+  {
+    "query": " b",
+    "ranges": [
+      [
+        0,
+        1
+      ]
+    ],
+    "score": 36,
+    "text": "B"
+  },
+  {
+    "query": "eaé",
+    "ranges": null,
+    "score": null,
+    "text": "caa.cBxdda dAa/ 1"
+  },
+  {
+    "query": "1/",
+    "ranges": [
+      [
+        0,
+        1
+      ],
+      [
+        3,
+        4
+      ]
+    ],
+    "score": 48,
+    "text": "11e/. dcA.  Aaéc-ab cdcx/- eecaA-/edb x"
+  },
+  {
+    "query": "A.",
+    "ranges": [
+      [
+        0,
+        1
+      ],
+      [
+        7,
+        8
+      ]
+    ],
+    "score": 54,
+    "text": "adaxb1 .B- éeAédca/.aca /Bea1BbBa1aa "
+  },
+  {
+    "query": "a1é/1",
+    "ranges": [
+      [
+        4,
+        7
+      ],
+      [
+        15,
+        16
+      ],
+      [
+        20,
+        21
+      ]
+    ],
+    "score": 85,
+    "text": "dx-Ba1é bBadBxé/x-bx1xéaaxeaaaé."
+  },
+  {
+    "query": "B",
+    "ranges": [
+      [
+        7,
+        8
+      ]
+    ],
+    "score": 36,
+    "text": "x-b1db bcaxb1AcxécBb-cBde.- a"
+  },
+  {
+    "query": "Aéd",
+    "ranges": null,
+    "score": null,
+    "text": "éccx.1é . .éaaBax 1-é/ "
+  },
+  {
+    "query": "b",
+    "ranges": [
+      [
+        16,
+        17
+      ]
+    ],
+    "score": 36,
+    "text": "éA-Ac ac  a1 ea bé"
+  },
+  {
+    "query": "A",
+    "ranges": [
+      [
+        24,
+        25
+      ]
+    ],
+    "score": 36,
+    "text": "xbbc/.AadAbc.aaéBcAéAxb a-x B"
+  },
+  {
+    "query": "cc/c ",
+    "ranges": [
+      [
+        1,
+        2
+      ],
+      [
+        3,
+        4
+      ],
+      [
+        9,
+        10
+      ],
+      [
+        15,
+        16
+      ]
+    ],
+    "score": 85,
+    "text": " c.cb ba1/ - e-c BxcA/A /AA-x -d/1 1x . "
+  },
+  {
+    "query": "d c",
+    "ranges": [
+      [
+        8,
+        9
+      ],
+      [
+        16,
+        17
+      ]
+    ],
+    "score": 41,
+    "text": "x/e    /dA/Ax/-xceB"
+  },
+  {
+    "query": "-dae.",
+    "ranges": null,
+    "score": null,
+    "text": ".a a1eaAécbe-/- 11c/ed1 b -"
+  },
+  {
+    "query": "b.",
+    "ranges": [
+      [
+        0,
+        2
+      ]
+    ],
+    "score": 62,
+    "text": "b.-AaxBa/B eBa.e"
+  },
+  {
+    "query": "a-",
+    "ranges": [
+      [
+        8,
+        9
+      ],
+      [
+        11,
+        12
+      ]
+    ],
+    "score": 48,
+    "text": " cBAcx/ aad- édabA .babé"
+  },
+  {
+    "query": "e",
+    "ranges": [
+      [
+        1,
+        2
+      ]
+    ],
+    "score": 34,
+    "text": "-ecx ac./abé /BxAa  aB aAadxa1xa"
+  },
+  {
+    "query": " a",
+    "ranges": [
+      [
+        12,
+        13
+      ]
+    ],
+    "score": 36,
+    "text": "e1.1.bAeAéd aBAé ecaadbxé/."
+  },
+  {
+    "query": "écéx ",
+    "ranges": null,
+    "score": null,
+    "text": "beA/cx-11xBc.x"
+  },
+  {
+    "query": "/1  ",
+    "ranges": [
+      [
+        29,
+        31
+      ]
+    ],
+    "score": 41,
+    "text": "Ba.e  -xx/éaé é/ddxAea baxbAb/1"
+  },
+  {
+    "query": "ec",
+    "ranges": [
+      [
+        0,
+        2
+      ]
+    ],
+    "score": 62,
+    "text": "ec-1-A/- ae.A AdaBx- e.aAa -ab x."
+  },
+  {
+    "query": "1.aé",
+    "ranges": [
+      [
+        9,
+        10
+      ],
+      [
+        13,
+        14
+      ],
+      [
+        20,
+        22
+      ]
+    ],
+    "score": 93,
+    "text": "eaé /1aeb11  ..Bb-B.aéc "
+  },
+  {
+    "query": "eABA",
+    "ranges": [
+      [
+        1,
+        2
+      ],
+      [
+        5,
+        7
+      ],
+      [
+        10,
+        11
+      ]
+    ],
+    "score": 97,
+    "text": ".eé .aB cbAx1/xae-"
+  },
+  {
+    "query": " 1",
+    "ranges": null,
+    "score": null,
+    "text": "Aa-Béaxxa/ééé/dxad / -a  é"
+  },
+  {
+    "query": "ABa",
+    "ranges": [
+      [
+        4,
+        5
+      ],
+      [
+        6,
+        7
+      ],
+      [
+        8,
+        9
+      ]
+    ],
+    "score": 58,
+    "text": "-B.éa/bxAdAAé-bb "
+  },
+  {
+    "query": "c",
+    "ranges": [
+      [
+        5,
+        6
+      ]
+    ],
+    "score": 36,
+    "text": "b.xx cx dea/B1xB xcA"
+  },
+  {
+    "query": "a",
+    "ranges": [
+      [
+        1,
+        2
+      ]
+    ],
+    "score": 34,
+    "text": ".A.1 - ca1aaebdab-1éé"
+  },
+  {
+    "query": "béa  B",
+    "ranges": [
+      [
+        6,
+        8
+      ],
+      [
+        14,
+        16
+      ]
+    ],
+    "score": 95,
+    "text": "d   ééBéaxd.c-ABeaBbxdb1"
+  },
+  {
+    "query": "d",
+    "ranges": null,
+    "score": null,
+    "text": "e é1eb/a"
+  },
+  {
+    "query": "Be",
+    "ranges": [
+      [
+        14,
+        15
+      ],
+      [
+        22,
+        23
+      ]
+    ],
+    "score": 47,
+    "text": "-B/A1a1bxcec aBé//1dA eBAdA1d/Bd c c/-."
+  },
+  {
+    "query": ".",
+    "ranges": [
+      [
+        24,
+        25
+      ]
+    ],
+    "score": 36,
+    "text": "x-Bc. 1c/ //d/AAc/x/-/B .AABeAxdé de -ae"
+  },
+  {
+    "query": "c",
+    "ranges": [
+      [
+        15,
+        16
+      ]
+    ],
+    "score": 34,
+    "text": "x  eb.Bdb aa1 .c ./b -1c1.  bxaé B"
+  },
+  {
+    "query": "aa ",
+    "ranges": [
+      [
+        10,
+        11
+      ],
+      [
+        16,
+        17
+      ]
+    ],
+    "score": 52,
+    "text": "bxxaé./cb.A cé .ae-B-ééddx1é"
+  },
+  {
+    "query": "aA1bca",
+    "ranges": null,
+    "score": null,
+    "text": "e .aAba-1 d.dbabéBeAaxcbaxb-d-.aBdaA-"
+  },
+  {
+    "query": "a-a",
+    "ranges": [
+      [
+        1,
+        2
+      ],
+      [
+        7,
+        8
+      ],
+      [
+        9,
+        10
+      ]
+    ],
+    "score": 67,
+    "text": " a eaAd-.a"
+  },
+  {
+    "query": "c",
+    "ranges": [
+      [
+        8,
+        9
+      ]
+    ],
+    "score": 34,
+    "text": "aeAa./ -c eéaee-aeaxBc A1-.a1x"
+  },
+  {
+    "query": "a1.",
+    "ranges": [
+      [
+        15,
+        16
+      ],
+      [
+        20,
+        21
+      ],
+      [
+        26,
+        27
+      ]
+    ],
+    "score": 60,
+    "text": "aeé ca.-a. c x.adaBé1c AaA.-é "
+  },
+  {
+    "query": "c",
+    "ranges": [
+      [
+        10,
+        11
+      ]
+    ],
+    "score": 34,
+    "text": "  -AéBdBc/ca  .cxAb"
+  },
+  {
+    "query": "/A1a/",
+    "ranges": null,
+    "score": null,
+    "text": "A  aB-é.Badex"
+  },
+  {
+    "query": "B.",
+    "ranges": [
+      [
+        23,
+        25
+      ]
+    ],
+    "score": 53,
+    "text": "dx.A-a1éaccBa.c1céa-daéB.c  /1"
+  },
+  {
+    "query": "A/x",
+    "ranges": [
+      [
+        13,
+        14
+      ],
+      [
+        15,
+        16
+      ],
+      [
+        20,
+        21
+      ]
+    ],
+    "score": 62,
+    "text": " -e 1b/éd1  éAB/é ..x bB ca"
+  },
+  {
+    "query": "a",
+    "ranges": [
+      [
+        0,
+        1
+      ]
+    ],
+    "score": 36,
+    "text": "A-/eb aaBbd--- a1 .bx... cAab"
+  },
+  {
+    "query": "a",
+    "ranges": [
+      [
+        11,
+        12
+      ]
+    ],
+    "score": 30,
+    "text": "11edéc -b cA11-xaeAbcbéxb-1 xd eeexe1Ba"
+  },
+  {
+    "query": "é bdd",
+    "ranges": null,
+    "score": null,
+    "text": "A xcb..a eBa a11ca.Ba-b/Acdc"
+  },
+  {
+    "query": "bcd",
+    "ranges": [
+      [
+        25,
+        27
+      ],
+      [
+        36,
+        37
+      ]
+    ],
+    "score": 67,
+    "text": "1x.x/c/ ax 1AaccxécédA.. Bcé bB.ééexd -"
+  },
+  {
+    "query": "é ",
+    "ranges": [
+      [
+        3,
+        4
+      ]
+    ],
+    "score": 36,
+    "text": "b/ éAdd1écdcxbaada/bBbd   /1aedc éB/ é"
+  },
+  {
+    "query": "a",
+    "ranges": [
+      [
+        0,
+        1
+      ]
+    ],
+    "score": 36,
+    "text": "a-BxédexBx"
+  },
+  {
+    "query": "a ",
+    "ranges": [
+      [
+        0,
+        1
+      ]
+    ],
+    "score": 36,
+    "text": "acA.aé/ea / eabaa1Bb a. x.éac1Ad/ /é "
+  },
+  {
+    "query": "a/x",
+    "ranges": null,
+    "score": null,
+    "text": "/baB/ee.eeeB."
+  },
+  {
+    "query": "c.b",
+    "ranges": [
+      [
+        21,
+        22
+      ],
+      [
+        23,
+        25
+      ]
+    ],
+    "score": 74,
+    "text": " x1ec/ax/adabb-.a Bb cd.be é"
+  },
+  {
+    "query": "a aé1b",
+    "ranges": [
+      [
+        11,
+        12
+      ],
+      [
+        17,
+        19
+      ],
+      [
+        22,
+        24
+      ]
+    ],
+    "score": 120,
+    "text": ".A BA/1aAa/Aaxé1 AéAaa1bbaéxd b"
+  },
+  {
+    "query": "x",
+    "ranges": [
+      [
+        8,
+        9
+      ]
+    ],
+    "score": 34,
+    "text": "aéacabB/xéeba  éa-/11-dc A1ae 1 -"
+  },
+  {
+    "query": "a aA",
+    "ranges": [
+      [
+        0,
+        1
+      ],
+      [
+        7,
+        8
+      ],
+      [
+        11,
+        12
+      ]
+    ],
+    "score": 64,
+    "text": "aéba/xdabB-aB"
+  },
+  {
+    "query": "a1x ",
+    "ranges": null,
+    "score": null,
+    "text": "-aaxaéab"
+  },
+  {
+    "query": "/",
+    "ranges": [
+      [
+        2,
+        3
+      ]
+    ],
+    "score": 34,
+    "text": "x./ -eé"
+  },
+  {
+    "query": ".x",
+    "ranges": [
+      [
+        5,
+        6
+      ],
+      [
+        10,
+        11
+      ]
+    ],
+    "score": 54,
+    "text": "ex-é/.d// x/ Bcd-1deBaa a bB"
+  },
+  {
+    "query": "-",
+    "ranges": [
+      [
+        12,
+        13
+      ]
+    ],
+    "score": 36,
+    "text": ".BcAacé/A1d -A e/ca- B"
+  },
+  {
+    "query": "é-B-",
+    "ranges": [
+      [
+        17,
+        19
+      ],
+      [
+        25,
+        27
+      ]
+    ],
+    "score": 78,
+    "text": "aaébAe1adxxcx  aAé-B1ébx/B- xBe ebBBa"
+  },
+  {
+    "query": "e.eb1/",
+    "ranges": null,
+    "score": null,
+    "text": "déaba dc 1 dcabB éBaAB/b.x.adAé"
+  },
+  {
+    "query": "A",
+    "ranges": [
+      [
+        14,
+        15
+      ]
+    ],
+    "score": 30,
+    "text": "c1Ac 1caaa-e1aA.é B/éaeb1b  -c "
+  },
+  {
+    "query": "Aé ",
+    "ranges": [
+      [
+        2,
+        3
+      ],
+      [
+        9,
+        10
+      ]
+    ],
+    "score": 51,
+    "text": " /a B-dé-éed.1dadAa a1e bA cc-B"
+  },
+  {
+    "query": " x",
+    "ranges": [
+      [
+        6,
+        7
+      ]
+    ],
+    "score": 36,
+    "text": "ea/a/ xabe b  b c1bcab b-acé-"
+  },
+  {
+    "query": "Aa",
+    "ranges": [
+      [
+        0,
+        1
+      ],
+      [
+        6,
+        7
+      ]
+    ],
+    "score": 45,
+    "text": "ab1 -caée"
+  },
+  {
+    "query": "BAx1c",
+    "ranges": null,
+    "score": null,
+    "text": "dxaAe.-a   Aee e"
+  },
+  {
+    "query": " A",
+    "ranges": [
+      [
+        0,
+        1
+      ]
+    ],
+    "score": 36,
+    "text": "a"
+  },
+  {
+    "query": "x",
+    "ranges": [
+      [
+        3,
+        4
+      ]
+    ],
+    "score": 36,
+    "text": "cé x xa/  é   "
+  },
+  {
+    "query": "A",
+    "ranges": [
+      [
+        1,
+        2
+      ]
+    ],
+    "score": 30,
+    "text": "cAxAcB-"
+  },
+  {
+    "query": "A a-",
+    "ranges": [
+      [
+        27,
+        30
+      ]
+    ],
+    "score": 76,
+    "text": " aaéaBé.Bdcb dbx.cbAa1 //xéAa-.BAdb"
+  },
+  {
+    "query": " Aéa",
+    "ranges": [
+      [
+        15,
+        16
+      ],
+      [
+        22,
+        24
+      ]
+    ],
+    "score": 62,
+    "text": "e /B.1. e././.-aeB-1bxéa1b.e.B bxecd1"
+  },
+  {
+    "query": "a",
+    "ranges": [
+      [
+        23,
+        24
+      ]
+    ],
+    "score": 34,
+    "text": "Beb1 e-  c.cdb.B  cxa -Aaaé dbc/"
+  },
+  {
+    "query": "a",
+    "ranges": [
+      [
+        2,
+        3
+      ]
+    ],
+    "score": 34,
+    "text": "..a/xB-a/B "
+  },
+  {
+    "query": "a",
+    "ranges": [
+      [
+        0,
+        1
+      ]
+    ],
+    "score": 36,
+    "text": "AeaBéadaA/eB.B--éé db-B becae. ."
+  },
+  {
+    "query": "a",
+    "ranges": [
+      [
+        10,
+        11
+      ]
+    ],
+    "score": 36,
+    "text": "ed-édxéAx a.a/aé .éBB.BAda b/Aed"
+  },
+  {
+    "query": "-/ bc.",
+    "ranges": null,
+    "score": null,
+    "text": "/e."
+  },
+  {
+    "query": " dd",
+    "ranges": [
+      [
+        12,
+        13
+      ],
+      [
+        19,
+        20
+      ]
+    ],
+    "score": 42,
+    "text": " 1x . BAexa/dB aaacdeébba//é1."
+  },
+  {
+    "query": "//",
+    "ranges": [
+      [
+        17,
+        18
+      ],
+      [
+        22,
+        23
+      ]
+    ],
+    "score": 44,
+    "text": "xABc- -BA ex1BAé./bbdé/dxbBée"
+  },
+  {
+    "query": "/",
+    "ranges": [
+      [
+        11,
+        12
+      ]
+    ],
+    "score": 36,
+    "text": "-e/edx/BdB /éAdaae. eAx.d-xéa"
+  },
+  {
+    "query": "a",
+    "ranges": [
+      [
+        5,
+        6
+      ]
+    ],
+    "score": 36,
+    "text": "cé1b ad1a-/./a B/1axcxae.B-A x"
+  },
+  {
+    "query": ".é d",
+    "ranges": null,
+    "score": null,
+    "text": "e -d1é-/1Bé   x"
+  },
+  {
+    "query": " .",
+    "ranges": [
+      [
+        6,
+        7
+      ]
+    ],
+    "score": 34,
+    "text": "--/A1..exac Bc/cda1B/.aaé.BBa"
+  },
+  {
+    "query": " e-",
+    "ranges": [
+      [
+        5,
+        6
+      ],
+      [
+        11,
+        12
+      ]
+    ],
+    "score": 45,
+    "text": "aacc eedéc1-Bbc1A.b1xc-aa /d"
+  },
+  {
+    "query": " -",
+    "ranges": [
+      [
+        6,
+        7
+      ]
+    ],
+    "score": 34,
+    "text": " c e..-ad1AAax a.eb-bbbBxxxcc.AB. e"
+  },
+  {
+    "query": "aBé",
+    "ranges": [
+      [
+        21,
+        24
+      ]
+    ],
+    "score": 84,
+    "text": "e xAB /bc Bxa-1A1.cé-abé.xc .-.1-ae"
+  },
+  {
+    "query": "-Bb",
+    "ranges": null,
+    "score": null,
+    "text": " é- c/ c/"
+  },
+  {
+    "query": "a",
+    "ranges": [
+      [
+        0,
+        1
+      ]
+    ],
+    "score": 36,
+    "text": "a-1é1 /éda-b"
+  },
+  {
+    "query": "B-",
+    "ranges": [
+      [
+        18,
+        19
+      ],
+      [
+        22,
+        23
+      ]
+    ],
+    "score": 47,
+    "text": "é -éBx xéa.e .b/A b/ca-xaa "
+  },
+  {
+    "query": "d-a",
+    "ranges": [
+      [
+        12,
+        13
+      ],
+      [
+        14,
+        15
+      ],
+      [
+        17,
+        18
+      ]
+    ],
+    "score": 57,
+    "text": " xé-ax1ae 1Ad--.dAeAAax.a1Ad A.e.--e"
+  },
+  {
+    "query": "a",
+    "ranges": [
+      [
+        2,
+        3
+      ]
+    ],
+    "score": 30,
+    "text": ".éAB /B1 -xa eb-bbBBA"
+  },
+  {
+    "query": "aa -",
+    "ranges": [
+      [
+        3,
+        4
+      ],
+      [
+        11,
+        12
+      ],
+      [
+        14,
+        15
+      ]
+    ],
+    "score": 53,
+    "text": ".c.A- xcabxabe-aébB1 /dé d"
+  },
+  {
+    "query": " /",
+    "ranges": [
+      [
+        14,
+        15
+      ]
+    ],
+    "score": 34,
+    "text": "be  Aé.1 a. B-/aéb.xba.1.dx -a.cb éa/"
+  },
+  {
+    "query": "1A",
+    "ranges": [
+      [
+        18,
+        19
+      ],
+      [
+        24,
+        25
+      ]
+    ],
+    "score": 55,
+    "text": "e xbxaaB aAxBA/xé 1. d1 aé1x"
+  },
+  {
+    "query": "d ",
+    "ranges": [
+      [
+        35,
+        36
+      ]
+    ],
+    "score": 36,
+    "text": "eB1 c x1e Bd1aa.Aéxxca- cx -Bbbxd  d"
+  },
+  {
+    "query": "1-",
+    "ranges": [
+      [
+        15,
+        16
+      ],
+      [
+        19,
+        20
+      ]
+    ],
+    "score": 50,
+    "text": "aé--AB-bBB./xéa1A./-B /écda- /"
+  },
+  {
+    "query": "B",
+    "ranges": null,
+    "score": null,
+    "text": ".  d"
+  },
+  {
+    "query": "c",
+    "ranges": [
+      [
+        13,
+        14
+      ]
+    ],
+    "score": 34,
+    "text": "-.  1e-éB1.1-c éb.  dAbacax"
+  },
+  {
+    "query": "A",
+    "ranges": [
+      [
+        5,
+        6
+      ]
+    ],
+    "score": 34,
+    "text": ".é///AdB 1c   .c x-x1e d.é .écédé-x"
+  },
+  {
+    "query": " ea",
+    "ranges": [
+      [
+        17,
+        18
+      ],
+      [
+        22,
+        23
+      ]
+    ],
+    "score": 44,
+    "text": "xax-aa b.-aeA xA.eéé cax-db b./éc a/"
+  },
+  {
+    "query": "a",
+    "ranges": [
+      [
+        15,
+        16
+      ]
+    ],
+    "score": 34,
+    "text": "-Baa . 1xb1.1 .Adxd.B-B baA-a"
+  },
+  {
+    "query": " Bb ",
+    "ranges": [
+      [
+        4,
+        6
+      ]
+    ],
+    "score": 59,
+    "text": "A.b/bBedx-Baaé/é"
+  },
+  {
+    "query": "1b.aa",
+    "ranges": [
+      [
+        13,
+        14
+      ],
+      [
+        20,
+        22
+      ],
+      [
+        25,
+        26
+      ],
+      [
+        28,
+        29
+      ]
+    ],
+    "score": 104,
+    "text": "ea1-d/A / dad1A xax.b.db.a/BaabB b"
+  },
+  {
+    "query": "eB",
+    "ranges": [
+      [
+        18,
+        20
+      ]
+    ],
+    "score": 59,
+    "text": "Adad daA.bdc BadA.eBdcAbx1 B / /-BAd céc"
+  },
+  {
+    "query": "b",
+    "ranges": [
+      [
+        3,
+        4
+      ]
+    ],
+    "score": 34,
+    "text": "d1.bxcdB/ dAb.aA/xacx-c "
+  },
+  {
+    "query": "b",
+    "ranges": [
+      [
+        20,
+        21
+      ]
+    ],
+    "score": 34,
+    "text": ".e1 Aé-ddeA1é1b/axd-b ..xa1adAbd.é  a"
+  },
+  {
+    "query": "BBcA1A",
+    "ranges": null,
+    "score": null,
+    "text": "-1dcecdba.ea"
+  },
+  {
+    "query": " 1",
+    "ranges": [
+      [
+        8,
+        9
+      ]
+    ],
+    "score": 36,
+    "text": "A1éeadb 1 éaeB "
+  },
+  {
+    "query": "adA",
+    "ranges": [
+      [
+        20,
+        21
+      ],
+      [
+        28,
+        30
+      ]
+    ],
+    "score": 57,
+    "text": "daec1 xeBBaab/xBbaBeabbéebé/dA1ea1"
+  },
+  {
+    "query": ".A1 a",
+    "ranges": [
+      [
+        19,
+        20
+      ],
+      [
+        28,
+        29
+      ],
+      [
+        30,
+        32
+      ]
+    ],
+    "score": 72,
+    "text": "cae.é1-/ d Aa é.1 b. 1B bddéAB1ax "
+  },
+  {
+    "query": "ca.",
+    "ranges": [
+      [
+        1,
+        2
+      ],
+      [
+        4,
+        5
+      ],
+      [
+        6,
+        7
+      ]
+    ],
+    "score": 77,
+    "text": ".cd-a-.Ba1 badéeaeé-c  a1b/ daédeeaéB-"
+  },
+  {
+    "query": "A",
+    "ranges": null,
+    "score": null,
+    "text": "1"
+  },
+  {
+    "query": "B",
+    "ranges": [
+      [
+        13,
+        14
+      ]
+    ],
+    "score": 36,
+    "text": "ddcbaca/B/ x BxB aeee- ../éd1cbé1"
+  },
+  {
+    "query": "1 c",
+    "ranges": [
+      [
+        9,
+        10
+      ],
+      [
+        15,
+        16
+      ]
+    ],
+    "score": 39,
+    "text": "eé a.1. B1AxbAAcacaé"
+  },
+  {
+    "query": "xdéa ",
+    "ranges": [
+      [
+        8,
+        10
+      ],
+      [
+        16,
+        17
+      ],
+      [
+        22,
+        23
+      ]
+    ],
+    "score": 69,
+    "text": "é111d/bbxd/é bB-écBeexAdbxa ddaacéx"
+  },
+  {
+    "query": "A  ",
+    "ranges": [
+      [
+        15,
+        16
+      ]
+    ],
+    "score": 34,
+    "text": " dcd x ca-/bea/AAeaecd/.Bac  c1"
+  },
+  {
+    "query": "b ",
+    "ranges": null,
+    "score": null,
+    "text": "ébeaa1 a"
+  },
+  {
+    "query": "B/",
+    "ranges": [
+      [
+        22,
+        23
+      ],
+      [
+        26,
+        27
+      ]
+    ],
+    "score": 54,
+    "text": "-ac.bABAAa-/é1d xa é-.bba./ Ax- /c 1cAcx"
+  },
+  {
+    "query": " a",
+    "ranges": [
+      [
+        0,
+        1
+      ]
+    ],
+    "score": 36,
+    "text": "a-.- b/dc/11exba da/be-. /  A1bA aa."
+  },
+  {
+    "query": " -",
+    "ranges": [
+      [
+        4,
+        5
+      ]
+    ],
+    "score": 34,
+    "text": ".a .-a-"
+  },
+  {
+    "query": ". Aa",
+    "ranges": [
+      [
+        8,
+        10
+      ],
+      [
+        11,
+        12
+      ]
+    ],
+    "score": 82,
+    "text": "adbééeB..a Ad a-e- caea./ea d.  Ba/"
+  },
+  {
+    "query": "a  a",
+    "ranges": null,
+    "score": null,
+    "text": "-/."
+  },
+  {
+    "query": "b a",
+    "ranges": [
+      [
+        0,
+        1
+      ],
+      [
+        6,
+        7
+      ]
+    ],
+    "score": 52,
+    "text": "BedadaA1/ a-dBed"
+  },
+  {
+    "query": "A",
+    "ranges": [
+      [
+        10,
+        11
+      ]
+    ],
+    "score": 34,
+    "text": "é x é 1bé/a/cxexB/e"
+  },
+  {
+    "query": "B",
+    "ranges": [
+      [
+        4,
+        5
+      ]
+    ],
+    "score": 30,
+    "text": "eAeaBa"
+  },
+  {
+    "query": "B",
+    "ranges": [
+      [
+        18,
+        19
+      ]
+    ],
+    "score": 36,
+    "text": "/bdd/eBe AébdabAa B.e1a"
+  },
+  {
+    "query": ".-.-",
+    "ranges": null,
+    "score": null,
+    "text": "1aAxe 1/c/x acAeeccB1c/éeAA-caBé"
+  },
+  {
+    "query": " 1",
+    "ranges": [
+      [
+        26,
+        27
+      ]
+    ],
+    "score": 36,
+    "text": ".é1c dB/1 ddeéa .Bax é--/ 11B1-BA-"
+  },
+  {
+    "query": "b Aéc",
+    "ranges": [
+      [
+        20,
+        22
+      ],
+      [
+        23,
+        25
+      ]
+    ],
+    "score": 86,
+    "text": "é.B1B/ AaaeeAc.x dxdBAeécB"
+  },
+  {
+    "query": "a",
+    "ranges": [
+      [
+        0,
+        1
+      ]
+    ],
+    "score": 36,
+    "text": "ABdbexAeBéaAadé/édd./1a/aB"
+  },
+  {
+    "query": "B",
+    "ranges": [
+      [
+        17,
+        18
+      ]
+    ],
+    "score": 34,
+    "text": "é Abd /-1 eA- e1-BcéAédbe- eA"
+  },
+  {
+    "query": "/ . ",
+    "ranges": null,
+    "score": null,
+    "text": "aaBéaexxéxbec  Ac"
+  },
+  {
+    "query": "éB",
+    "ranges": [
+      [
+        8,
+        9
+      ],
+      [
+        13,
+        14
+      ]
+    ],
+    "score": 55,
+    "text": "é eaxbx éa x/B1bbBxe   cé.c"
+  },
+  {
+    "query": "Ba/",
+    "ranges": [
+      [
+        5,
+        6
+      ],
+      [
+        12,
+        13
+      ],
+      [
+        16,
+        17
+      ]
+    ],
+    "score": 60,
+    "text": "éaeA.bBxc eeA de/.cécaB"
+  },
+  {
+    "query": "cxé   ",
+    "ranges": [
+      [
+        7,
+        8
+      ],
+      [
+        10,
+        12
+      ]
+    ],
+    "score": 66,
+    "text": "A/éé-d/c1xxéAa1ax/-A.axxa"
+  },
+  {
+    "query": "a.",
+    "ranges": [
+      [
+        6,
+        7
+      ],
+      [
+        10,
+        11
+      ]
+    ],
+    "score": 45,
+    "text": " aB a/a ce.eacc aa"
+  },
+  {
+    "query": "Beab d",
+    "ranges": null,
+    "score": null,
+    "text": "axa é /-xe1ebxxa"
+  },
+  {
+    "query": "1é",
+    "ranges": [
+      [
+        25,
+        26
+      ],
+      [
+        27,
+        28
+      ]
+    ],
+    "score": 53,
+    "text": "Aaedeb b11  dBA-a11céBc.b1 éABBa"
+  },
+  {
+    "query": "a",
+    "ranges": [
+      [
+        16,
+        17
+      ]
+    ],
+    "score": 34,
+    "text": "1cBcabxa eéx1b.-Ab/xA/xbdcb1BebBb./a.."
+  },
+  {
+    "query": "a",
+    "ranges": [
+      [
+        28,
+        29
+      ]
+    ],
+    "score": 36,
+    "text": "b d/-1Aeé.Bea-cdb1cdcb cAée a1e-"
+  },
+  {
+    "query": "Ba B a",
+    "ranges": [
+      [
+        7,
+        9
+      ],
+      [
+        10,
+        11
+      ],
+      [
+        12,
+        13
+      ]
+    ],
+    "score": 85,
+    "text": "-xa/xx-bAABxaxd"
+  },
+  {
+    "query": "B1",
+    "ranges": null,
+    "score": null,
+    "text": "1 /e  BbABc- aéex - ///. 1éée"
+  },
+  {
+    "query": " x",
+    "ranges": [
+      [
+        1,
+        2
+      ]
+    ],
+    "score": 34,
+    "text": "/xce baxb.A-Ba  /xbA.xx/1Ax"
+  },
+  {
+    "query": "A-",
+    "ranges": [
+      [
+        0,
+        1
+      ],
+      [
+        2,
+        3
+      ]
+    ],
+    "score": 58,
+    "text": "a.-eab/ eéxd"
+  },
+  {
+    "query": "ac",
+    "ranges": [
+      [
+        27,
+        29
+      ]
+    ],
+    "score": 53,
+    "text": "d/BxxxB/é.edee.écBa1-1d1A éAc-cce xadea1"
+  },
+  {
+    "query": "-a ",
+    "ranges": [
+      [
+        18,
+        19
+      ],
+      [
+        20,
+        21
+      ]
+    ],
+    "score": 59,
+    "text": "A/.d/éa/-xbdda éb - ad1éx"
+  },
+  {
+    "query": "d-",
+    "ranges": null,
+    "score": null,
+    "text": "c .  Aca1c.B-   eaéd-ccd éab- ./-e-d"
+  },
+  {
+    "query": "da",
+    "ranges": [
+      [
+        1,
+        2
+      ],
+      [
+        3,
+        4
+      ]
+    ],
+    "score": 58,
+    "text": " d.Ab Béc/aaxc/ab .Ab"
+  },
+  {
+    "query": "a/B",
+    "ranges": [
+      [
+        0,
+        1
+      ],
+      [
+        2,
+        3
+      ],
+      [
+        6,
+        7
+      ]
+    ],
+    "score": 80,
+    "text": "a /.c B .ecB.1ax-"
+  },
+  {
+    "query": "xA",
+    "ranges": [
+      [
+        7,
+        8
+      ],
+      [
+        9,
+        10
+      ]
+    ],
+    "score": 57,
+    "text": "baABae.x AxbcBB.BdA"
+  },
+  {
+    "query": "Aa- ",
+    "ranges": [
+      [
+        15,
+        16
+      ],
+      [
+        17,
+        18
+      ],
+      [
+        19,
+        20
+      ]
+    ],
+    "score": 62,
+    "text": "bx béb1bA. B   aéac-e/.B.A Ba bd eAb"
+  },
+  {
+    "query": "a",
+    "ranges": [
+      [
+        5,
+        6
+      ]
+    ],
+    "score": 34,
+    "text": "1 éB.A1ea"
+  },
+  {
+    "query": "aBdB",
+    "ranges": [
+      [
+        22,
+        26
+      ]
+    ],
+    "score": 109,
+    "text": "BbcBe/é/  /b 1bé xcea.aBdb ./ // a./cAB"
+  },
+  {
+    "query": "e",
+    "ranges": [
+      [
+        2,
+        3
+      ]
+    ],
+    "score": 36,
+    "text": "a ebx// -ebxx/-cééé..1 ad1da céd/ "
+  },
+  {
+    "query": "  x",
+    "ranges": [
+      [
+        10,
+        11
+      ]
+    ],
+    "score": 34,
+    "text": ".cxBeaBbd/x.a-dBa-"
+  },
+  {
+    "query": "/",
+    "ranges": [
+      [
+        30,
+        31
+      ]
+    ],
+    "score": 36,
+    "text": "é.c1/Add1b-.ae1.a A b.a/xé .é /1dBe "
+  },
+  {
+    "query": "AcA .-",
+    "ranges": null,
+    "score": null,
+    "text": "B/é Bade bB b"
+  },
+  {
+    "query": "-",
+    "ranges": [
+      [
+        22,
+        23
+      ]
+    ],
+    "score": 36,
+    "text": "aé.b-x-e/éé- écceéce  -bdBA/.x"
+  },
+  {
+    "query": "A",
+    "ranges": [
+      [
+        1,
+        2
+      ]
+    ],
+    "score": 36,
+    "text": " A-exéadaeBeb."
+  },
+  {
+    "query": "xa",
+    "ranges": [
+      [
+        26,
+        27
+      ],
+      [
+        29,
+        30
+      ]
+    ],
+    "score": 46,
+    "text": "A bcax/B  1abBxaA/a/.axac/xcBA. ca -"
+  },
+  {
+    "query": "/ae",
+    "ranges": [
+      [
+        14,
+        17
+      ]
+    ],
+    "score": 66,
+    "text": "-xd/e.AbcdaBeB/aexaeB/.a - /1A."
+  },
+  {
+    "query": "ae. ",
+    "ranges": [
+      [
+        2,
+        3
+      ],
+      [
+        5,
+        6
+      ],
+      [
+        8,
+        9
+      ]
+    ],
+    "score": 67,
+    "text": "A.A.cex-.acaa1cx A"
+  },
+  {
+    "query": "é",
+    "ranges": [
+      [
+        14,
+        15
+      ]
+    ],
+    "score": 34,
+    "text": "/ xa-x /A-a.A/éA11 eB- 1éxA "
+  },
+  {
+    "query": "a/",
+    "ranges": [
+      [
+        26,
+        27
+      ],
+      [
+        28,
+        29
+      ]
+    ],
+    "score": 38,
+    "text": " éxaeBebéA  xaéB1Bxéa .-cba-/Ae"
+  },
+  {
+    "query": "1",
+    "ranges": [
+      [
+        9,
+        10
+      ]
+    ],
+    "score": 30,
+    "text": "dAxaécé c1AaA1ax"
+  },
+  {
+    "query": " -",
+    "ranges": [
+      [
+        3,
+        4
+      ]
+    ],
+    "score": 36,
+    "text": "ae -adé1xAaeab"
+  },
+  {
+    "query": "11d a",
+    "ranges": null,
+    "score": null,
+    "text": "e.ex../aax-ébdd"
+  },
+  {
+    "query": "A.é",
+    "ranges": [
+      [
+        11,
+        12
+      ],
+      [
+        13,
+        14
+      ],
+      [
+        15,
+        16
+      ]
+    ],
+    "score": 61,
+    "text": ".-1aabd/c-éa ./ééx"
+  },
+  {
+    "query": "e",
+    "ranges": [
+      [
+        11,
+        12
+      ]
+    ],
+    "score": 36,
+    "text": "1/e éaBeé- exé-dBa "
+  },
+  {
+    "query": "1c",
+    "ranges": [
+      [
+        2,
+        4
+      ]
+    ],
+    "score": 59,
+    "text": "/.1c1xBBé/-aaa  bx.//eb.db B"
+  },
+  {
+    "query": "A",
+    "ranges": [
+      [
+        0,
+        1
+      ]
+    ],
+    "score": 36,
+    "text": "aa/ce/1-a. AxéB/.a  béd"
+  },
+  {
+    "query": "db cé",
+    "ranges": null,
+    "score": null,
+    "text": "xdd a  a -aaB.bcBbA-b /e"
+  },
+  {
+    "query": "B ",
+    "ranges": [
+      [
+        1,
+        2
+      ]
+    ],
+    "score": 34,
+    "text": "/bda/"
+  },
+  {
+    "query": "bA",
+    "ranges": [
+      [
+        22,
+        23
+      ],
+      [
+        26,
+        27
+      ]
+    ],
+    "score": 48,
+    "text": "-1Bb  A adA x aA1c/ aaBcdxAcé"
+  },
+  {
+    "query": "ca",
+    "ranges": [
+      [
+        2,
+        3
+      ],
+      [
+        9,
+        10
+      ]
+    ],
+    "score": 44,
+    "text": "- c.BédebaB x c"
+  },
+  {
+    "query": " c",
+    "ranges": [
+      [
+        0,
+        1
+      ]
+    ],
+    "score": 36,
+    "text": "cdba eAAa cA.--x1 bad.écdBAd./A "
+  },
+  {
+    "query": "xdA ",
+    "ranges": null,
+    "score": null,
+    "text": "a 1 A/AcB-ba"
+  },
+  {
+    "query": "a",
+    "ranges": [
+      [
+        9,
+        10
+      ]
+    ],
+    "score": 36,
+    "text": " eA/c d1 a-a.1éB1.a-1x1exd. a"
+  },
+  {
+    "query": "a",
+    "ranges": [
+      [
+        0,
+        1
+      ]
+    ],
+    "score": 36,
+    "text": "aeécAa1ebc.b/aA 1BBdd d  - 11-bB B-B"
+  },
+  {
+    "query": "  -.",
+    "ranges": [
+      [
+        14,
+        16
+      ]
+    ],
+    "score": 41,
+    "text": "  B. x-ex1-ddb-.ccba /-e/Aée1a"
+  },
+  {
+    "query": "B. ",
+    "ranges": [
+      [
+        0,
+        1
+      ],
+      [
+        5,
+        6
+      ]
+    ],
+    "score": 46,
+    "text": "ba1bc.édb/éB-dabde/dcc..xc./bacac"
+  },
+  {
+    "query": "B.",
+    "ranges": null,
+    "score": null,
+    "text": "édxéeéaé-.-x/A"
+  },
+  {
+    "query": "a",
+    "ranges": [
+      [
+        0,
+        1
+      ]
+    ],
+    "score": 36,
+    "text": "Aca.-BxAxaB a.Bb. BB"
+  },
+  {
+    "query": "a",
+    "ranges": [
+      [
+        11,
+        12
+      ]
+    ],
+    "score": 36,
+    "text": "c- BA-1d/B ABabex  a1Ae- -a"
+  },
+  {
+    "query": " aa",
+    "ranges": [
+      [
+        0,
+        1
+      ],
+      [
+        2,
+        3
+      ]
+    ],
+    "score": 59,
+    "text": "A AdaéBxA1ad./cxa/-da A a e1 éa A 1"
+  },
+  {
+    "query": "B",
+    "ranges": [
+      [
+        11,
+        12
+      ]
+    ],
+    "score": 30,
+    "text": "é Acx/cx eaBb 1"
+  },
+  {
+    "query": "é1",
+    "ranges": null,
+    "score": null,
+    "text": "ae-BaAcaae-xBaaax.Ax.xaa-B11Aac-dcA"
+  },
+  {
+    "query": "B",
+    "ranges": [
+      [
+        11,
+        12
+      ]
+    ],
+    "score": 30,
+    "text": "ed  eaa-eaaB é/x/éx"
+  },
+  {
+    "query": "b",
+    "ranges": [
+      [
+        3,
+        4
+      ]
+    ],
+    "score": 34,
+    "text": " c-Babb1edx1.aéc-/xaxd"
+  },
+  {
+    "query": "x",
+    "ranges": [
+      [
+        29,
+        30
+      ]
+    ],
+    "score": 34,
+    "text": "/B/ Béxé.-dx. -éxxcba1--Bbéa-xAxaax"
+  },
+  {
+    "query": "bba",
+    "ranges": [
+      [
+        18,
+        19
+      ],
+      [
+        20,
+        21
+      ],
+      [
+        27,
+        28
+      ]
+    ],
+    "score": 69,
+    "text": "Aa.-./xd-é./e ..AeB.bd/xcé.aexx"
+  },
+  {
+    "query": " ",
+    "ranges": null,
+    "score": null,
+    "text": " / c1  bA1xBae  A.bBxc Acé d 1dé-xx1 "
+  },
+  {
+    "query": "A",
+    "ranges": [
+      [
+        0,
+        1
+      ]
+    ],
+    "score": 36,
+    "text": "aB"
+  },
+  {
+    "query": " -",
+    "ranges": [
+      [
+        6,
+        7
+      ]
+    ],
+    "score": 36,
+    "text": "bx..- -Bé//-1 x..é e/.BaB.aAeBa-Bécd x"
+  },
+  {
+    "query": " /",
+    "ranges": [
+      [
+        0,
+        1
+      ]
+    ],
+    "score": 36,
+    "text": "/-d //daaeA"
+  },
+  {
+    "query": " x",
+    "ranges": [
+      [
+        26,
+        27
+      ]
+    ],
+    "score": 34,
+    "text": " -.ebcx eB ce aAb.  .1bB--xBc-- .aéB  é"
+  },
+  {
+    "query": "é-xé",
+    "ranges": null,
+    "score": null,
+    "text": "d éadx-axx1bx Bab  aeaa"
+  },
+  {
+    "query": "a -",
+    "ranges": [
+      [
+        0,
+        1
+      ],
+      [
+        8,
+        9
+      ]
+    ],
+    "score": 53,
+    "text": "Aa. éca -cbAé-éc dBddeeedédA"
+  },
+  {
+    "query": "aa ",
+    "ranges": [
+      [
+        20,
+        21
+      ],
+      [
+        22,
+        23
+      ]
+    ],
+    "score": 59,
+    "text": "Ax xd.x-a/ e /11ABd a aB 1caa"
+  },
+  {
+    "query": "1",
+    "ranges": [
+      [
+        1,
+        2
+      ]
+    ],
+    "score": 30,
+    "text": "x1dad/cxe"
+  },
+  {
+    "query": "--",
+    "ranges": [
+      [
+        22,
+        23
+      ],
+      [
+        25,
+        26
+      ]
+    ],
+    "score": 48,
+    "text": "/AabcAx-acAdc .a dbAa -eé- BAa "
+  },
+  {
+    "query": "a/.-a ",
+    "ranges": null,
+    "score": null,
+    "text": "e cAae//e"
+  },
+  {
+    "query": "Ad",
+    "ranges": [
+      [
+        4,
+        5
+      ],
+      [
+        6,
+        7
+      ]
+    ],
+    "score": 56,
+    "text": "-x.-A-debbeaé aa"
+  },
+  {
+    "query": "é",
+    "ranges": [
+      [
+        29,
+        30
+      ]
+    ],
+    "score": 34,
+    "text": "aaxéaa.xA . 1-e ceaAdée1c.  /é/xe-/b"
+  },
+  {
+    "query": "A 1 aa",
+    "ranges": [
+      [
+        12,
+        13
+      ],
+      [
+        14,
+        15
+      ],
+      [
+        20,
+        21
+      ],
+      [
+        23,
+        24
+      ]
+    ],
+    "score": 69,
+    "text": "éB -1-.dxdeda 1- bb.a-xaBB.bx "
+  },
+  {
+    "query": "ABBe1/",
+    "ranges": [
+      [
+        1,
+        2
+      ],
+      [
+        6,
+        7
+      ],
+      [
+        8,
+        9
+      ],
+      [
+        13,
+        14
+      ],
+      [
+        16,
+        17
+      ],
+      [
+        18,
+        19
+      ]
+    ],
+    "score": 108,
+    "text": " ace ebaBéédAe-a1a/A"
+  },
+  {
+    "query": "da /",
+    "ranges": null,
+    "score": null,
+    "text": "beéax-B xB"
+  },
+  {
+    "query": "x",
+    "ranges": [
+      [
+        31,
+        32
+      ]
+    ],
+    "score": 36,
+    "text": "  dbA.xa.-b ad1aeéeaa.ce1b.1-x x"
+  },
+  {
+    "query": "A ",
+    "ranges": [
+      [
+        20,
+        21
+      ]
+    ],
+    "score": 34,
+    "text": " .d /ed e1 d1e/1d-b/aa/"
+  },
+  {
+    "query": "-",
+    "ranges": [
+      [
+        11,
+        12
+      ]
+    ],
+    "score": 36,
+    "text": "ebeB1/exb/ - Bdabx   cbAé1"
+  },
+  {
+    "query": " a",
+    "ranges": [
+      [
+        23,
+        24
+      ]
+    ],
+    "score": 36,
+    "text": "cbbaaadaéaAeé  x1 é c1 Aaa/B 1cécB"
+  },
+  {
+    "query": "-1-d",
+    "ranges": null,
+    "score": null,
+    "text": "dxbAé.1aa"
+  },
+  {
+    "query": "1",
+    "ranges": [
+      [
+        1,
+        2
+      ]
+    ],
+    "score": 30,
+    "text": "a1 ac/BbdaB./bd"
+  },
+  {
+    "query": "bea",
+    "ranges": [
+      [
+        19,
+        21
+      ],
+      [
+        25,
+        26
+      ]
+    ],
+    "score": 79,
+    "text": " Bae/AaBéeeaa1é-c- BexaeéAd/adx1/d"
+  },
+  {
+    "query": " e./",
+    "ranges": [
+      [
+        28,
+        29
+      ],
+      [
+        30,
+        32
+      ]
+    ],
+    "score": 63,
+    "text": "/.abd  éx-aé /1A /x --é.1-cce-./ bBabe/"
+  },
+  {
+    "query": "bA",
+    "ranges": [
+      [
+        5,
+        6
+      ],
+      [
+        11,
+        12
+      ]
+    ],
+    "score": 49,
+    "text": " caaéBba/  a1c ébcbeb/-B-e1dé 1A"
+  },
+  {
+    "query": "//-",
+    "ranges": null,
+    "score": null,
+    "text": " A b /A"
+  },
+  {
+    "query": " .",
+    "ranges": [
+      [
+        23,
+        24
+      ]
+    ],
+    "score": 36,
+    "text": "cb1xé- ddc Ae1cAaaa1x  .a  cé1aéed e /xB"
+  },
+  {
+    "query": "AbB",
+    "ranges": [
+      [
+        9,
+        12
+      ]
+    ],
+    "score": 84,
+    "text": "Bxc-ae a.Abb/B-"
+  },
+  {
+    "query": "A",
+    "ranges": [
+      [
+        19,
+        20
+      ]
+    ],
+    "score": 34,
+    "text": "éé.  da-1é -b.Baé .ABa de xa"
+  },
+  {
+    "query": "b",
+    "ranges": [
+      [
+        6,
+        7
+      ]
+    ],
+    "score": 30,
+    "text": "c .-edBa-cé1-.dba"
+  },
+  {
+    "query": " ",
+    "ranges": null,
+    "score": null,
+    "text": "BxB / ca1a-a/d ca b.éAABé-"
+  },
+  {
+    "query": " b",
+    "ranges": [
+      [
+        22,
+        23
+      ]
+    ],
+    "score": 34,
+    "text": "aBédaAabBde1aa1 -Aba1/bbb xx1d"
+  },
+  {
+    "query": "é",
+    "ranges": [
+      [
+        27,
+        28
+      ]
+    ],
+    "score": 36,
+    "text": "1cdc/xdA1.é eéaec1aaAaé1bé éééeec-d-"
+  },
+  {
+    "query": "c  /",
+    "ranges": [
+      [
+        0,
+        1
+      ],
+      [
+        5,
+        6
+      ]
+    ],
+    "score": 46,
+    "text": "caca1/cé.acaBAac.-bc--cdAea/b1/b"
+  },
+  {
+    "query": "Ac",
+    "ranges": [
+      [
+        19,
+        21
+      ]
+    ],
+    "score": 59,
+    "text": "e-db1bBadb-e1aeae -ac"
+  },
+  {
+    "query": "AB1x/",
+    "ranges": null,
+    "score": null,
+    "text": "B.cabec/x deé-1e1 Adx .aab-aBbdb.bA xd1"
+  },
+  {
+    "query": "/é.  é",
+    "ranges": [
+      [
+        0,
+        2
+      ],
+      [
+        3,
+        5
+      ]
+    ],
+    "score": 100,
+    "text": "/éx.éc bé1B.xxA/bbdax dbébab1 /adb"
+  },
+  {
+    "query": "c c/B",
+    "ranges": [
+      [
+        2,
+        3
+      ],
+      [
+        4,
+        5
+      ],
+      [
+        6,
+        7
+      ],
+      [
+        13,
+        14
+      ]
+    ],
+    "score": 79,
+    "text": "bcc c / -d d.B.xaxa/B axe  c-b"
+  },
+  {
+    "query": " a",
+    "ranges": [
+      [
+        21,
+        22
+      ]
+    ],
+    "score": 30,
+    "text": " eéaaBaaBA/db B bcBeeA."
+  },
+  {
+    "query": "ax 1",
+    "ranges": [
+      [
+        0,
+        2
+      ],
+      [
+        8,
+        9
+      ]
+    ],
+    "score": 77,
+    "text": "ax-d x-a1cxAxbcA"
+  },
+  {
+    "query": " Bed1",
+    "ranges": null,
+    "score": null,
+    "text": "e.ax"
+  },
+  {
+    "query": "cb",
+    "ranges": [
+      [
+        31,
+        32
+      ],
+      [
+        33,
+        34
+      ]
+    ],
+    "score": 56,
+    "text": "a B/Aa.-e/caaé déB ABb.aééAb.a cdBaAc a"
+  },
+  {
+    "query": "a",
+    "ranges": [
+      [
+        0,
+        1
+      ]
+    ],
+    "score": 36,
+    "text": "ace-x/b-éA/..B d b-B//B/ xa//-1Ac"
+  },
+  {
+    "query": "-é",
+    "ranges": [
+      [
+        9,
+        10
+      ],
+      [
+        11,
+        12
+      ]
+    ],
+    "score": 39,
+    "text": "1BaeébA-a- é-xé1e d-1 ba1d-aA d1é"
+  },
+  {
+    "query": "b",
+    "ranges": [
+      [
+        22,
+        23
+      ]
+    ],
+    "score": 36,
+    "text": "axd-AB/é--c/-xdcBéx/c bbad"
+  },
+  {
+    "query": "dd1.-",
+    "ranges": null,
+    "score": null,
+    "text": " /aBA dxc-c--adedxé/B"
+  },
+  {
+    "query": "c",
+    "ranges": [
+      [
+        3,
+        4
+      ]
+    ],
+    "score": 34,
+    "text": "/x.cb b1 b-eA"
+  },
+  {
+    "query": "ac",
+    "ranges": [
+      [
+        9,
+        11
+      ]
+    ],
+    "score": 59,
+    "text": "aadxx1.e-acAA.e1bé-xad1.c/d axc/aa/bab-"
+  },
+  {
+    "query": "c",
+    "ranges": [
+      [
+        10,
+        11
+      ]
+    ],
+    "score": 36,
+    "text": "BB  aeaab cx xa a"
+  },
+  {
+    "query": "B",
+    "ranges": [
+      [
+        4,
+        5
+      ]
+    ],
+    "score": 30,
+    "text": "é  aBba Aac-a.eA /e"
+  },
+  {
+    "query": "1A",
+    "ranges": null,
+    "score": null,
+    "text": ". .ba A xbx/"
+  },
+  {
+    "query": "x",
+    "ranges": [
+      [
+        0,
+        1
+      ]
+    ],
+    "score": 36,
+    "text": "x-dBxéB 1é/c A"
+  },
+  {
+    "query": "1 b",
+    "ranges": [
+      [
+        23,
+        24
+      ],
+      [
+        25,
+        26
+      ]
+    ],
+    "score": 56,
+    "text": "aa -/ /a aaéeecBdc .A.-1.Bx/é"
+  },
+  {
+    "query": "1 ",
+    "ranges": [
+      [
+        8,
+        9
+      ]
+    ],
+    "score": 30,
+    "text": "aeB ca.B1x"
+  },
+  {
+    "query": "a",
+    "ranges": [
+      [
+        3,
+        4
+      ]
+    ],
+    "score": 36,
+    "text": "xa Axaééaee-daAaa..AAbB-bx  cdba x/"
+  },
+  {
+    "query": "décx",
+    "ranges": null,
+    "score": null,
+    "text": ".d "
+  },
+  {
+    "query": "ae",
+    "ranges": [
+      [
+        25,
+        27
+      ]
+    ],
+    "score": 62,
+    "text": ".b 1 /b  e B.ca1e .e1 Ad ae- cdbd"
+  },
+  {
+    "query": "ba",
+    "ranges": [
+      [
+        8,
+        10
+      ]
+    ],
+    "score": 59,
+    "text": "e.xéB.é/baB1  "
+  },
+  {
+    "query": "-",
+    "ranges": [
+      [
+        14,
+        15
+      ]
+    ],
+    "score": 36,
+    "text": "B 1Aaaa/é 1BB -a1/ab/bB-e eBab-"
+  },
+  {
+    "query": "e",
+    "ranges": [
+      [
+        4,
+        5
+      ]
+    ],
+    "score": 34,
+    "text": "x/ /eb1./xe/ x c b1e/ .baxaBBed // a"
+  },
+  {
+    "query": ".aB",
+    "ranges": null,
+    "score": null,
+    "text": "bcA 1 A-.B aeé11xxcxBé.a/B"
+  },
+  {
+    "query": " a",
+    "ranges": [
+      [
+        28,
+        29
+      ]
+    ],
+    "score": 36,
+    "text": " cda xde/axddéa.eBdx1eea.b  ac.eec-eaA"
+  },
+  {
+    "query": "eaB ",
+    "ranges": [
+      [
+        18,
+        19
+      ],
+      [
+        27,
+        29
+      ]
+    ],
+    "score": 58,
+    "text": "AébA bca.a.éd.Bbeae c AA1  AbaaB"
+  },
+  {
+    "query": "x a",
+    "ranges": [
+      [
+        10,
+        11
+      ],
+      [
+        15,
+        16
+      ]
+    ],
+    "score": 44,
+    "text": "c1aa ééad/xbé/éa"
+  },
+  {
+    "query": "-",
+    "ranges": [
+      [
+        2,
+        3
+      ]
+    ],
+    "score": 36,
+    "text": "c - "
+  },
+  {
+    "query": "axbab",
+    "ranges": null,
+    "score": null,
+    "text": " Abdaa 1dx eab-a x-béB/B"
+  },
+  {
+    "query": " a",
+    "ranges": [
+      [
+        5,
+        6
+      ]
+    ],
+    "score": 36,
+    "text": "xdx/ ad  d.Bc  bx/éeéacA  c.x/AéAdd/ea1a"
+  },
+  {
+    "query": "bd",
+    "ranges": [
+      [
+        1,
+        3
+      ]
+    ],
+    "score": 62,
+    "text": " Bd1 - xxAA..xa .b B/dBcéé/  c./. 1/1 .e"
+  },
+  {
+    "query": " e",
+    "ranges": [
+      [
+        23,
+        24
+      ]
+    ],
+    "score": 34,
+    "text": ".a1. c.axax.éxecbAc AB/eB1dA 1c"
+  },
+  {
+    "query": "B",
+    "ranges": [
+      [
+        9,
+        10
+      ]
+    ],
+    "score": 34,
+    "text": "d.--édé-.bA1.Bb/  ed"
+  },
+  {
+    "query": "e1 ",
+    "ranges": null,
+    "score": null,
+    "text": "- adx1éBdaA..BB "
+  },
+  {
+    "query": " b",
+    "ranges": [
+      [
+        6,
+        7
+      ]
+    ],
+    "score": 30,
+    "text": ". éacxB 11d e axa1/aaéBbbé1bbd1/eaB"
+  },
+  {
+    "query": "/d1",
+    "ranges": [
+      [
+        23,
+        24
+      ],
+      [
+        29,
+        31
+      ]
+    ],
+    "score": 59,
+    "text": ".-b/é-1adé dxa/xécA. bé/ e a.d1 éAabBae"
+  },
+  {
+    "query": "é",
+    "ranges": [
+      [
+        27,
+        28
+      ]
+    ],
+    "score": 34,
+    "text": "BabéBaé. .-ed//a  Aa-/ecAB.éc//acxea1"
+  },
+  {
+    "query": "aA",
+    "ranges": [
+      [
+        16,
+        17
+      ],
+      [
+        20,
+        21
+      ]
+    ],
+    "score": 51,
+    "text": "BBaAcébdBé-1 cBeA1a ae/ ."
+  },
+  {
+    "query": "exdBé",
+    "ranges": null,
+    "score": null,
+    "text": ".aAABA1-./A./a  éB Aé"
+  },
+  {
+    "query": "Ab",
+    "ranges": [
+      [
+        0,
+        1
+      ],
+      [
+        7,
+        8
+      ]
+    ],
+    "score": 44,
+    "text": "A d é1ebcA"
+  },
+  {
+    "query": "1B",
+    "ranges": [
+      [
+        10,
+        11
+      ],
+      [
+        12,
+        13
+      ]
+    ],
+    "score": 52,
+    "text": "exc /dé cB1-Ba-ea"
+  },
+  {
+    "query": " b/  ",
+    "ranges": [
+      [
+        1,
+        2
+      ],
+      [
+        4,
+        5
+      ]
+    ],
+    "score": 52,
+    "text": "xB  /1Acdxba/-aa./a.1A1dd/bxbx é"
+  },
+  {
+    "query": "aa",
+    "ranges": [
+      [
+        26,
+        28
+      ]
+    ],
+    "score": 59,
+    "text": "aée aBBc.-11/ .B-/c.ébx/b-Aae .e/x "
+  },
+  {
+    "query": "écebBé",
+    "ranges": null,
+    "score": null,
+    "text": "Bx ."
+  },
+  {
+    "query": "a/",
+    "ranges": [
+      [
+        9,
+        10
+      ],
+      [
+        11,
+        12
+      ]
+    ],
+    "score": 59,
+    "text": "a.1x-e b A /a/b1-1e x"
+  },
+  {
+    "query": " d",
+    "ranges": [
+      [
+        0,
+        1
+      ]
+    ],
+    "score": 36,
+    "text": "dB"
+  },
+  {
+    "query": "a",
+    "ranges": [
+      [
+        22,
+        23
+      ]
+    ],
+    "score": 36,
+    "text": "-  -  1xc c-éa1bAéa/c accdBx/ aA11ec."
+  },
+  {
+    "query": " -",
+    "ranges": [
+      [
+        20,
+        21
+      ]
+    ],
+    "score": 34,
+    "text": " ccaaa aAxé 1B AA.a.-.e1c-."
+  },
+  {
+    "query": "ba  ",
+    "ranges": [
+      [
+        11,
+        13
+      ]
+    ],
+    "score": 62,
+    "text": "ABxddxx A1 bA/aé"
+  },
+  {
+    "query": "/",
+    "ranges": [
+      [
+        25,
+        26
+      ]
+    ],
+    "score": 36,
+    "text": "ddAeaéA d -dxb  -Ax.c-be /d/ ébexa"
+  },
+  {
+    "query": "a",
+    "ranges": [
+      [
+        19,
+        20
+      ]
+    ],
+    "score": 34,
+    "text": " bA bxbc  cc/  c/ /A  dd /eA "
+  },
+  {
+    "query": "AAa",
+    "ranges": [
+      [
+        7,
+        8
+      ],
+      [
+        9,
+        11
+      ]
+    ],
+    "score": 72,
+    "text": "d ea   A1aABc1é1a/.dd1 "
+  },
+  {
+    "query": "B",
+    "ranges": [
+      [
+        2,
+        3
+      ]
+    ],
+    "score": 36,
+    "text": "a B/daax eeeédxe.Aexdda-dd  a-"
+  },
+  {
+    "query": "/é A/c",
+    "ranges": null,
+    "score": null,
+    "text": "Bec--bA-Ac-1éé-ac.  B1 /d--1 adBaBxA"
+  },
+  {
+    "query": "a é",
+    "ranges": [
+      [
+        0,
+        1
+      ],
+      [
+        3,
+        4
+      ]
+    ],
+    "score": 57,
+    "text": "a-/éxB eBdBe d/d1c"
+  },
+  {
+    "query": "/ x",
+    "ranges": [
+      [
+        0,
+        2
+      ]
+    ],
+    "score": 62,
+    "text": "/x AA"
+  },
+  {
+    "query": "a  ",
+    "ranges": [
+      [
+        14,
+        15
+      ]
+    ],
+    "score": 36,
+    "text": "éeaa/dAababéb a.xaaAd/aaéx/.e//"
+  },
+  {
+    "query": "A",
+    "ranges": [
+      [
+        3,
+        4
+      ]
+    ],
+    "score": 36,
+    "text": "é1 a/a xaaeB -"
+  },
+  {
+    "query": "c 111",
+    "ranges": null,
+    "score": null,
+    "text": ".éxx-b/Bb-AcA-1aé1B"
+  },
+  {
+    "query": "é",
+    "ranges": [
+      [
+        18,
+        19
+      ]
+    ],
+    "score": 34,
+    "text": "1a xad ebeaxBc.Bé.é1bcacAda--d-b."
+  },
+  {
+    "query": "é  ",
+    "ranges": [
+      [
+        2,
+        3
+      ]
+    ],
+    "score": 34,
+    "text": "B/é/d ax"
+  },
+  {
+    "query": "  AABA",
+    "ranges": [
+      [
+        7,
+        11
+      ]
+    ],
+    "score": 99,
+    "text": "ab-/axeAababb1  cec/cbé/ B"
+  },
+  {
+    "query": "e-b",
+    "ranges": [
+      [
+        15,
+        16
+      ],
+      [
+        21,
+        23
+      ]
+    ],
+    "score": 68,
+    "text": "aB//Aax-dxéaxa/ebAc B-b  Bé-"
+  }
+]

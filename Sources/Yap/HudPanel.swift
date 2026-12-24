@@ -43,6 +43,7 @@ final class HudController {
         panel.hidesOnDeactivate = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         panel.isMovable = false
+        if TestSeams.isInvisible { panel.alphaValue = 0 }
 
         let view = HudCanvasView(logoProvider: logoProvider)
         panel.contentView = view
@@ -67,7 +68,7 @@ final class HudController {
             self?.finishHide()
         }
         view.onInteractivityChanged = { [weak self] interactive in
-            self?.panel.ignoresMouseEvents = !interactive
+            self?.panel.ignoresMouseEvents = !interactive || TestSeams.isInvisible
         }
         view.onDesiredSizeChanged = { [weak self] size in
             self?.positionPanel(size: size)
@@ -133,6 +134,21 @@ final class HudController {
         view.cacheDisplay(in: bounds, to: rep)
         if let png = rep.representation(using: .png, properties: [:]) {
             try? png.write(to: url)
+        }
+    }
+
+    /// Microseconds to update and draw each of `count` recording frames, for the test suites' benchmark.
+    func timeFrames(_ count: Int) -> [Double] {
+        show(isToggleMode: true)
+        defer { hide() }
+        view.settleForSnapshot()
+        guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return [] }
+        return (0..<count).map { frame in
+            view.targetLevel = CGFloat(frame % 10) / 10
+            let start = DispatchTime.now().uptimeNanoseconds
+            view.tick()
+            view.cacheDisplay(in: view.bounds, to: rep)
+            return Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000
         }
     }
 

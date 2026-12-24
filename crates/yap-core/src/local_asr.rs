@@ -460,6 +460,20 @@ fn file_size(path: &Path) -> u64 {
     fs::metadata(path).map_or(0, |m| if m.is_file() { m.len() } else { 0 })
 }
 
+/// Where to download a model file into `dir`, the model's own folder: its usual address, or
+/// `<base_url>/<model id>/<filename>` from a test server.
+fn download_url(file: &ModelFile, dir: &Path, base_url: Option<&str>) -> String {
+    match (base_url.filter(|base| !base.is_empty()), dir.file_name()) {
+        (Some(base), Some(id)) => format!(
+            "{}/{}/{}",
+            base.trim_end_matches('/'),
+            id.to_string_lossy(),
+            file.filename
+        ),
+        _ => file.url.to_string(),
+    }
+}
+
 /// Share of the progress bar for downloading; the rest is for checking that the model runs.
 const DOWNLOAD_SHARE: f32 = 0.95;
 
@@ -512,6 +526,8 @@ fn fetch_files(
     let fetch = async {
         fs::create_dir_all(dir)?;
         let client = download::client()?;
+        // Lets tests download from a local server, such as `testing/cloud_mock/server.py`.
+        let base_url = std::env::var("YAP_LOCAL_ASR_BASE_URL").ok();
         let total: u64 = files.iter().map(|file| file.expected_bytes).sum();
         let mut finished = 0;
         let mut reported = -1.0;
@@ -527,7 +543,8 @@ fn fetch_files(
         for file in files {
             let path = dir.join(file.filename);
             if file_size(&path) != file.expected_bytes {
-                fetch_file(&client, file, &path, cancel, |bytes| {
+                let url = download_url(file, dir, base_url.as_deref());
+                fetch_file(&client, &url, &path, cancel, |bytes| {
                     report(finished + bytes)
                 })
                 .await?;
@@ -545,14 +562,15 @@ fn fetch_files(
 /// deletes the partial file.
 async fn fetch_file(
     client: &reqwest::Client,
-    file: &ModelFile,
+    url: &str,
     path: &Path,
     cancel: &AtomicBool,
     mut on_bytes: impl FnMut(u64),
 ) -> Result<(), AsrError> {
-    let part =
-        tempfile::TempPath::try_from_path(path.with_file_name(format!("{}.part", file.filename)))?;
-    let mut response = client.get(file.url).send().await?.error_for_status()?;
+    let mut part = path.as_os_str().to_owned();
+    part.push(".part");
+    let part = tempfile::TempPath::try_from_path(PathBuf::from(part))?;
+    let mut response = client.get(url).send().await?.error_for_status()?;
     let mut out = fs::File::create(&part)?;
     let mut received = 0;
     while let Some(chunk) = response.chunk().await? {
@@ -715,3 +733,25 @@ pub fn transcribe_samples(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod base_url_tests {
+    use super::*;
+
+    #[test]
+    fn models_download_from_their_usual_address_unless_a_base_url_is_set() {
+        for model in MODELS {
+            let dir = model_dir(Path::new("data"), model.id);
+            for file in model.files {
+                assert_eq!(download_url(file, &dir, None), file.url);
+                assert_eq!(download_url(file, &dir, Some("")), file.url);
+                for base in ["http://127.0.0.1:9/models", "http://127.0.0.1:9/models/"] {
+                    assert_eq!(
+                        download_url(file, &dir, Some(base)),
+                        format!("http://127.0.0.1:9/models/{}/{}", model.id, file.filename)
+                    );
+                }
+            }
+        }
+    }
+}

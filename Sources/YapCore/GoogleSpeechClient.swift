@@ -355,8 +355,14 @@ public final class GoogleSpeechSession: @unchecked Sendable {
         }
     }
 
+    /// `YAP_SPEECH_ENDPOINT` when set (the test suites' mock server), else Google's service.
+    private static let endpoint = TestSeams.resolveURL(
+        TestSeams.value("YAP_SPEECH_ENDPOINT"),
+        default: GoogleSpeechProtocol.endpoint
+    )
+
     private static func makeURL(query: [(String, String)]) -> URL {
-        var comps = URLComponents(url: GoogleSpeechProtocol.endpoint, resolvingAgainstBaseURL: false)!
+        var comps = URLComponents(url: endpoint, resolvingAgainstBaseURL: false)!
         comps.queryItems = query.map { URLQueryItem(name: $0.0, value: $0.1) }
         return comps.url!
     }

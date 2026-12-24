@@ -5,6 +5,7 @@ on:
     paths:
       - 'crates/**'
       - 'windows/**'
+      - 'testing/**'
       - 'scripts/yap-installer.iss'
       - 'scripts/stage-windows-runtime.ps1'
       - '.github/workflows/windows-ci.yml'
@@ -12,16 +13,29 @@ on:
     paths:
       - 'crates/**'
       - 'windows/**'
+      - 'testing/**'
       - 'scripts/yap-installer.iss'
       - 'scripts/stage-windows-runtime.ps1'
       - '.github/workflows/windows-ci.yml'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build-and-test:
     runs-on: windows-latest
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
+
+      - name: Verify the fixtures and prove that the gate catches regressions
+        shell: bash
+        env:
+          PYTHONUTF8: '1'
+        run: |
+          python testing/fixtures/generate_fixtures.py --verify
+          python -m unittest discover -s testing/gate -p 'test_*.py' -v
 
       - name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -38,6 +52,7 @@ jobs:
           YAP_CLEANUP_TEST_ARCHIVE=../../cleanup-test.zip cargo test --manifest-path crates/yap-core/Cargo.toml cleanup::tests::real_cleanup
 
       - name: Run unit tests
+        shell: bash # PowerShell would only report the last command's failure.
         run: |
           cargo test --manifest-path crates/yap-core/Cargo.toml
           cargo test --manifest-path windows/Cargo.toml
@@ -49,6 +64,9 @@ jobs:
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
+
+      - name: Run companion UI tests
+        run: dotnet test windows/YapUI.Tests/YapUI.Tests.csproj
 
       - name: Publish WinUI 3 companion UI
         run: dotnet publish windows/YapUI/YapUI.csproj -c Release -r win-x64 -o windows/YapUI/publish
@@ -103,4 +121,38 @@ jobs:
             windows/target/release/msvcp140*.dll
             windows/target/release/concrt140.dll
             dist/yap-v${{ steps.ver.outputs.version }}-windows-x64-setup.exe
+          if-no-files-found: error
+
+      - name: Run every suite against the real Windows app
+        shell: bash
+        env:
+          PYTHONUTF8: '1' # Transcripts don't fit the console's legacy code page.
+          YAP_CLEANUP_TEST_ARCHIVE: ${{ github.workspace }}/cleanup-test.zip
+        run: |
+          code=0
+          python testing/replay/run_replay.py --platform windows --output build/test-results/windows/replay.json || code=1
+          python testing/faults/run_faults.py --platform windows --output build/test-results/windows/faults.json || code=1
+          python testing/replay/run_ui.py --platform windows --output build/test-results/windows/ui.json || code=1
+          python testing/soak/run_soak.py --platform windows --profile smoke --output build/test-results/windows/soak.json || code=1
+          python testing/bench/run_bench.py --platform windows --output build/test-results/windows/bench.json || code=1
+          exit "$code"
+
+      - name: Evaluate the Windows gate
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          python testing/gate/evaluate_gate.py --results-dir build/test-results --require-platforms windows \
+            --output-md build/test-results/windows/gate.md --output-json build/test-results/windows/gate.json
+
+      - name: Add the gate report to the job summary
+        if: always()
+        shell: bash
+        run: cat build/test-results/windows/gate.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-windows
+          path: build/test-results/windows/
           if-no-files-found: error

@@ -6,6 +6,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use serde_json::json;
 use tokio::runtime::Runtime;
 use tokio::task::JoinHandle;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
@@ -13,7 +14,7 @@ use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, PostQuitMessage, WM_
 
 use yap_core::audio_utils;
 use yap_core::cleanup;
-use yap_core::config::{AppConfig, AppPaths, ConfigStore};
+use yap_core::config::{AppConfig, ConfigStore};
 use yap_core::google_speech::{GoogleSpeechSession, SpeechServiceError};
 use yap_core::history::{HistoryEntry, HistoryStore};
 use yap_core::hud_render::{HudFailure, NoticeIcon};
@@ -26,13 +27,18 @@ use crate::downloads::{
     model_for_recording, Download, ModelDownloads, Outcome, ProgressThrottle,
 };
 use crate::hud::{HudCommand, HudWindow};
+use crate::paths;
 use crate::recordings;
 use crate::shortcuts::ShortcutManager;
+use crate::test_control::TestRequest;
+use crate::test_seams::{self, Fault};
 use crate::tray::{autostart, TrayAction, TrayIcon};
 use crate::ui_ipc::{UiIpcServer, UiState};
 use crate::ui_proto::{MainTab, UiTarget};
 use crate::ui_window::{UiAction, UiWindows};
 use crate::updater::{self, UpdateState};
+
+mod test_commands;
 
 pub const WM_APP_WAKE: u32 = WM_APP + 100;
 pub const WM_APP_TOGGLE: u32 = WM_APP + 200;
@@ -128,6 +134,8 @@ pub enum AppMsg {
     /// The companion exited before it could act on this request.
     ReopenUi(UiTarget),
     DevicesChanged,
+    /// A command from `yap.exe --test-cmd`. Only sent if a test control pipe is configured.
+    Test(TestRequest),
 }
 
 pub enum TranscriptionFailure {
@@ -190,10 +198,10 @@ pub struct AppController {
 
 impl AppController {
     pub fn new(rt: Arc<Runtime>, dispatcher: AppDispatcher) -> Result<Self, String> {
-        let mut config = ConfigStore::load_default();
-        let data_dir = AppPaths::data_dir();
+        let mut config = ConfigStore::load_from(&paths::config_file());
+        let data_dir = paths::data_dir();
         config.cleanup_enabled &= cleanup::installed(&data_dir);
-        let last_transcript = HistoryStore::latest().map(|e| e.text);
+        let last_transcript = HistoryStore::latest_in(&paths::history_dir()).map(|e| e.text);
 
         // Before the first enumeration, so no change falls between the two.
         let d_dev = dispatcher.clone();
@@ -335,8 +343,11 @@ impl AppController {
                         let text_for_hist = trimmed.clone();
                         let d_hist = self.dispatcher.clone();
                         self.rt.spawn_blocking(move || {
-                            match HistoryStore::save(&text_for_hist, &samples) {
-                                Ok(entry) => d_hist.send(AppMsg::HistorySaved(entry)),
+                            match HistoryStore::save_in(&text_for_hist, &samples, &paths::history_dir()) {
+                                Ok(entry) => {
+                                    test_seams::history_saved(&entry.id, &entry.text);
+                                    d_hist.send(AppMsg::HistorySaved(entry));
+                                }
                                 Err(err) => crate::yap_log!("history: save failed: {err}"),
                             }
                         });
@@ -345,11 +356,15 @@ impl AppController {
                     }
                     Err(TranscriptionFailure::NoSpeech) => {
                         crate::yap_log!("transcription: no speech detected");
+                        test_seams::emit("transcribe_failed", || json!({ "reason": "no_speech" }));
                         self.failed_samples = Some(samples);
                         self.set_state(DictationState::Failed(HudFailure::NoSpeech));
                     }
                     Err(TranscriptionFailure::Error(err)) => {
                         crate::yap_log!("transcription: failed: {err}");
+                        test_seams::emit("transcribe_failed", || {
+                            json!({ "reason": "error", "error": err })
+                        });
                         self.failed_samples = Some(samples);
                         self.set_state(DictationState::Failed(HudFailure::Error));
                     }
@@ -364,6 +379,9 @@ impl AppController {
                 self.sync_ui_ipc();
             }
             AppMsg::ModelDownloadFinished { id, outcome } => {
+                test_seams::emit("model_download", || {
+                    json!({ "model": id.as_str(), "outcome": format!("{outcome:?}") })
+                });
                 if self.models.entry(id).finish(outcome) {
                     self.select_model(id);
                     self.config_changed();
@@ -510,6 +528,7 @@ impl AppController {
                     }
                 }
             }
+            AppMsg::Test(request) => self.handle_test_request(request),
         }
     }
 
@@ -546,18 +565,20 @@ impl AppController {
             self.ensure_history_loaded();
             self.ui.set_history(self.history_entries.clone());
             self.ui.open_main(tab);
+            test_seams::emit("window_opened", || json!({ "ui": "win32" }));
         }
     }
 
     fn open_onboarding_window(&mut self) {
         if !self.ui_ipc.open(UiTarget::Onboarding) {
             self.ui.open_onboarding();
+            test_seams::emit("window_opened", || json!({ "ui": "win32" }));
         }
     }
 
     fn ensure_history_loaded(&mut self) {
         if !self.history_loaded {
-            self.history_entries = HistoryStore::list();
+            self.history_entries = HistoryStore::list_in(&paths::history_dir());
             self.history_loaded = true;
         }
     }
@@ -588,7 +609,7 @@ impl AppController {
 
     /// Saves settings that changed outside the settings window and shows them there.
     fn config_changed(&mut self) {
-        let _ = ConfigStore::save_default(&self.config);
+        let _ = ConfigStore::save_to(&self.config, &paths::config_file());
         self.ui.set_config(self.config.clone());
         self.sync_ui_ipc();
     }
@@ -742,7 +763,7 @@ impl AppController {
         }
         let d = self.dispatcher.clone();
         self.rt.spawn_blocking(move || {
-            let source = AppPaths::history_dir().join(format!("{id}.wav"));
+            let source = paths::recording(&paths::history_dir(), &id);
             if let Err(err) = recordings::export(&source, &dest) {
                 crate::yap_log!("history: couldn't export {id}: {err}");
                 d.send(AppMsg::ExportFailed);
@@ -855,6 +876,9 @@ impl AppController {
     /// so that audio stays on this computer.
     fn report_missing_model(&mut self, model: TranscriptionModelId) {
         crate::yap_log!("transcription: {model} isn't downloaded");
+        test_seams::emit("transcribe_failed", || {
+            json!({ "reason": "model_missing", "model": model.as_str() })
+        });
         self.failed_samples = None;
         self.state = DictationState::Idle;
         self.hud.apply(HudCommand::Notice {
@@ -896,6 +920,13 @@ impl AppController {
             }),
         ) {
             Ok(recorder) => {
+                test_seams::emit("record_start", || {
+                    json!({
+                        "audio_source": test_seams::audio_source(),
+                        "hands_free": hands_free,
+                        "model": plan.primary.as_str(),
+                    })
+                });
                 self.active_recording = Some(ActiveRecording { recorder, session });
                 self.set_state(DictationState::Recording { hands_free });
                 // Loads in the background while the user speaks. Does nothing for the cloud.
@@ -924,6 +955,7 @@ impl AppController {
                 }
                 self.media_muter.restore();
                 crate::yap_log!("audio: couldn't start recording: {err}");
+                test_seams::emit("record_failed", || json!({ "error": err }));
                 self.set_state(DictationState::Failed(HudFailure::Error));
             }
         }
@@ -933,6 +965,7 @@ impl AppController {
         let Some(active) = self.active_recording.take() else {
             return;
         };
+        test_seams::mark_released();
         self.media_muter.restore();
         if self.config.sound_effects_enabled {
             self.stop_history_playback();
@@ -941,6 +974,7 @@ impl AppController {
         self.set_state(DictationState::Transcribing);
 
         let samples = active.recorder.stop();
+        test_seams::emit("record_stop", || json!({ "samples": samples.len() }));
         if let Some(session) = &active.session {
             session.finish_audio();
         }
@@ -957,6 +991,9 @@ impl AppController {
             session.cancel();
         }
         let samples = active.recorder.stop();
+        test_seams::emit("cancelled", || {
+            json!({ "phase": "recording", "samples_kept": samples.len() })
+        });
         if samples.is_empty() {
             self.set_state(DictationState::Idle);
         } else {
@@ -970,6 +1007,10 @@ impl AppController {
         if let Some(handle) = self.active_transcription.take() {
             handle.abort();
         }
+        test_seams::emit("cancelled", || {
+            let kept = self.failed_samples.as_ref().map_or(0, |s| s.len());
+            json!({ "phase": "transcribing", "samples_kept": kept })
+        });
         if self.failed_samples.is_some() {
             self.set_state(DictationState::Failed(HudFailure::Cancelled));
         } else {
@@ -1026,7 +1067,26 @@ impl AppController {
                 return;
             }
 
-            let res = match transcribe(&data_dir, plan, session, &samples).await {
+            let started = Instant::now();
+            test_seams::emit("transcribe_start", || {
+                json!({
+                    "model": plan.primary.as_str(),
+                    "samples": samples.len(),
+                    "streamed": session.is_some(),
+                })
+            });
+            let transcript = transcribe(&data_dir, plan, session, &samples).await;
+            if let Ok((text, model)) = &transcript {
+                test_seams::emit("transcribe_done", || {
+                    json!({
+                        "text": text,
+                        "model": model.as_str(),
+                        "fallback": *model != plan.primary,
+                        "ms": test_seams::millis(started.elapsed()),
+                    })
+                });
+            }
+            let res = match transcript {
                 Ok((text, model)) if cleanup => {
                     Ok(clean_transcript(data_dir, text.trim().to_owned(), model).await)
                 }
@@ -1047,6 +1107,9 @@ impl AppController {
         let d = self.dispatcher.clone();
         self.rt.spawn_blocking(move || {
             let pasted = ClipboardPaster::paste(&text, smart);
+            if !pasted {
+                test_seams::emit("paste_failed", || json!({ "raw_text": text }));
+            }
             d.send(AppMsg::PasteFinished { text, pasted });
         });
     }
@@ -1057,7 +1120,7 @@ impl AppController {
             TrayAction::PasteLast => self.handle_event(YapEvent::PasteLast),
             TrayAction::SelectMic(mic_id) => {
                 self.config.selected_mic_id = mic_id.clone();
-                let _ = ConfigStore::save_default(&self.config);
+                let _ = ConfigStore::save_to(&self.config, &paths::config_file());
                 let switched = self.audio_devices.set_selected_id(mic_id);
                 self.ui.set_config(self.config.clone());
                 self.sync_ui_ipc();
@@ -1094,7 +1157,7 @@ impl AppController {
                 self.select_model(new_cfg.transcription_model);
                 let mic_changed = self.config.selected_mic_id != new_cfg.selected_mic_id;
                 self.config = new_cfg;
-                let _ = ConfigStore::save_default(&self.config);
+                let _ = ConfigStore::save_to(&self.config, &paths::config_file());
                 if let Some(sc) = &self.shortcuts {
                     sc.update_config(&self.config);
                 }
@@ -1148,7 +1211,7 @@ impl AppController {
                 let _ = ClipboardPaster::copy_to_clipboard(&text);
             }
             UiAction::DeleteHistory(id) => {
-                match HistoryStore::delete(&id) {
+                match HistoryStore::delete_in(&id, &paths::history_dir()) {
                     Ok(()) => {}
                     // Deleted outside the app: only the list is out of date.
                     Err(err) if err.kind() == io::ErrorKind::NotFound => {}
@@ -1161,7 +1224,7 @@ impl AppController {
                     self.history_entries.retain(|e| e.id != id);
                     self.history_entries.first().map(|e| e.text.clone())
                 } else {
-                    HistoryStore::latest().map(|e| e.text)
+                    HistoryStore::latest_in(&paths::history_dir()).map(|e| e.text)
                 };
                 self.history_changed();
                 self.sync_tray();
@@ -1199,7 +1262,7 @@ impl AppController {
             }
             UiAction::OnboardingCompleted { open_settings } => {
                 self.config.has_completed_onboarding = true;
-                let _ = ConfigStore::save_default(&self.config);
+                let _ = ConfigStore::save_to(&self.config, &paths::config_file());
                 self.ui.set_config(self.config.clone());
                 self.sync_ui_ipc();
                 if open_settings {
@@ -1272,6 +1335,9 @@ async fn transcribe_on_device(
     model: TranscriptionModelId,
     samples: &Arc<Vec<i16>>,
 ) -> Result<(String, TranscriptionModelId), String> {
+    if test_seams::fault(Fault::ModelCorrupt) {
+        return Err(AsrError::Model("corrupt model file (injected)".into()).to_string());
+    }
     let data_dir = data_dir.to_owned();
     let samples = Arc::clone(samples);
     let work = tokio::task::spawn_blocking(move || {
@@ -1290,11 +1356,20 @@ async fn clean_transcript(data_dir: PathBuf, text: String, model: TranscriptionM
         return text;
     }
     let raw = text.clone();
+    let started = Instant::now();
     let work = tokio::task::spawn_blocking(move || {
         cleanup::clean_for(&data_dir, &text, model.cleanup_asr())
     });
-    match tokio::time::timeout(CLEANUP_TIMEOUT, work).await {
-        Ok(Ok(cleaned)) => cleaned,
-        _ => raw,
-    }
+    let cleaned = match tokio::time::timeout(CLEANUP_TIMEOUT, work).await {
+        Ok(Ok(cleaned)) => Some(cleaned),
+        _ => None,
+    };
+    test_seams::emit("cleanup_done", || {
+        json!({
+            "input": raw,
+            "output": cleaned,
+            "ms": test_seams::millis(started.elapsed()),
+        })
+    });
+    cleaned.unwrap_or(raw)
 }

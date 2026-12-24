@@ -1,0 +1,91 @@
+[
+  {
+    "type": "get_state"
+  },
+  {
+    "type": "set_config",
+    "config": {
+      "push_to_talk": {
+        "vk_code": 163,
+        "modifiers": 0,
+        "is_modifier_only": true
+      },
+      "hands_free": null,
+      "paste_last": {
+        "vk_code": 86,
+        "modifiers": 3,
+        "is_modifier_only": false
+      },
+      "confirm_delete": true,
+      "selected_mic_id": null,
+      "sound_effects_enabled": false,
+      "mute_media_while_dictating": true,
+      "cleanup_enabled": false,
+      "smart_context_formatting": true,
+      "has_completed_onboarding": false,
+      "transcription_model": "cloud",
+      "offline_fallback_enabled": true,
+      "fallback_model": "parakeet-v2"
+    }
+  },
+  {
+    "type": "shortcut_capture",
+    "capturing": true
+  },
+  {
+    "type": "refresh_devices"
+  },
+  {
+    "type": "play_audio",
+    "path": "C:\\clip.wav"
+  },
+  {
+    "type": "stop_audio"
+  },
+  {
+    "type": "copy_text",
+    "text": "na\u00EFve \u0022\u65E5\u672C\u8A9E\u0022\n\uD83D\uDE00"
+  },
+  {
+    "type": "delete_history",
+    "id": "2026-10-06_14-03-22"
+  },
+  {
+    "type": "export_audio",
+    "id": "2026-10-06_14-03-22",
+    "dest_path": "C:\\out.wav"
+  },
+  {
+    "type": "download_model",
+    "id": "parakeet-v3",
+    "select_when_ready": true
+  },
+  {
+    "type": "cancel_model_download",
+    "id": "parakeet-v3"
+  },
+  {
+    "type": "delete_model",
+    "id": "parakeet-v3"
+  },
+  {
+    "type": "cancel_cleanup_download"
+  },
+  {
+    "type": "delete_cleanup_model"
+  },
+  {
+    "type": "check_updates"
+  },
+  {
+    "type": "install_update"
+  },
+  {
+    "type": "set_launch_at_login",
+    "enabled": true
+  },
+  {
+    "type": "complete_onboarding",
+    "open_settings": false
+  }
+]

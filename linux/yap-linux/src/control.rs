@@ -7,14 +7,17 @@
 //! - `SetShortcutBinding()`, `ResetShortcutBinding()` and `PauseShortcuts()` let Settings change
 //!   them on KDE Plasma
 //! - `FinishOnboarding()` tells the daemon that first-run setup is done
+//! - `StartRecording()`, `StopRecording()`, `OpenTab()` and `Status()` are for scripts
+//! - `SetAudioFile()`, `SetFault()` and `TestAction()` only work in a test, see `telemetry`
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use tokio::sync::{mpsc::UnboundedSender, watch};
 use zbus::fdo::{RequestNameFlags, RequestNameReply};
 
 use crate::Event;
 use crate::backend::shortcut::{self, Bindings, Rebinder, RebinderSlot};
 use crate::config::APP_ID;
+use crate::{telemetry, window};
 
 const PATH: &str = "/io/github/mohiwalla/yap";
 
@@ -30,6 +33,20 @@ impl Service {
             zbus::fdo::Error::NotSupported("Yap can only change shortcuts on KDE Plasma".into())
         })
     }
+}
+
+/// What a shortcut or HUD button called `name` does.
+fn test_event(name: &str) -> Option<Event> {
+    Some(match name {
+        "hold" => Event::StartHold,
+        "release" => Event::StopHold,
+        "hands-free" => Event::ToggleHandsFree,
+        "dismiss" => Event::Dismiss,
+        "retry" => Event::Retry,
+        "paste-last" => Event::PasteLast,
+        "copy-last" => Event::CopyLast,
+        _ => return None,
+    })
 }
 
 fn failed(error: anyhow::Error) -> zbus::fdo::Error {
@@ -81,6 +98,39 @@ impl Service {
     fn finish_onboarding(&self, announce: bool) {
         let _ = self.events.send(Event::FinishOnboarding { announce });
     }
+
+    fn start_recording(&self, hold: bool) {
+        let _ = self.events.send(if hold { Event::StartHold } else { Event::Start });
+    }
+
+    fn stop_recording(&self) {
+        let _ = self.events.send(Event::StopHud);
+    }
+
+    fn open_tab(&self, tab: &str) {
+        window::open(tab);
+    }
+
+    fn status(&self) -> String {
+        crate::status().to_string()
+    }
+
+    fn set_audio_file(&self, path: &str) -> zbus::fdo::Result<()> {
+        telemetry::set_wav(path).map_err(failed)
+    }
+
+    fn set_fault(&self, name: &str) -> zbus::fdo::Result<()> {
+        telemetry::set_fault(name).map_err(failed)
+    }
+
+    fn test_action(&self, name: &str) -> zbus::fdo::Result<()> {
+        let event = test_event(name)
+            .filter(|_| telemetry::is_active())
+            .with_context(|| format!("Yap wasn't started for testing, or can't do \"{name}\""))
+            .map_err(failed)?;
+        let _ = self.events.send(event);
+        Ok(())
+    }
 }
 
 #[zbus::proxy(
@@ -97,6 +147,13 @@ trait Control {
     fn reset_shortcut_binding(&self, action: &str) -> zbus::Result<String>;
     fn pause_shortcuts(&self, paused: bool) -> zbus::Result<()>;
     fn finish_onboarding(&self, announce: bool) -> zbus::Result<()>;
+    fn start_recording(&self, hold: bool) -> zbus::Result<()>;
+    fn stop_recording(&self) -> zbus::Result<()>;
+    fn open_tab(&self, tab: &str) -> zbus::Result<()>;
+    fn status(&self) -> zbus::Result<String>;
+    fn set_audio_file(&self, path: &str) -> zbus::Result<()>;
+    fn set_fault(&self, name: &str) -> zbus::Result<()>;
+    fn test_action(&self, name: &str) -> zbus::Result<()>;
 }
 
 /// Claims `io.github.mohiwalla.yap`. Fails if another Yap daemon already holds it.
@@ -145,6 +202,35 @@ fn explain(error: zbus::Error) -> anyhow::Error {
 /// Toggles recording in the running Yap daemon.
 pub async fn toggle() -> Result<()> {
     daemon().await?.toggle().await.map_err(explain)
+}
+
+/// Starts recording, from `wav` if given, unless the daemon already records.
+pub async fn start_recording(hold: bool, wav: Option<String>) -> Result<()> {
+    let daemon = daemon().await?;
+    if let Some(wav) = wav {
+        daemon.set_audio_file(&wav).await.map_err(explain)?;
+    }
+    daemon.start_recording(hold).await.map_err(explain)
+}
+
+pub async fn stop_recording() -> Result<()> {
+    daemon().await?.stop_recording().await.map_err(explain)
+}
+
+pub async fn open_tab(tab: String) -> Result<()> {
+    daemon().await?.open_tab(&tab).await.map_err(explain)
+}
+
+pub async fn status() -> Result<String> {
+    daemon().await?.status().await.map_err(explain)
+}
+
+pub async fn set_fault(name: String) -> Result<()> {
+    daemon().await?.set_fault(&name).await.map_err(explain)
+}
+
+pub async fn test_action(name: String) -> Result<()> {
+    daemon().await?.test_action(&name).await.map_err(explain)
 }
 
 /// Asks the running Yap daemon (if any) to reload `~/.config/yap/config.json`.

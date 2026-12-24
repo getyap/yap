@@ -494,6 +494,9 @@ pub mod autostart {
     const VALUE_NAME: PCWSTR = w!("Yap");
 
     pub fn is_enabled() -> bool {
+        if crate::paths::is_isolated() {
+            return false;
+        }
         unsafe {
             let mut key = HKEY::default();
             if RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY, 0, KEY_READ, &mut key) != ERROR_SUCCESS {
@@ -515,6 +518,10 @@ pub mod autostart {
     }
 
     pub fn set_enabled(enabled: bool) -> Result<(), String> {
+        // The Run key belongs to the user's own Yap, not to a test instance.
+        if crate::paths::is_isolated() {
+            return Err("not available with a separate YAP_DATA_DIR".to_string());
+        }
         unsafe {
             let mut key = HKEY::default();
             let status = RegCreateKeyExW(

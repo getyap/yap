@@ -1,0 +1,77 @@
+{
+  "about": "Expected output of the shared cleanup model for text from Yap Cloud. All but the last case also appear in Tests/cleanup.tsv, which both cores already test.",
+  "cases": [
+    {
+      "id": "weekday_correction",
+      "category": "correction",
+      "input": "Let's meet on Tuesday, sorry, Wednesday.",
+      "expected": "Let's meet on Wednesday."
+    },
+    {
+      "id": "filler",
+      "category": "correction",
+      "input": "We can, uh, ship.",
+      "expected": "We can ship."
+    },
+    {
+      "id": "time_correction",
+      "category": "correction",
+      "input": "Hey, can we meet tomorrow at 5 pm? No, 6 pm.",
+      "expected": "Hey, can we meet tomorrow at 6 pm."
+    },
+    {
+      "id": "number_word_correction",
+      "category": "correction",
+      "input": "Can we meet at park in five, no, like ten minutes?",
+      "expected": "Can we meet at park in ten minutes?"
+    },
+    {
+      "id": "quantity_correction",
+      "category": "correction",
+      "input": "We need 12, sorry, like 15 boxes.",
+      "expected": "We need 15 boxes."
+    },
+    {
+      "id": "negated_move",
+      "category": "negation",
+      "input": "Don't move it from 5 pm to 6 pm.",
+      "expected": "Don't move it from 5 pm to 6 pm."
+    },
+    {
+      "id": "contrast",
+      "category": "negation",
+      "input": "I mean 5 pm, not 6 pm.",
+      "expected": "I mean 5 pm, not 6 pm."
+    },
+    {
+      "id": "cannot",
+      "category": "negation",
+      "input": "Sorry, I cannot meet at nine am.",
+      "expected": "Sorry, I cannot meet at nine am."
+    },
+    {
+      "id": "flags",
+      "category": "cli_flag",
+      "input": "Keep --port 8080 and --port 9090.",
+      "expected": "Keep --port 8080 and --port 9090."
+    },
+    {
+      "id": "no_more_than",
+      "category": "quantity",
+      "input": "I would like 5, no more than 6.",
+      "expected": "I would like 5, no more than 6."
+    },
+    {
+      "id": "maybe",
+      "category": "quantity",
+      "input": "We need 5, maybe 6 people.",
+      "expected": "We need 5, maybe 6 people."
+    },
+    {
+      "id": "negation_flag_quantity_time",
+      "category": "dotted_time",
+      "input": "Do not run --force without 3 backups at 10.30.",
+      "expected": "Do not run --force without 3 backups at 10:30."
+    }
+  ]
+}

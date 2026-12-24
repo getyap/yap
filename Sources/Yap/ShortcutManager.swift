@@ -130,12 +130,18 @@ final class ShortcutManager: @unchecked Sendable {
             timestamp: CFAbsoluteTimeGetCurrent()
         )
 
+        return process(input) ? nil : Unmanaged.passUnretained(event)
+    }
+
+    /// Runs one decoded key event through the engine and returns whether to swallow it.
+    /// Also the entry point for scripted key events, which bypass only the `CGEventTap`.
+    func process(_ input: ShortcutKeyEvent) -> Bool {
         let decision = engine.withLock { $0.handle(input) }
 
         if let emitEvent = decision.event {
             onEvent(emitEvent)
         }
-        return decision.swallow ? nil : Unmanaged.passUnretained(event)
+        return decision.swallow
     }
 
     static func modifiers(from flags: CGEventFlags) -> ModifierFlags {

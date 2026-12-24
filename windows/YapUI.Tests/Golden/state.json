@@ -1,0 +1,128 @@
+{
+  "cleanup_error": null,
+  "cleanup_folder_path": "folder",
+  "cleanup_progress": 0.25,
+  "cleanup_state": "downloading",
+  "cleanup_status": "downloading",
+  "config": {
+    "cleanup_enabled": false,
+    "confirm_delete": true,
+    "fallback_model": "parakeet-v2",
+    "hands_free": {
+      "is_modifier_only": false,
+      "modifiers": 1,
+      "vk_code": 32
+    },
+    "has_completed_onboarding": true,
+    "mute_media_while_dictating": true,
+    "offline_fallback_enabled": true,
+    "paste_last": {
+      "is_modifier_only": false,
+      "modifiers": 3,
+      "vk_code": 86
+    },
+    "push_to_talk": {
+      "is_modifier_only": true,
+      "modifiers": 0,
+      "vk_code": 163
+    },
+    "selected_mic_id": null,
+    "smart_context_formatting": true,
+    "sound_effects_enabled": false,
+    "transcription_model": "parakeet-v3"
+  },
+  "devices": [
+    {
+      "id": "mic-1",
+      "is_default": true,
+      "name": "Desk mic"
+    }
+  ],
+  "history": [
+    {
+      "audio_path": "clip.wav",
+      "date_key": "2026-10-06",
+      "day_name": "Today",
+      "has_audio": true,
+      "id": "2026-10-06_14-03-22",
+      "text": "naïve 日本語 😀",
+      "time_string": "14:03"
+    }
+  ],
+  "launch_at_login": true,
+  "models": [
+    {
+      "description": "The best mix of accuracy and speed. Detects the language you speak.",
+      "error": null,
+      "folder_path": "folder",
+      "id": "cohere-transcribe-2-nano",
+      "installed_bytes": 0,
+      "languages": "Arabic, Chinese, Dutch, English, French, German, Greek, Italian, Japanese, Korean, Polish, Portuguese, Spanish, Vietnamese",
+      "license": "Apache 2.0",
+      "name": "Cohere Transcribe 2.0 Nano",
+      "progress": 0.0,
+      "recommended": true,
+      "repo_url": "https://huggingface.co/istupakov/cohere-transcribe-2.0-nano-onnx",
+      "size_label": "~489 MB",
+      "status": "not_downloaded",
+      "tagline": "Accurate · 14 languages · Balanced"
+    },
+    {
+      "description": "Moondream’s post-trained version of Parakeet v3.",
+      "error": null,
+      "folder_path": "folder",
+      "id": "parakeet-ultra",
+      "installed_bytes": 0,
+      "languages": "Bulgarian, Croatian, Czech, Danish, Dutch, English, Estonian, Finnish, French, German, Greek, Hungarian, Italian, Latvian, Lithuanian, Maltese, Polish, Portuguese, Romanian, Russian, Slovak, Slovenian, Spanish, Swedish, Ukrainian",
+      "license": "CC BY 4.0",
+      "name": "Parakeet Ultra",
+      "progress": 0.0,
+      "recommended": false,
+      "repo_url": "https://huggingface.co/Olicorne/parakeet-tdt-0.6b-v3-ultra-onnx",
+      "size_label": "~668 MB",
+      "status": "not_downloaded",
+      "tagline": "Fast · 25 European languages"
+    },
+    {
+      "description": "NVIDIA’s multilingual Parakeet TDT 0.6B.",
+      "error": null,
+      "folder_path": "folder",
+      "id": "parakeet-v3",
+      "installed_bytes": 0,
+      "languages": "Bulgarian, Croatian, Czech, Danish, Dutch, English, Estonian, Finnish, French, German, Greek, Hungarian, Italian, Latvian, Lithuanian, Maltese, Polish, Portuguese, Romanian, Russian, Slovak, Slovenian, Spanish, Swedish, Ukrainian",
+      "license": "CC BY 4.0",
+      "name": "Parakeet v3",
+      "progress": 0.5,
+      "recommended": false,
+      "repo_url": "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx",
+      "size_label": "~660 MB",
+      "status": "downloading",
+      "tagline": "Fast · 25 European languages"
+    },
+    {
+      "description": "NVIDIA’s English-only Parakeet TDT 0.6B.",
+      "error": null,
+      "folder_path": "folder",
+      "id": "parakeet-v2",
+      "installed_bytes": 0,
+      "languages": "English",
+      "license": "CC BY 4.0",
+      "name": "Parakeet v2",
+      "progress": 0.0,
+      "recommended": false,
+      "repo_url": "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v2-onnx",
+      "size_label": "~646 MB",
+      "status": "not_downloaded",
+      "tagline": "Fast · English"
+    }
+  ],
+  "playing_id": "2026-10-06_14-03-22",
+  "type": "state",
+  "update_state": {
+    "html_url": "https://example.com",
+    "kind": "available",
+    "notes": "notes",
+    "version": "9.9.9"
+  },
+  "version": "1.2.3"
+}

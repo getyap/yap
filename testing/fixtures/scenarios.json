@@ -1,0 +1,370 @@
+{
+  "about": "Every platform runner runs all of these against the real app and reports each by ID. `cloud` is posted as is to /__control/configure after /__control/reset. `config` uses the names in crates/yap-core/src/config.rs; macOS maps them to its own. `steps` and `expect` are what to do and check, in order; report each expectation as one of the result's `checks`.",
+  "fixtures": {
+    "meeting_correction.wav": "Let's meet on Tuesday, sorry, Wednesday.",
+    "negation_and_flags.wav": "Do not run --force without 3 backups at 10.30.",
+    "context_continuation.wav": "And then deploy it.",
+    "silence.wav": "",
+    "bench_10s.wav": "This is the ten second benchmark recording."
+  },
+  "defaults": {
+    "config": {
+      "has_completed_onboarding": true,
+      "transcription_model": "cloud",
+      "cleanup_enabled": false,
+      "smart_context_formatting": false,
+      "offline_fallback_enabled": false,
+      "fallback_model": null,
+      "sound_effects_enabled": false,
+      "mute_media_while_dictating": false
+    },
+    "cloud": {
+      "mode": "ok"
+    }
+  },
+  "scenarios": [
+    {
+      "id": "dictate_cloud_cleanup_off",
+      "title": "Cloud dictation pastes the raw transcript",
+      "audio": "meeting_correction.wav",
+      "setup": {
+        "clipboard": "clipboard before dictation"
+      },
+      "steps": [
+        "dictate"
+      ],
+      "expect": {
+        "pasted": "Let's meet on Tuesday, sorry, Wednesday.",
+        "history_latest": "Let's meet on Tuesday, sorry, Wednesday.",
+        "history_added": 1,
+        "clipboard_after": "clipboard before dictation",
+        "min_speech_requests": 1
+      }
+    },
+    {
+      "id": "dictate_cloud_cleanup_on",
+      "title": "Cleanup applies corrections and keeps negations, flags and quantities",
+      "config": {
+        "cleanup_enabled": true
+      },
+      "dictations": [
+        {
+          "audio": "meeting_correction.wav",
+          "expect": {
+            "pasted": "Let's meet on Wednesday."
+          }
+        },
+        {
+          "audio": "negation_and_flags.wav",
+          "expect": {
+            "pasted": "Do not run --force without 3 backups at 10:30."
+          }
+        }
+      ],
+      "expect": {
+        "history_matches_cleaned_text": true
+      },
+      "without_cleanup_model": "The app must paste the raw transcript. Then check cleanup_cases.json against the platform's core library and set the result's mode to \"simulated\".",
+      "notes": "Cleanup writes the time 10.30 as 10:30."
+    },
+    {
+      "id": "smart_context_paste",
+      "title": "Spacing and case follow the text before the cursor; History keeps the original",
+      "audio": "context_continuation.wav",
+      "config": {
+        "smart_context_formatting": true
+      },
+      "setup": {
+        "text_before_cursor": "said that"
+      },
+      "steps": [
+        "dictate"
+      ],
+      "expect": {
+        "pasted": " and then deploy it.",
+        "document": "said that and then deploy it.",
+        "history_latest": "And then deploy it."
+      }
+    },
+    {
+      "id": "clipboard_preservation",
+      "title": "The clipboard survives a paste, including when it holds more than plain text",
+      "audio": "context_continuation.wav",
+      "setup": {
+        "clipboard": "first line\nsecond line — naïve 日本語 😀"
+      },
+      "steps": [
+        "dictate"
+      ],
+      "expect": {
+        "pasted": "And then deploy it.",
+        "clipboard_after": "first line\nsecond line — naïve 日本語 😀"
+      }
+    },
+    {
+      "id": "paste_last_and_copy_last",
+      "title": "The latest transcript can be pasted and copied again",
+      "audio": "context_continuation.wav",
+      "setup": {
+        "clipboard": "before"
+      },
+      "steps": [
+        "dictate",
+        "paste_last",
+        "copy_last"
+      ],
+      "expect": {
+        "pasted_again": "And then deploy it.",
+        "clipboard_after_paste_last": "before",
+        "clipboard_after_copy_last": "And then deploy it.",
+        "history_added": 1
+      }
+    },
+    {
+      "id": "cancel_and_retry",
+      "title": "Cancelling keeps the audio, and Retry transcribes it",
+      "audio": "context_continuation.wav",
+      "cloud": {
+        "mode": "slow_ms",
+        "slow_ms": 5000
+      },
+      "steps": [
+        "start_recording",
+        "stop_recording",
+        "cancel",
+        "configure_cloud:ok",
+        "retry"
+      ],
+      "expect": {
+        "pasted_before_retry": null,
+        "history_added_before_retry": 0,
+        "audio_retained": true,
+        "history_latest": "And then deploy it.",
+        "history_added": 1
+      },
+      "notes": "Also cancel once while still recording: nothing may be pasted or added to History."
+    },
+    {
+      "id": "silence_handling",
+      "title": "Silence pastes nothing",
+      "audio": "silence.wav",
+      "setup": {
+        "clipboard": "before"
+      },
+      "steps": [
+        "dictate"
+      ],
+      "expect": {
+        "pasted": null,
+        "history_added": 0,
+        "clipboard_after": "before",
+        "media_restored": true,
+        "ready_for_next_dictation": true
+      }
+    },
+    {
+      "id": "shortcuts_hold_handsfree_lockin",
+      "title": "Hold, hands-free, lock-in and Escape",
+      "audio": "context_continuation.wav",
+      "cases": [
+        {
+          "id": "hold",
+          "steps": [
+            "press_hold",
+            "release_hold"
+          ],
+          "expect": {
+            "pasted": "And then deploy it."
+          }
+        },
+        {
+          "id": "hands_free",
+          "steps": [
+            "tap_hands_free",
+            "tap_hands_free"
+          ],
+          "expect": {
+            "pasted": "And then deploy it."
+          }
+        },
+        {
+          "id": "lock_in",
+          "steps": [
+            "press_hold",
+            "tap_hands_free",
+            "release_hold",
+            "still_recording",
+            "tap_hands_free"
+          ],
+          "expect": {
+            "pasted": "And then deploy it.",
+            "recordings": 1
+          }
+        },
+        {
+          "id": "escape",
+          "steps": [
+            "press_hold",
+            "escape",
+            "release_hold"
+          ],
+          "expect": {
+            "pasted": null,
+            "history_added": 0
+          }
+        }
+      ],
+      "notes": "Set the mode to \"simulated\" if key events are fed to the shortcut engine rather than arriving through the operating system."
+    },
+    {
+      "id": "cloud_offline_fallback",
+      "title": "An outage uses the local model if there is one, and otherwise fails clearly",
+      "audio": "context_continuation.wav",
+      "cloud": {
+        "mode": "http_503"
+      },
+      "cases": [
+        {
+          "id": "fallback_off",
+          "config": {
+            "offline_fallback_enabled": false
+          },
+          "steps": [
+            "dictate",
+            "configure_cloud:ok",
+            "retry"
+          ],
+          "expect": {
+            "failure_shown": true,
+            "pasted_before_retry": null,
+            "audio_retained": true,
+            "history_latest": "And then deploy it."
+          }
+        },
+        {
+          "id": "fallback_on",
+          "config": {
+            "offline_fallback_enabled": true
+          },
+          "steps": [
+            "dictate"
+          ],
+          "expect": {
+            "engine": "local"
+          }
+        }
+      ],
+      "notes": "Without a downloaded local model, run fallback_on with the fallback model missing and expect the same as fallback_off; say so in `detail`. The clips are synthetic, so don't check a local model's words."
+    },
+    {
+      "id": "local_privacy_no_cloud_leak",
+      "title": "An on-device model never contacts the cloud, even when it is missing or corrupt",
+      "audio": "context_continuation.wav",
+      "cloud": {
+        "mode": "ok",
+        "tripwire": true
+      },
+      "cases": [
+        {
+          "id": "missing_model",
+          "config": {
+            "transcription_model": "parakeet-v3",
+            "offline_fallback_enabled": true
+          },
+          "setup": {
+            "model_files": "missing"
+          },
+          "steps": [
+            "dictate",
+            "retry"
+          ],
+          "expect": {
+            "failure_shown": true,
+            "pasted": null,
+            "speech_requests": 0
+          }
+        },
+        {
+          "id": "corrupt_model",
+          "config": {
+            "transcription_model": "parakeet-v3",
+            "offline_fallback_enabled": true
+          },
+          "setup": {
+            "model_files": "corrupt"
+          },
+          "steps": [
+            "dictate",
+            "retry"
+          ],
+          "expect": {
+            "failure_shown": true,
+            "pasted": null,
+            "speech_requests": 0
+          }
+        }
+      ],
+      "notes": "Leave the tripwire armed until the app is idle again. macOS uses its own model ID. run_replay.py takes the count from the server and fails if the tripwire was never armed."
+    },
+    {
+      "id": "fuzzy_search_and_history_export",
+      "title": "Search, export and delete",
+      "setup": {
+        "history": [
+          "Do not run --force without 3 backups at 10.30.",
+          "Let's meet on Wednesday.",
+          "And then deploy it."
+        ]
+      },
+      "cases": [
+        {
+          "id": "search",
+          "query": "dply",
+          "expect": {
+            "first": "And then deploy it.",
+            "highlighted": "dply"
+          }
+        },
+        {
+          "id": "export",
+          "audio": "context_continuation.wav",
+          "expect": {
+            "format": "PCM WAV, 16 kHz, mono, 16-bit",
+            "duration_ms": 2000,
+            "tolerance_ms": 100
+          }
+        },
+        {
+          "id": "delete",
+          "expect": {
+            "asks_when_confirm_delete_on": true,
+            "deletes_directly_when_off": true,
+            "files_removed": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "restart_persistence",
+      "title": "Settings, shortcuts, History and onboarding survive a restart",
+      "audio": "context_continuation.wav",
+      "config": {
+        "confirm_delete": false,
+        "cleanup_enabled": true
+      },
+      "steps": [
+        "complete_onboarding",
+        "change_hands_free_shortcut",
+        "dictate",
+        "quit",
+        "start"
+      ],
+      "expect": {
+        "config_unchanged": true,
+        "shortcuts_unchanged": true,
+        "history_latest": "And then deploy it.",
+        "onboarding_shown": false
+      }
+    }
+  ]
+}

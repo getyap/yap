@@ -69,8 +69,15 @@ fn api_client() -> reqwest::Result<reqwest::Client> {
     Ok(CLIENT.get_or_init(|| client).clone())
 }
 
+/// `custom` points the tests at a local server.
+fn release_api_url(custom: Option<String>) -> String {
+    custom
+        .filter(|url| !url.trim().is_empty())
+        .unwrap_or_else(|| format!("https://api.github.com/repos/{REPO}/releases/latest"))
+}
+
 pub async fn check_for_updates() -> UpdateState {
-    let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
+    let url = release_api_url(std::env::var("YAP_UPDATE_API_URL").ok());
     let client = match api_client() {
         Ok(c) => c,
         Err(e) => return UpdateState::Failed(format!("HTTP client error: {e}")),
@@ -308,6 +315,14 @@ fn select_windows_asset(assets: &[GhAsset]) -> (Option<String>, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_url_is_github_unless_overridden() {
+        let github = "https://api.github.com/repos/getyap/yap/releases/latest";
+        assert_eq!(release_api_url(None), github);
+        assert_eq!(release_api_url(Some(" ".into())), github);
+        assert_eq!(release_api_url(Some("http://127.0.0.1:1/r".into())), "http://127.0.0.1:1/r");
+    }
 
     #[test]
     fn normalize_strips_v_prefix() {

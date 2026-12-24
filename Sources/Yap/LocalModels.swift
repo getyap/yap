@@ -191,6 +191,7 @@ final class LocalModelManager: ObservableObject {
             refresh()
             throw LocalModelError.notDownloaded
         }
+        if TestFaults.trips(.modelCorrupt) { throw LocalModelError.unsupported }
         return try await engine.transcribe(id: id, samples: samples, directory: Self.directory(for: id))
     }
 

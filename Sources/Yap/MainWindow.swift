@@ -445,7 +445,7 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     }
 
     func copyWithFeedback(_ entry: HistoryEntry) {
-        let pb = NSPasteboard.general
+        let pb = NSPasteboard.yap
         pb.clearContents()
         pb.setString(entry.text, forType: .string)
         copiedID = entry.id
@@ -517,9 +517,13 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
         panel.nameFieldStringValue = "Yap \(entry.id).\(isM4A ? "m4a" : "wav")"
         panel.directoryURL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
         if panel.runModal() == .OK, let dest = panel.url {
-            try? FileManager.default.removeItem(at: dest)
-            try? FileManager.default.copyItem(at: entry.audioURL, to: dest)
+            try? Self.exportAudio(entry, to: dest)
         }
+    }
+
+    static func exportAudio(_ entry: HistoryEntry, to dest: URL) throws {
+        try? FileManager.default.removeItem(at: dest)
+        try FileManager.default.copyItem(at: entry.audioURL, to: dest)
     }
 
     func delete(_ entry: HistoryEntry) {
@@ -1069,6 +1073,7 @@ private struct SettingsView: View {
                     get: { vm.config.confirmDelete },
                     set: { val in vm.updateConfig { $0.confirmDelete = val } }
                 ))
+                .accessibilityIdentifier("confirm-before-deleting")
             }
 
             Section {

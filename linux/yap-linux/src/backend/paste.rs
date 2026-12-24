@@ -29,6 +29,7 @@ use wayland_protocols_plasma::keystate::client::org_kde_kwin_keystate::{
 use crate::backend::atspi::FocusWatcher;
 use crate::backend::{clipboard, desktop};
 use crate::config;
+use crate::telemetry::{self, Fault};
 use yap_core::text_context;
 
 const XK_CONTROL_L: i32 = 0xffe3;
@@ -82,12 +83,17 @@ impl Paster {
             Some(focus) => focus.read_surrounding_text(CONTEXT_WAIT).await,
             None => None,
         };
-        let text = &match around {
+        let text = &match &around {
             Some((before, after)) => {
                 text_context::format(text, before.as_deref(), after.as_deref())
             }
             None => text.to_owned(),
         };
+        telemetry::note_paste(|| telemetry::Paste {
+            text: text.clone(),
+            had_context: around.is_some(),
+            landed: None,
+        });
 
         let lease = tokio::task::spawn_blocking({
             let text = text.clone();
@@ -104,6 +110,7 @@ impl Paster {
                 desktop::copy_to_clipboard(text).await?;
                 tokio::time::sleep(Duration::from_millis(100)).await;
                 self.press().await?;
+                telemetry::note_landed(Instant::now());
                 return Ok(true);
             }
         };
@@ -114,6 +121,7 @@ impl Paster {
     }
 
     async fn press(&mut self) -> Result<()> {
+        telemetry::check(Fault::PasteUnavailable)?;
         match &mut self.keyboard {
             Some(keyboard) => uinput_paste(keyboard).await,
             None => portal_paste().await,

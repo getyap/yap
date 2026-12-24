@@ -4,8 +4,12 @@
 mod app_state;
 #[cfg(windows)]
 mod audio;
+// Component benchmarks also run on Linux.
+mod bench;
 #[cfg(windows)]
 mod clipboard;
+#[cfg(test)]
+mod companion_contract;
 // Modules marked `any(windows, test)` are free of Win32 calls, so their tests run on every platform.
 #[cfg(any(windows, test))]
 mod downloads;
@@ -14,9 +18,15 @@ mod hud;
 #[cfg(windows)]
 mod log;
 #[cfg(any(windows, test))]
+mod paths;
+#[cfg(any(windows, test))]
 mod recordings;
 #[cfg(windows)]
 mod shortcuts;
+#[cfg(windows)]
+mod test_control;
+#[cfg(any(windows, test))]
+mod test_seams;
 #[cfg(windows)]
 mod tray;
 #[cfg(windows)]
@@ -42,13 +52,31 @@ pub use windows::core::{
     IUnknown, IUnknownImpl, Interface, InterfaceRef, Result, Type, DYNAMIC_CAST_IID, GUID, HRESULT,
 };
 
+/// The argument after `flag`, or `Some(None)` if nothing follows it.
+fn flag_value<'a>(args: &'a [String], flag: &str) -> Option<Option<&'a str>> {
+    let at = args.iter().position(|arg| arg == flag)?;
+    Some(args.get(at + 1).map(String::as_str))
+}
+
 #[cfg(not(windows))]
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(output) = flag_value(&args, "--bench-components") {
+        std::process::exit(bench::run(output));
+    }
     eprintln!("yap-win targets Windows only. Build with --target x86_64-pc-windows-msvc.");
 }
 
 #[cfg(windows)]
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(output) = flag_value(&args, "--bench-components") {
+        std::process::exit(bench::run(output));
+    }
+    if let Some(command) = flag_value(&args, "--test-cmd") {
+        std::process::exit(test_control::run_client(command));
+    }
+
     log::init();
     yap_log!(
         "yap v{} starting (pid={}, log={})",
@@ -56,18 +84,18 @@ fn main() {
         std::process::id(),
         log::log_path().display()
     );
-    if let Err(err) = run_windows() {
+    if let Err(err) = run_windows(&args) {
         yap_log!("fatal error: {err}");
     }
 }
 
 #[cfg(windows)]
-fn run_windows() -> std::result::Result<(), String> {
+fn run_windows(args: &[String]) -> std::result::Result<(), String> {
     use std::cell::RefCell;
     use std::sync::mpsc;
     use std::sync::Arc;
 
-    use windows::core::w;
+    use windows::core::{w, HSTRING};
     use windows::Win32::Foundation::{
         CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, WPARAM,
     };
@@ -90,7 +118,6 @@ fn run_windows() -> std::result::Result<(), String> {
         AppController, AppDispatcher, AppMsg, WM_APP_OPEN_WINDOW, WM_APP_TOGGLE, WM_APP_WAKE,
     };
 
-    const COORD_CLASS_NAME: windows::core::PCWSTR = w!("YapSingleInstanceMsgWnd");
 
     thread_local! {
         static APP_STATE: RefCell<Option<(AppController, mpsc::Receiver<AppMsg>)>> = const { RefCell::new(None) };
@@ -133,18 +160,19 @@ fn run_windows() -> std::result::Result<(), String> {
         }
     }
 
-    let args: Vec<String> = std::env::args().skip(1).collect();
     let wants_toggle = args.iter().any(|a| a == "--toggle");
     let wants_window = args.iter().any(|a| a == "--window");
 
-    // 1. Single-instance mutex check.
+    // 1. Single-instance mutex check. Test instances have their own mutex and window class.
+    let instance = paths::instance();
+    let coord_class = HSTRING::from(&instance.coordinator_class);
     let mutex = unsafe {
-        CreateMutexW(None, false, w!("Local\\io.github.mohiwalla.yap.single_instance"))
+        CreateMutexW(None, false, &HSTRING::from(&instance.mutex_name))
             .map_err(|e| format!("CreateMutexW failed: {e}"))?
     };
     let already_running = unsafe { GetLastError() == ERROR_ALREADY_EXISTS };
     if already_running {
-        if let Ok(existing) = unsafe { FindWindowW(COORD_CLASS_NAME, None) } {
+        if let Ok(existing) = unsafe { FindWindowW(&coord_class, None) } {
             if !existing.0.is_null() {
                 let msg = if wants_toggle {
                     WM_APP_TOGGLE
@@ -162,6 +190,8 @@ fn run_windows() -> std::result::Result<(), String> {
         return Ok(());
     }
 
+    test_seams::init();
+
     // 2. Per-Monitor V2 DPI awareness, COM, Common Controls.
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -178,7 +208,7 @@ fn run_windows() -> std::result::Result<(), String> {
     let wc = WNDCLASSW {
         lpfnWndProc: Some(coord_wnd_proc),
         hInstance: hinstance.into(),
-        lpszClassName: COORD_CLASS_NAME,
+        lpszClassName: windows::core::PCWSTR(coord_class.as_ptr()),
         ..Default::default()
     };
     unsafe {
@@ -187,7 +217,7 @@ fn run_windows() -> std::result::Result<(), String> {
     let coord_hwnd = unsafe {
         CreateWindowExW(
             Default::default(),
-            COORD_CLASS_NAME,
+            &coord_class,
             w!("YapCoordinator"),
             Default::default(),
             0,
@@ -215,6 +245,8 @@ fn run_windows() -> std::result::Result<(), String> {
     let dispatcher = AppDispatcher::new(tx, coord_hwnd);
     let mut controller = AppController::new(rt.clone(), dispatcher.clone())?;
 
+    test_control::start(&rt, dispatcher.clone());
+
     if wants_window {
         controller.handle_msg(AppMsg::OpenWindow(None));
     } else if wants_toggle {
@@ -223,6 +255,13 @@ fn run_windows() -> std::result::Result<(), String> {
 
     APP_STATE.with(|cell| {
         *cell.borrow_mut() = Some((controller, rx));
+    });
+
+    test_seams::emit("app_ready", || {
+        serde_json::json!({
+            "startup_ms": test_control::process_age().map(test_seams::millis),
+            "rss_kb": test_control::rss_kb(),
+        })
     });
 
     // 5. Standard Win32 message loop.

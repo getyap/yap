@@ -49,6 +49,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var accessibilityPollTimer: Timer?
     private var appLogo: NSImage?
     private var isSnapshotMode = false
+    /// Test-only state, untouched unless telemetry or the control socket is on.
+    private var testControl: TestControlServer?
+    private var testTrace = TestTrace()
+
+    private struct TestTrace {
+        var releasedAt: Date?
+        var rawText: String?
+        var historyID: String?
+    }
 
     private func ensureAppLogo() -> NSImage? {
         if appLogo == nil {
@@ -132,16 +141,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             }
         }
 
-        // Listen for CLI `--toggle` and `--window` commands from other invocations.
-        let dnc = DistributedNotificationCenter.default()
-        dnc.addObserver(forName: .yapToggle, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.handle(.toggle)
+        // Listen for CLI `--toggle` and `--window` commands from other invocations. These reach every
+        // running Yap, so an isolated instance ignores them and leaves them to the user's own.
+        if TestSeams.dataDir == nil {
+            let dnc = DistributedNotificationCenter.default()
+            dnc.addObserver(forName: .yapToggle, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.handle(.toggle)
+                }
             }
-        }
-        dnc.addObserver(forName: .yapOpenWindow, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.openMainWindow()
+            dnc.addObserver(forName: .yapOpenWindow, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.openMainWindow()
+                }
             }
         }
 
@@ -168,7 +180,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
         // Onboarding: show the dedicated welcome window on first launch; if a returning
         // user later revokes Microphone or Accessibility, fall back to Settings.
-        let defaults = UserDefaults.standard
+        let defaults = AppPaths.defaults
         let hasCompletedOnboarding = defaults.bool(forKey: "yap.hasCompletedOnboarding")
         let needsPermissions = !viewModel.hasMicrophone || !viewModel.hasAccessibility
         if !hasCompletedOnboarding {
@@ -178,6 +190,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
 
         scheduleStartupUpdateCheck()
+
+        if TestSeams.isAutomated { TestParentWatch.start() }
+        if let dir = TestSeams.controlDir {
+            testControl = TestControlServer(directory: dir) { [weak self] line in
+                await self?.runTestCommand(line) ?? Data("{\"ok\":false}".utf8)
+            }
+        }
+        TestTelemetry.emit(event: "app_ready", data: [
+            "startup_ms": TestProcessInfo.millisecondsSinceLaunch(),
+            "rss_kb": TestProcessInfo.memoryKB().rss,
+        ])
     }
 
     /// Checks for an update once, shortly after launch. Never repeats, so an idle Yap has no timer.
@@ -387,11 +410,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     private func installMenuBarIcon() {
+        guard !TestSeams.isInvisible else { return }
         removeMenuBarIcon()
 
         // Clear any stale AppKit/ControlCenter visibility keys from earlier builds so
         // re-enabling the icon after a Command-drag removal always shows immediately.
-        let defaults = UserDefaults.standard
+        let defaults = AppPaths.defaults
         defaults.removeObject(forKey: "NSStatusItem Visible YapStatusItem")
         defaults.removeObject(forKey: "NSStatusItem VisibleCC YapStatusItem")
 
@@ -653,6 +677,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    private func present(_ window: NSWindow) {
+        if TestSeams.isInvisible {
+            // Still a real, ordered-in window, so its lifecycle and controls can be tested.
+            window.alphaValue = 0
+            window.ignoresMouseEvents = true
+            window.collectionBehavior = [.transient, .ignoresCycle]
+            window.orderBack(nil)
+        } else {
+            showInDockAndActivate()
+            window.makeKeyAndOrderFront(nil)
+        }
+        TestTelemetry.emit(event: "window_opened", data: [
+            "window": window === onboardingWindow ? "onboarding" : "main",
+            "tab": viewModel.selectedTab.title,
+        ])
+    }
+
     /// Return to accessory (menu-bar-only) mode once no normal Yap windows remain visible.
     private func hideFromDockIfNoWindows() {
         let mainVisible = (mainWindow?.isVisible == true) || (mainWindow?.isMiniaturized == true)
@@ -668,8 +709,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         viewModel.refreshPermissions()
         if let existing = onboardingWindow {
             viewModel.startPermissionPolling()
-            showInDockAndActivate()
-            existing.makeKeyAndOrderFront(nil)
+            present(existing)
             return
         }
 
@@ -678,14 +718,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             onOpenSettings: { [weak self] in
                 guard let self else { return }
                 if self.viewModel.hasMicrophone && self.viewModel.hasAccessibility {
-                    UserDefaults.standard.set(true, forKey: "yap.hasCompletedOnboarding")
+                    AppPaths.defaults.set(true, forKey: "yap.hasCompletedOnboarding")
                 }
                 self.openMainWindow(tab: .settings)
                 self.onboardingWindow?.close()
             },
             onFinish: { [weak self] in
                 guard let self else { return }
-                UserDefaults.standard.set(true, forKey: "yap.hasCompletedOnboarding")
+                AppPaths.defaults.set(true, forKey: "yap.hasCompletedOnboarding")
                 let ready = self.viewModel.hasMicrophone && self.viewModel.hasAccessibility
                 let shortcut = (self.config.pushToTalk ?? self.config.handsFree)?.displayString ?? "Fn"
                 self.onboardingWindow?.close()
@@ -708,8 +748,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         onboardingWindow = window
 
         viewModel.startPermissionPolling()
-        showInDockAndActivate()
-        window.makeKeyAndOrderFront(nil)
+        present(window)
     }
 
     // MARK: - Main Window
@@ -724,8 +763,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if let existing = mainWindow {
             viewModel.reloadHistory()
             viewModel.startPermissionPolling()
-            showInDockAndActivate()
-            existing.makeKeyAndOrderFront(nil)
+            present(existing)
             return
         }
 
@@ -744,8 +782,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
         viewModel.reloadHistory()
         viewModel.startPermissionPolling()
-        showInDockAndActivate()
-        window.makeKeyAndOrderFront(nil)
+        present(window)
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
@@ -774,9 +811,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     func windowWillClose(_ notification: Notification) {
         let closed = notification.object as? NSWindow
+        TestTelemetry.emit(event: "window_closed", data: [
+            "window": closed === onboardingWindow ? "onboarding" : "main",
+        ])
         if closed === onboardingWindow {
             if viewModel.hasMicrophone && viewModel.hasAccessibility {
-                UserDefaults.standard.set(true, forKey: "yap.hasCompletedOnboarding")
+                AppPaths.defaults.set(true, forKey: "yap.hasCompletedOnboarding")
             }
             if !isSnapshotMode {
                 onboardingWindow = nil
@@ -903,6 +943,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
         case .pasteLast:
             guard case .idle = state, let text = lastTranscript else { return }
+            if TestTelemetry.isEnabled { testTrace = TestTrace(rawText: text) }
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 await self.deliver(text)
@@ -978,11 +1019,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 if case .failure(let error) = result {
                     fputs("yap: couldn't start recording: \(error)\n", stderr)
                 }
+                TestTelemetry.emit(event: "record_failed", data: ["error": "\(result)"])
                 setState(.failed(.error))
                 return
             }
             activeRecording = (recorder, session, plan)
             setState(.recording(handsFree: handsFree))
+            TestTelemetry.emit(event: "record_start", data: [
+                "mode": handsFree ? "hands_free" : "hold",
+                "model": plan.primary.rawValue,
+                "audio_source": TestAudio.wavPath != nil ? "injected_wav" : "microphone",
+            ])
 
             if config.soundEffectsEnabled {
                 sounds.playStart()
@@ -1013,13 +1060,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             sounds.playStop()
         }
         setState(.transcribing)
+        if TestTelemetry.isEnabled { testTrace = TestTrace(releasedAt: Date()) }
         do {
             let samples = try recorder.stop()
+            TestTelemetry.emit(event: "record_stop", data: ["samples": samples.count])
             session?.finishAudio()
             runTranscription(session: session, plan: plan, samples: samples, checkSpeech: true)
         } catch {
             session?.cancel()
             fputs("yap: recording failed: \(error.localizedDescription)\n", stderr)
+            TestTelemetry.emit(event: "record_failed", data: ["error": error.localizedDescription])
             setState(.idle)
         }
     }
@@ -1037,11 +1087,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         } else {
             setState(.idle)
         }
+        TestTelemetry.emit(event: "cancelled", data: ["stage": "recording", "retained_samples": failedSamples?.count ?? 0])
     }
 
     private func cancelTranscription() {
         activeTranscriptionTask?.cancel()
         activeTranscriptionTask = nil
+        TestTelemetry.emit(event: "cancelled", data: ["stage": "transcribing", "retained_samples": failedSamples?.count ?? 0])
         // failedSamples is already populated when transcription started
         if failedSamples != nil {
             setState(.failed(.cancelled))
@@ -1074,6 +1126,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private func runTranscription(session: GoogleSpeechSession?, plan: TranscriptionPlan, samples: [Int16], checkSpeech: Bool) {
         setState(.transcribing)
         failedSamples = samples
+        TestTelemetry.emit(event: "transcribe_start", data: [
+            "model": plan.primary.rawValue, "samples": samples.count, "is_retry": !checkSpeech,
+        ])
 
         activeTranscriptionTask?.cancel()
         activeTranscriptionTask = Task { @MainActor [weak self] in
@@ -1093,6 +1148,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                         session?.cancel()
                         self.failedSamples = samples
                         self.setState(.failed(.noSpeech))
+                        TestTelemetry.emit(event: "transcribe_failed", data: ["reason": "no_speech", "stage": "local_vad"])
                         return
                     }
                 }
@@ -1109,6 +1165,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                         throw error
                     }
                     fputs("yap: \(plan.primary.rawValue) failed (\(error.localizedDescription)), trying \(fallback.rawValue)...\n", stderr)
+                    TestTelemetry.emit(event: "transcribe_fallback", data: [
+                        "from": plan.primary.rawValue, "to": fallback.rawValue, "error": error.localizedDescription,
+                    ])
                     source = fallback
                     text = try await self.transcribe(with: fallback, session: nil, samples: samples)
                 }
@@ -1118,12 +1177,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 guard !raw.isEmpty else {
                     self.failedSamples = samples
                     self.setState(.failed(.noSpeech))
+                    TestTelemetry.emit(event: "transcribe_failed", data: ["reason": "no_speech", "stage": "recognizer"])
                     return
                 }
+
+                TestTelemetry.emit(event: "transcribe_done", data: ["model": source.rawValue, "raw_text": raw])
+                if TestTelemetry.isEnabled { self.testTrace.rawText = raw }
 
                 let trimmed = self.config.cleanupEnabled
                     ? await self.localModels.cleanup.clean(raw, source: source) : raw
                 guard !Task.isCancelled else { return }
+                TestTelemetry.emit(event: "cleanup_done", data: [
+                    "enabled": self.config.cleanupEnabled, "installed": TranscriptCleanup.installed,
+                    "changed": trimmed != raw, "text": trimmed,
+                ])
                 self.failedSamples = nil
                 self.lastTranscript = trimmed
 
@@ -1134,7 +1201,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                         let entry = try HistoryStore.save(text: trimmed, samples: samplesCopy)
                         await MainActor.run { [weak self] in
                             self?.viewModel.insertSavedEntry(entry)
+                            if TestTelemetry.isEnabled { self?.testTrace.historyID = entry.id }
                         }
+                        TestTelemetry.emit(event: "history_saved", data: [
+                            "history_id": entry.id, "text": entry.text, "audio": entry.audioURL.lastPathComponent,
+                        ])
                     } catch {
                         fputs("yap: couldn't save history: \(error)\n", stderr)
                     }
@@ -1148,6 +1219,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 fputs("yap: transcription failed: \(error.localizedDescription)\n", stderr)
                 self.failedSamples = samples
                 self.setState(.failed(.error))
+                TestTelemetry.emit(event: "transcribe_failed", data: [
+                    "reason": "error", "stage": "recognizer", "error": error.localizedDescription,
+                ])
             }
         }
     }
@@ -1160,6 +1234,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             state = .idle
             hud.offer(text)
         }
+        emitPasteDone(text: text, pasted: pasted)
+    }
+
+    private func emitPasteDone(text: String, pasted: Bool) {
+        guard TestTelemetry.isEnabled else { return }
+        let report = paster.report
+        var data: [String: Any] = [
+            "pasted": pasted,
+            "raw_text": testTrace.rawText ?? text,
+            "text": text,
+            "pasted_text": pasted ? report?.pastedText ?? "" : "",
+            "smart_context": report?.smartContext ?? "off",
+            "paste_mode": SimulatedPasteTarget.shared != nil ? "simulated_cmd_v" : "live_cmd_v",
+            "history_id": testTrace.historyID ?? NSNull(),
+        ]
+        // Release until the target app read the text, which is when it appears for the user.
+        if let released = testTrace.releasedAt, let fetched = report?.fetchedAt {
+            data["release_to_paste_ms"] = fetched.timeIntervalSince(released) * 1000
+        }
+        TestTelemetry.emit(event: "paste_done", data: data)
     }
 
     // MARK: - Icon Helpers
@@ -1358,5 +1452,236 @@ private final class ShortcutMenuItemView: NSView {
             titleLabel.textColor = .labelColor
             shortcutLabel.textColor = .tertiaryLabelColor
         }
+    }
+}
+
+// MARK: - Test Control
+
+/// Commands accepted on `$YAP_TEST_CONTROL_DIR/control.sock`. Each one enters the app where the
+/// shortcut, menu, or window would, so the recording, transcription, and paste paths are the real ones.
+extension AppDelegate {
+    private struct CommandError: LocalizedError {
+        let errorDescription: String?
+        init(_ message: String) { errorDescription = message }
+    }
+
+    fileprivate func runTestCommand(_ line: Data) async -> Data {
+        var reply: [String: Any]
+        do {
+            guard let command = try JSONSerialization.jsonObject(with: line) as? [String: Any],
+                  let name = command["cmd"] as? String
+            else { throw CommandError("Expected {\"cmd\": ...}") }
+            reply = try await perform(name, command)
+            reply["ok"] = true
+        } catch {
+            reply = ["ok": false, "error": error.localizedDescription]
+        }
+        reply["state"] = stateName
+        return (try? JSONSerialization.data(withJSONObject: reply, options: [.sortedKeys])) ?? Data("{\"ok\":false}".utf8)
+    }
+
+    private var stateName: String {
+        switch state {
+        case .idle: return pendingStartHandsFree == nil ? "idle" : "starting"
+        case .recording(let handsFree): return handsFree ? "recording_hands_free" : "recording_hold"
+        case .transcribing: return "transcribing"
+        case .failed(.error): return "failed_error"
+        case .failed(.noSpeech): return "failed_no_speech"
+        case .failed(.cancelled): return "failed_cancelled"
+        }
+    }
+
+    private func waitWhileStarting() async {
+        while pendingStartHandsFree != nil {
+            try? await Task.sleep(nanoseconds: 2_000_000)
+        }
+    }
+
+    private func perform(_ name: String, _ command: [String: Any]) async throws -> [String: Any] {
+        switch name {
+        case "start_recording":
+            if let wav = command["wav"] as? String { TestAudio.setWAVPath(wav) }
+            handle(command["mode"] as? String == "hands_free" ? .toggleHandsFree : .startHold)
+            // The start itself is asynchronous (permission check, then opening the input).
+            await waitWhileStarting()
+            guard case .recording = state else { throw CommandError("Recording didn't start") }
+        case "stop_recording":
+            if case .recording(false) = state { handle(.stopHold) } else { handle(.stop) }
+        case "event":
+            let events: [String: YapEvent] = [
+                "start_hold": .startHold, "stop_hold": .stopHold, "toggle_hands_free": .toggleHandsFree,
+                "toggle": .toggle, "dismiss": .dismiss,
+            ]
+            guard let event = events[command["name"] as? String ?? ""] else { throw CommandError("Unknown event") }
+            handle(event)
+            await waitWhileStarting()
+        case "key":
+            return ["swallowed": try await sendKey(command)]
+        case "cancel":
+            handle(.dismiss)
+        case "retry":
+            handle(.retry)
+        case "paste_last":
+            handle(.pasteLast)
+        case "copy_last":
+            handle(.copyLast)
+        case "set_wav":
+            TestAudio.setWAVPath(command["wav"] as? String)
+        case "set_fault":
+            TestFaults.set(try TestFaults.parse(command["fault"] as? String ?? ""))
+            return ["faults": TestFaults.current.map(\.rawValue).sorted()]
+        case "set_context":
+            let before = command["before"] as? String, after = command["after"] as? String
+            paster.simulatedContext = (before ?? after) == nil ? nil : (before, after)
+        case "set_config":
+            try patchConfig(command["patch"] as? [String: Any] ?? [:])
+        case "open_window":
+            try openTestWindow(command["tab"] as? String ?? "history")
+        case "close_window":
+            mainWindow?.close()
+            onboardingWindow?.close()
+        case "inspect_window":
+            guard let window = visibleWindow else { throw CommandError("No window is open") }
+            return [
+                "title": window.title,
+                "tabs": window.toolbar?.items.map(\.label) ?? [],
+                "nodes": TestAccessibilityTree.elements(titled: window.title).map(TestAccessibilityTree.describe),
+            ]
+        case "press":
+            return ["pressed": try press(command["label"] as? String ?? "")]
+        case "search":
+            return try await search(command["query"] as? String ?? "")
+        case "history":
+            return ["entries": HistoryStore.list().map { ["id": $0.id, "text": $0.text, "audio": $0.audioURL.path] }]
+        case "export_audio":
+            let entry = try historyEntry(command)
+            guard let path = command["path"] as? String else { throw CommandError("Missing path") }
+            try AppViewModel.exportAudio(entry, to: URL(fileURLWithPath: path))
+        case "request_delete":
+            viewModel.requestDelete(try historyEntry(command))
+            return ["awaiting_confirmation": viewModel.pendingDelete != nil]
+        case "confirm_delete":
+            viewModel.confirmPendingDelete()
+        case "check_updates":
+            viewModel.checkForUpdates()
+            while viewModel.updateState == .checking { try? await Task.sleep(nanoseconds: 10_000_000) }
+            return ["update_state": "\(viewModel.updateState)"]
+        case "install_cleanup":
+            // The Models tab's own download, into this instance's data directory.
+            localModels.downloadCleanup {}
+            await localModels.cleanupTask?.value
+            guard localModels.cleanupInstalled else {
+                throw CommandError(localModels.cleanupError ?? "The cleanup model wasn't installed")
+            }
+        case "time_hud_frames":
+            guard case .idle = state else { throw CommandError("The HUD is in use") }
+            return ["frame_us": hud.timeFrames(command["count"] as? Int ?? 200)]
+        case "status":
+            return status()
+        case "quit":
+            // Let the reply reach the runner first.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { NSApp.terminate(nil) }
+        default:
+            throw CommandError("Unknown command \"\(name)\"")
+        }
+        return [:]
+    }
+
+    private var visibleWindow: NSWindow? {
+        [onboardingWindow, mainWindow].compactMap { $0 }.first { $0.isVisible }
+    }
+
+    private func status() -> [String: Any] {
+        let memory = TestProcessInfo.memoryKB()
+        return [
+            "pid": Int(getpid()),
+            "rss_kb": memory.rss,
+            "footprint_kb": memory.footprint,
+            "threads": TestProcessInfo.threadCount(),
+            "history_count": HistoryStore.list().count,
+            "clipboard_text": NSPasteboard.yap.string(forType: .string) ?? NSNull(),
+            "last_transcript": lastTranscript ?? NSNull(),
+            "retry_available": failedSamples != nil,
+            "hud_visible": hud.isVisible,
+            "window": visibleWindow?.title ?? NSNull(),
+            "onboarding_completed": AppPaths.defaults.bool(forKey: "yap.hasCompletedOnboarding"),
+            "ax_trusted": ShortcutManager.hasAccessibilityPermission(prompt: false),
+            "audio_source": TestAudio.wavPath != nil ? "injected_wav" : "microphone",
+            "paste_mode": SimulatedPasteTarget.shared != nil ? "simulated_cmd_v" : "live_cmd_v",
+            "speech_authorized": OfflineSpeechTranscriber.isAuthorized,
+            "data_dir": AppPaths.dataDir().path,
+            "faults": TestFaults.current.map(\.rawValue).sorted(),
+        ]
+    }
+
+    /// Merges JSON keys over the current settings and applies them the way the Settings tab does.
+    private func patchConfig(_ patch: [String: Any]) throws {
+        let current = try JSONSerialization.jsonObject(with: JSONEncoder().encode(config)) as? [String: Any] ?? [:]
+        let merged = current.merging(patch) { $1 }
+        let updated = try JSONDecoder().decode(AppConfig.self, from: JSONSerialization.data(withJSONObject: merged))
+        viewModel.updateConfig { $0 = updated }
+    }
+
+    private func openTestWindow(_ name: String) throws {
+        if name == "onboarding" {
+            openOnboardingWindow()
+            return
+        }
+        guard let tab = MainTab.allCases.first(where: { $0.title.lowercased() == name }) else {
+            throw CommandError("Unknown tab \"\(name)\"")
+        }
+        openMainWindow(tab: tab)
+    }
+
+    /// Decodes a scripted key and runs it through the live shortcut engine, skipping only the event tap.
+    private func sendKey(_ command: [String: Any]) async throws -> Bool {
+        let kinds: [String: ShortcutKeyEvent.Kind] = ["down": .keyDown, "up": .keyUp, "flags": .flagsChanged]
+        guard let kind = kinds[command["kind"] as? String ?? ""], let keyCode = command["key_code"] as? Int else {
+            throw CommandError("A key needs kind and key_code")
+        }
+        let modifiers = ModifierFlags(rawValue: UInt32(command["modifiers"] as? Int ?? 0))
+        let swallowed = shortcutManager.process(ShortcutKeyEvent(
+            kind: kind, keyCode: UInt16(keyCode), modifiers: modifiers,
+            rawFlags: UInt64(command["raw_flags"] as? Int ?? 0),
+            isRepeat: false, timestamp: CFAbsoluteTimeGetCurrent()
+        ))
+        // The engine reports events through a main-actor hop, like the event tap does.
+        try? await Task.sleep(nanoseconds: 20_000_000)
+        await waitWhileStarting()
+        return swallowed
+    }
+
+    private func press(_ label: String) throws -> String {
+        guard let window = visibleWindow else { throw CommandError("No window is open") }
+        for element in TestAccessibilityTree.elements(titled: window.title) {
+            let node = TestAccessibilityTree.describe(element)
+            guard node["title"] == label || node["label"] == label || node["labeled_by"] == label,
+                  AXUIElementPerformAction(element, kAXPressAction as CFString) == .success
+            else { continue }
+            return node["role"] ?? ""
+        }
+        throw CommandError("Nothing pressable is labeled \"\(label)\"")
+    }
+
+    private func historyEntry(_ command: [String: Any]) throws -> HistoryEntry {
+        guard let entry = HistoryStore.list().first(where: { $0.id == command["id"] as? String }) else {
+            throw CommandError("No such history entry")
+        }
+        return entry
+    }
+
+    /// Types into the History search model and returns what the list now shows.
+    private func search(_ query: String) async throws -> [String: Any] {
+        guard mainWindow?.isVisible == true else { throw CommandError("Open History first") }
+        viewModel.searchQuery = query
+        let results: [[String: Any]] = viewModel.historyItems.compactMap { item in
+            guard case .entry(let entry, _, _) = item else { return nil }
+            let ranges = viewModel.searchHighlights[entry.id] ?? []
+            return [
+                "id": entry.id, "text": entry.text,
+                "highlights": ranges.map { [$0.lowerBound, $0.upperBound] },
+            ]
+        }
+        return ["loaded": viewModel.entries.count, "results": results]
     }
 }

@@ -57,11 +57,11 @@ struct GitHubAsset {
     digest: Option<String>,
 }
 
-/// Debug builds can check a test server instead.
-fn api_url() -> String {
-    std::env::var("YAP_RELEASES_API")
-        .ok()
-        .filter(|_| cfg!(debug_assertions))
+/// [`RELEASES_API_URL`], unless `YAP_UPDATE_API_URL` names a test server. What it offers still has to
+/// come from Yap's own releases, see `install`.
+fn api_url(configured: Option<String>) -> String {
+    configured
+        .filter(|url| !url.is_empty())
         .unwrap_or_else(|| RELEASES_API_URL.to_string())
 }
 
@@ -72,7 +72,7 @@ pub async fn check_for_updates() -> Result<UpdateCheckResult> {
         .build()?;
 
     let resp = client
-        .get(api_url())
+        .get(api_url(std::env::var("YAP_UPDATE_API_URL").ok()))
         .header(USER_AGENT, format!("yap-linux/{VERSION}"))
         .header(ACCEPT, "application/vnd.github+json")
         .header(CACHE_CONTROL, "no-cache")
@@ -250,7 +250,7 @@ pub async fn install(release: Release, on_status: impl Fn(String)) -> Result<()>
         let package = Package::unpack(&archive, &temp.0.join("unpacked"))?;
         package.check(&release.version)?;
         match mode {
-            InstallMode::UserWritable(_) => package.install(&exe, &data_home()?),
+            InstallMode::UserWritable(_) => package.install(&exe, &config::data_home()?),
             _ => package.install_as_root(&exe),
         }
     })
@@ -312,12 +312,6 @@ impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
-}
-
-/// `$XDG_DATA_HOME`, where `install.sh --user` puts the launcher entry and icon.
-fn data_home() -> Result<PathBuf> {
-    let yap = config::data_dir()?;
-    Ok(yap.parent().context("no data folder")?.to_owned())
 }
 
 fn desktop_file(data: &Path) -> PathBuf {

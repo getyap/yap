@@ -1,4 +1,5 @@
 #include "yap-linux/src/window/app.h"
+#include "yap-linux/src/window/app.cxx.h"
 
 #include <QApplication>
 #include <QIcon>
@@ -40,6 +41,7 @@ std::int32_t run_window(rust::Str initial_tab)
         return 1;
     }
     g_root_window = engine.rootObjects().constFirst();
+    log_opened(initial_tab);
     const int rc = app.exec();
     g_root_window.clear();
     return rc;
@@ -66,6 +68,18 @@ void activate_window(rust::Str tab)
                     window->raise();
                     window->requestActivate();
                 }
+            }
+        },
+        Qt::QueuedConnection);
+}
+
+void close_window()
+{
+    QMetaObject::invokeMethod(
+        qApp,
+        [] {
+            if (auto *root = qobject_cast<QWindow *>(g_root_window.data())) {
+                root->close();
             }
         },
         Qt::QueuedConnection);

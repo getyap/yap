@@ -84,7 +84,6 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
             }
         }
     }
-    @Published private(set) var filteredEntries: [HistoryEntry] = []
     @Published private(set) var historyItems: [HistoryListItem] = []
     /// Matched character ranges per entry ID for the current fuzzy search (empty when not searching).
     @Published private(set) var searchHighlights: [String: [Range<Int>]] = [:]
@@ -117,6 +116,7 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     private var lastHistoryMtime: Date?
     private var hasLoadedHistory = false
     private var historyLoadTask: Task<Void, Never>?
+    private var lastPermissionRefresh: ContinuousClock.Instant?
     private let onConfigChanged: (AppConfig) -> Void
     private let onShortcutCaptureChanged: (Bool) -> Void
     private let onTabChanged: (MainTab) -> Void
@@ -147,7 +147,8 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     func reloadHistory(force: Bool = false) {
         let dir = AppPaths.historyDir()
         let mtime = HistoryStore.directoryModificationDate(in: dir)
-        if !force, hasLoadedHistory, lastHistoryMtime != nil, mtime == lastHistoryMtime {
+        // Opening the window asks twice (window + view appearing): an identical scan in flight counts.
+        if !force, hasLoadedHistory || historyLoadTask != nil, lastHistoryMtime != nil, mtime == lastHistoryMtime {
             return
         }
         lastHistoryMtime = mtime
@@ -156,7 +157,9 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
             let fresh = HistoryStore.list(in: dir)
             guard !Task.isCancelled else { return }
             await MainActor.run { [weak self] in
-                guard let self else { return }
+                // A cancelled scan must not repopulate the list after the window closed.
+                guard let self, !Task.isCancelled else { return }
+                self.historyLoadTask = nil
                 self.hasLoadedHistory = true
                 if self.entries != fresh {
                     self.entries = fresh
@@ -194,7 +197,13 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
         selectedID = nil
     }
 
-    func refreshPermissions() {
+    /// Reads permission and login-item status (several milliseconds of system IPC) and refreshes the
+    /// mic list. Opening or focusing a window asks repeatedly; `coalesced` calls reuse a result
+    /// from the last quarter second.
+    func refreshPermissions(coalesced: Bool = false) {
+        let now = ContinuousClock.now
+        if coalesced, let last = lastPermissionRefresh, now - last < .milliseconds(250) { return }
+        lastPermissionRefresh = now
         let ax = ShortcutManager.hasAccessibilityPermission(prompt: false)
         let mic = (AVCaptureDevice.authorizationStatus(for: .audio) == .authorized)
         let login = (SMAppService.mainApp.status == .enabled)
@@ -211,7 +220,7 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     /// automatically the instant both are granted. Never polls `SMAppService` or CoreAudio
     /// on a timer (those refresh on window focus / CoreAudio notifications).
     func startPermissionPolling() {
-        refreshPermissions()
+        refreshPermissions(coalesced: true)
         guard !hasMicrophone || !hasAccessibility else { return }
         guard permissionTimer == nil else { return }
         permissionTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
@@ -505,9 +514,9 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
             filtered = entries
         } else {
             let prepared = FuzzySearch.prepare(q)
-            var liveIDs = Set<String>()
+            // Times are always `HH:MM`, so only digit-and-colon queries can match one.
+            let mayMatchTime = q.utf8.allSatisfy { ($0 >= 0x30 && $0 <= 0x39) || $0 == 0x3A }
             filtered = entries.filter { entry in
-                liveIDs.insert(entry.id)
                 let candidate = searchCandidates[entry.id] ?? {
                     let c = FuzzySearch.Candidate(entry.text)
                     searchCandidates[entry.id] = c
@@ -517,13 +526,14 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
                     highlights[entry.id] = match.ranges
                     return true
                 }
-                return entry.timeString.localizedCaseInsensitiveContains(q)
+                return mayMatchTime && entry.timeString.contains(q)
             }
-            if searchCandidates.count > liveIDs.count {
+            // Every live entry has a candidate by now, so any surplus belongs to removed entries.
+            if searchCandidates.count > entries.count {
+                let liveIDs = Set(entries.lazy.map(\.id))
                 searchCandidates = searchCandidates.filter { liveIDs.contains($0.key) }
             }
         }
-        filteredEntries = filtered
         if searchHighlights != highlights {
             searchHighlights = highlights
         }

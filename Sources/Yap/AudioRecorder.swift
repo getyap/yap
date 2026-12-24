@@ -28,6 +28,9 @@ final class AudioRecorder: @unchecked Sendable {
     }
 
     private static let minSamples = 512 // ~32 ms at 16 kHz
+    /// One minute (1.9 MB of address space, resident only as it fills), so typical dictations never
+    /// regrow and copy the buffer inside the audio callback.
+    private static let reservedSamples = 16_000 * 60
 
     static let hardwareQueue: OperationQueue = {
         let queue = OperationQueue()
@@ -61,10 +64,11 @@ final class AudioRecorder: @unchecked Sendable {
     static func start(
         deviceID: AudioDeviceID? = nil,
         cancelled: () -> Bool,
-        onChunk: @escaping @Sendable (Data) -> Void,
+        onChunk: (@Sendable (Data) -> Void)?,
         onLevel: @escaping @Sendable (Float) -> Void
     ) throws -> AudioRecorder {
         let recorder = AudioRecorder()
+        recorder.samples.reserveCapacity(reservedSamples)
         let inputNode = recorder.inputNode
         guard !cancelled() else { throw CancellationError() }
 
@@ -152,7 +156,7 @@ final class AudioRecorder: @unchecked Sendable {
 
             if !stopped {
                 onLevel(AudioUtils.level(samples: bufPtr))
-                onChunk(AudioUtils.toLittleEndianBytes(bufPtr))
+                onChunk?(AudioUtils.toLittleEndianBytes(bufPtr))
             }
         }
 

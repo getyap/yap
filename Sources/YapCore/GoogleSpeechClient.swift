@@ -58,6 +58,36 @@ public enum GoogleSpeechProtocol {
         return out
     }
 
+    /// `application/x-www-form-urlencoded` body. Audio uploads are ~21 KB of base64 per half second,
+    /// so this writes into one preallocated buffer instead of appending to `Data` byte by byte.
+    public static func formEncode(_ pairs: [(String, Data)]) -> Data {
+        let hexDigits: StaticString = "0123456789ABCDEF"
+        let capacity = pairs.reduce(0) { $0 + ($1.0.utf8.count + $1.1.count) * 3 + 2 }
+        let body = [UInt8](unsafeUninitializedCapacity: capacity) { out, count in
+            func append(_ b: UInt8) {
+                out[count] = b
+                count += 1
+            }
+            func appendEncoded(_ b: UInt8) {
+                switch b {
+                case 0x30...0x39, 0x41...0x5A, 0x61...0x7A, 0x2D, 0x2E, 0x5F, 0x2A: // 0-9 A-Z a-z - . _ *
+                    append(b)
+                default:
+                    append(0x25) // %
+                    append(hexDigits.utf8Start[Int(b >> 4)])
+                    append(hexDigits.utf8Start[Int(b & 0x0F)])
+                }
+            }
+            for (index, (key, value)) in pairs.enumerated() {
+                if index > 0 { append(0x26) } // &
+                for b in key.utf8 { appendEncoded(b) }
+                append(0x3D) // =
+                value.withUnsafeBytes { for b in $0 { appendEncoded(b) } }
+            }
+        }
+        return Data(body)
+    }
+
     public enum ProtoValue {
         case int(UInt64)
         case bytes(Data)
@@ -286,11 +316,11 @@ public final class GoogleSpeechSession: @unchecked Sendable {
     public static func replay(samples: [Int16], session: URLSession = GoogleSpeechSession.defaultSession) -> GoogleSpeechSession {
         let s = GoogleSpeechSession(session: session)
         let maxSamples = GoogleSpeechProtocol.maxUploadBytes / 2
-        var offset = 0
-        while offset < samples.count {
-            let end = min(offset + maxSamples, samples.count)
-            s.sendAudio(AudioUtils.toLittleEndianBytes(Array(samples[offset..<end])))
-            offset = end
+        samples.withUnsafeBufferPointer { all in
+            for offset in stride(from: 0, to: all.count, by: maxSamples) {
+                let end = min(offset + maxSamples, all.count)
+                s.sendAudio(AudioUtils.toLittleEndianBytes(UnsafeBufferPointer(rebasing: all[offset..<end])))
+            }
         }
         s.finishAudio()
         return s
@@ -331,36 +361,6 @@ public final class GoogleSpeechSession: @unchecked Sendable {
         return comps.url!
     }
 
-    private static let hexDigits: [UInt8] = Array("0123456789ABCDEF".utf8)
-
-    private static func appendFormEncoded(_ str: String, to out: inout Data) {
-        for b in str.utf8 {
-            if (b >= 0x30 && b <= 0x39) || // 0-9
-               (b >= 0x41 && b <= 0x5A) || // A-Z
-               (b >= 0x61 && b <= 0x7A) || // a-z
-               b == 0x2D || b == 0x2E || b == 0x5F || b == 0x2A { // - . _ *
-                out.append(b)
-            } else {
-                out.append(0x25) // %
-                out.append(hexDigits[Int(b >> 4)])
-                out.append(hexDigits[Int(b & 0x0F)])
-            }
-        }
-    }
-
-    private static func formEncode(_ pairs: [(String, String)]) -> Data {
-        var capacity = 0
-        for (k, v) in pairs { capacity += k.utf8.count + v.utf8.count + 4 }
-        var out = Data(capacity: capacity + capacity / 8)
-        for (idx, (k, v)) in pairs.enumerated() {
-            if idx > 0 { out.append(0x26) } // &
-            appendFormEncoded(k, to: &out)
-            out.append(0x3D) // =
-            appendFormEncoded(v, to: &out)
-        }
-        return out
-    }
-
     private static func applyCommonHeaders(_ req: inout URLRequest) {
         req.cachePolicy = .reloadIgnoringLocalCacheData
         req.setValue(GoogleSpeechProtocol.origin, forHTTPHeaderField: "Origin")
@@ -391,7 +391,7 @@ public final class GoogleSpeechSession: @unchecked Sendable {
         openReq.setValue(GoogleSpeechProtocol.apiKey, forHTTPHeaderField: "x-goog-api-key")
         openReq.setValue("application/x-protobuf", forHTTPHeaderField: "x-webchannel-content-type")
         openReq.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-        openReq.httpBody = formEncode([("count", "0")])
+        openReq.httpBody = GoogleSpeechProtocol.formEncode([("count", Data("0".utf8))])
 
         let (openData, openResp) = try await session.data(for: openReq, delegate: NoCacheTaskDelegate.shared)
         let http = try checkHTTP(openResp, data: openData)
@@ -496,13 +496,13 @@ public final class GoogleSpeechSession: @unchecked Sendable {
     }
 
     private static func post(channel: ChannelState, ofs: Int, messages: [Data]) async throws {
-        var form: [(String, String)] = [
-            ("count", String(messages.count)),
-            ("ofs", String(ofs))
+        var form: [(String, Data)] = [
+            ("count", Data(String(messages.count).utf8)),
+            ("ofs", Data(String(ofs).utf8))
         ]
         form.reserveCapacity(messages.count + 2)
         for (i, msg) in messages.enumerated() {
-            form.append(("req\(i)___data__", msg.base64EncodedString()))
+            form.append(("req\(i)___data__", msg.base64EncodedData()))
         }
         let rid = String(channel.nextRID())
         let aid = String(channel.aid)
@@ -514,7 +514,7 @@ public final class GoogleSpeechSession: @unchecked Sendable {
         req.timeoutInterval = 20
         applyCommonHeaders(&req)
         req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-        req.httpBody = formEncode(form)
+        req.httpBody = GoogleSpeechProtocol.formEncode(form)
 
         let (data, resp) = try await channel.session.data(for: req, delegate: NoCacheTaskDelegate.shared)
         _ = try checkHTTP(resp, data: data)

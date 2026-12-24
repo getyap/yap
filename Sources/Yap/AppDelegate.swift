@@ -65,7 +65,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         URLCache.shared.removeAllCachedResponses()
         URLCache.shared = URLCache(memoryCapacity: 0, diskCapacity: 0)
 
-        lastTranscript = HistoryStore.latest()?.text
+        // Off the main thread so a cold disk can't delay the menu bar icon and shortcuts.
+        Task { @MainActor [weak self] in
+            let text = await Task.detached(priority: .userInitiated) { HistoryStore.latest()?.text }.value
+            if let self, self.lastTranscript == nil { self.lastTranscript = text }
+        }
 
         setupMainMenu()
         setupMenuBar()
@@ -903,7 +907,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         Task { @MainActor [weak self, startID] in
             let granted = await AudioRecorder.checkPermission()
             guard let self, self.startID == startID else { return }
-            self.viewModel.refreshPermissions()
+            // Only when the answer changed: a full refresh here would delay every dictation.
+            if self.viewModel.hasMicrophone != granted { self.viewModel.refreshPermissions() }
             guard granted else {
                 self.cancelPendingStart()
                 self.openMainWindow()
@@ -923,11 +928,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         let targetDeviceID = audioDevices.activeDevice()?.deviceID
         pendingSession = session
-        microphone.start(open: { [weak self, startID] cancelled in
+        // Nil for on-device models, so the audio callback doesn't copy chunks nobody reads.
+        var onChunk: (@Sendable (Data) -> Void)?
+        if let session {
+            onChunk = { session.sendAudio($0) }
+        }
+        microphone.start(open: { [weak self, startID, onChunk] cancelled in
             try AudioRecorder.start(
                 deviceID: targetDeviceID,
                 cancelled: cancelled,
-                onChunk: { session?.sendAudio($0) },
+                onChunk: onChunk,
                 onLevel: { [weak self] level in
                     Task { @MainActor [weak self] in
                         guard let self, self.startID == startID, self.activeRecording != nil else { return }
@@ -1191,7 +1201,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             to: CGRect(x: rx0, y: ry0, width: rx1 - rx0 + 1, height: ry1 - ry0 + 1)
         ) else { return img }
 
-        let cw = cropped.width, ch = cropped.height
+        // Largest use is 78 pt, so 256 px covers 3x while holding 256 KB instead of the full 4 MB icon.
+        let fit = min(1, 256 / CGFloat(max(cropped.width, cropped.height)))
+        let cw = Int((CGFloat(cropped.width) * fit).rounded()), ch = Int((CGFloat(cropped.height) * fit).rounded())
         let side = max(cw, ch)
         guard let outCtx = CGContext(
             data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4,

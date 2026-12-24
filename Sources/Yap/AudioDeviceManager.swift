@@ -34,10 +34,35 @@ final class AudioDeviceManager {
     private var devicesListenerBlock: AudioObjectPropertyListenerBlock?
     private var defaultInputListenerBlock: AudioObjectPropertyListenerBlock?
 
+    private var isReady = false
+    private var refreshScheduled = false
+
+    /// The process's first CoreAudio call blocks for ~40 ms while the HAL connects, so that happens
+    /// off the main thread and the device list follows a moment after launch.
     init(selectedUID: String?) {
         self.selectedUID = selectedUID
-        refresh(notifySwitch: false)
+        Task.detached(priority: .userInitiated) { [weak self] in
+            _ = Self.defaultInputDeviceID()
+            await self?.becomeReady()
+        }
+    }
+
+    private func becomeReady() {
+        guard !isReady else { return }
+        isReady = true
+        // Listen first so a change during the initial scan isn't missed.
         installListeners()
+        refresh(notifySwitch: false)
+    }
+
+    /// Plugging in a mic changes both the device list and the default input: scan once for the pair.
+    private func scheduleRefresh() {
+        guard !refreshScheduled else { return }
+        refreshScheduled = true
+        Task { @MainActor [weak self] in
+            self?.refreshScheduled = false
+            self?.refresh(notifySwitch: true)
+        }
     }
 
     deinit {
@@ -50,6 +75,8 @@ final class AudioDeviceManager {
     }
 
     func activeDevice() -> AudioInputDevice? {
+        // Dictating within milliseconds of launch must still honor the pinned mic.
+        becomeReady()
         if let uid = selectedUID, let pinned = devices.first(where: { $0.id == uid }) {
             return pinned
         }
@@ -57,6 +84,7 @@ final class AudioDeviceManager {
     }
 
     func refresh(notifySwitch: Bool) {
+        guard isReady else { return }
         let updated = Self.enumerateInputDevices()
         let devicesChanged = (updated != devices)
         devices = updated
@@ -84,7 +112,7 @@ final class AudioDeviceManager {
         )
         let devBlock: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
             Task { @MainActor [weak self] in
-                self?.refresh(notifySwitch: true)
+                self?.scheduleRefresh()
             }
         }
         if AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &devicesAddr, DispatchQueue.main, devBlock) == noErr {
@@ -98,7 +126,7 @@ final class AudioDeviceManager {
         )
         let defBlock: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
             Task { @MainActor [weak self] in
-                self?.refresh(notifySwitch: true)
+                self?.scheduleRefresh()
             }
         }
         if AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &defaultAddr, DispatchQueue.main, defBlock) == noErr {
@@ -112,7 +140,7 @@ final class AudioDeviceManager {
 
     // MARK: - CoreAudio Enumeration
 
-    static func defaultInputDeviceID() -> AudioDeviceID {
+    nonisolated static func defaultInputDeviceID() -> AudioDeviceID {
         var addr = AudioObjectPropertyAddress(
             mSelector: kAudioHardwarePropertyDefaultInputDevice,
             mScope: kAudioObjectPropertyScopeGlobal,

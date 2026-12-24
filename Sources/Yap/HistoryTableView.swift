@@ -109,9 +109,7 @@ struct HistoryTableView: NSViewRepresentable {
         private var dividerDelta: CGFloat = 1
         /// Cached line count (1...4) per entry ID for `calibratedWidth` so search/inserts/deletes are O(1).
         private var lineCountCache: [String: Int] = [:]
-        private static let bodyFontAttributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: NSFont.systemFontSize)
-        ]
+        private static let lineCounter = WrappedLineCounter(font: NSFont.systemFont(ofSize: NSFont.systemFontSize) as CTFont)
 
         init(parent: HistoryTableView) {
             self.parent = parent
@@ -229,38 +227,9 @@ struct HistoryTableView: NSViewRepresentable {
             if let cached = lineCountCache[entry.id] {
                 return cached
             }
-            let text = entry.text
-            let count: Int
-            // O(1) fast path: short single-line ASCII strings cannot wrap at this width.
-            let maxGuaranteedSingleLineChars = Int(textWidth / 10.5)
-            if text.isEmpty {
-                count = 1
-            } else if text.utf8.count <= maxGuaranteedSingleLineChars &&
-                      text.utf8.allSatisfy({ $0 >= 0x20 && $0 < 0x7F }) {
-                count = 1
-            } else {
-                count = Self.coreTextLineCount(text, maxWidth: Double(textWidth), limit: 4)
-            }
+            let count = Self.lineCounter.count(entry.text, maxWidth: Double(textWidth), limit: 4)
             lineCountCache[entry.id] = count
             return count
-        }
-
-        /// Counts visual lines up to `limit` using CoreText's line breaker directly, stopping early
-        /// after 4 lines so even long transcripts take microseconds.
-        private static func coreTextLineCount(_ text: String, maxWidth: Double, limit: Int) -> Int {
-            let attr = NSAttributedString(string: text, attributes: bodyFontAttributes)
-            let totalUTF16 = attr.length
-            guard totalUTF16 > 0 else { return 1 }
-            let typesetter = CTTypesetterCreateWithAttributedString(attr)
-            var index = 0
-            var lines = 0
-            while index < totalUTF16 && lines < limit {
-                let step = CTTypesetterSuggestLineBreak(typesetter, index, maxWidth)
-                if step <= 0 { break }
-                index += step
-                lines += 1
-            }
-            return max(1, min(limit, lines))
         }
 
         private func recomputeHeights(forWidth width: CGFloat) {

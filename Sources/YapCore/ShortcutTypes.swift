@@ -121,7 +121,7 @@ public struct ShortcutBinding: Codable, Hashable, Sendable {
     }
 
     public static func isModifierKeyCode(_ keyCode: UInt16) -> Bool {
-        modifierOnlyName(for: keyCode) != nil
+        modifierFlag(forModifierKeyCode: keyCode) != nil
     }
 
     public static func modifierFlag(forModifierKeyCode keyCode: UInt16) -> ModifierFlags? {

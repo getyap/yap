@@ -94,7 +94,7 @@ final class ClipboardPaster {
 
         // 5. Synthesize Cmd+V.
         let focusedLooksEditable = Self.focusedElementAcceptsText()
-        sendCmdV()
+        await sendCmdV()
 
         // 6. Wait for the focused app to fetch the pasteboard string (up to 650 ms, or 180 ms quiet after fetch).
         let start = Date()
@@ -169,7 +169,7 @@ final class ClipboardPaster {
         return false
     }
 
-    private func sendCmdV() {
+    private func sendCmdV() async {
         let source = CGEventSource(stateID: .hidSystemState)
         let vKeyCode: CGKeyCode = 9 // 'V'
         if let down = CGEvent(keyboardEventSource: source, virtualKey: vKeyCode, keyDown: true),
@@ -177,7 +177,8 @@ final class ClipboardPaster {
             down.flags = .maskCommand
             up.flags = .maskCommand
             down.post(tap: .cghidEventTap)
-            usleep(12_000)
+            // Suspend rather than block: the target app's request for the text is served by this thread.
+            try? await Task.sleep(nanoseconds: 12_000_000)
             up.post(tap: .cghidEventTap)
         }
     }

@@ -1,3 +1,4 @@
+import CoreText
 import YapCore
 import Foundation
 
@@ -224,6 +225,64 @@ runTest("history save, list, latest, compressed m4a, legacy wav, delete, and ID 
     expect(!FileManager.default.fileExists(atPath: tmpDir.appendingPathComponent("\(legacyID).wav").path), "legacy wav deleted")
 }
 
+runTest("large history lists in order, skipping junk and unreadable entries") {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    var expected: [HistoryEntry] = []
+    for i in 0..<300 {
+        let id = String(format: "2026-03-%02d_10-%02d-00", 1 + i / 60, i % 60)
+        // Includes empty text, multi-byte text, and one entry larger than the read buffer.
+        let text = i == 0 ? "" : i == 7 ? String(repeating: "café 👍 ", count: 20_000) : "note \(i) é"
+        try Data(text.utf8).write(to: dir.appendingPathComponent("\(id).txt"))
+        let ext = i % 3 == 0 ? "m4a" : "wav"
+        if i % 3 == 0 { try Data().write(to: dir.appendingPathComponent("\(id).m4a")) }
+        expected.append(HistoryEntry(id: id, text: text, audioURL: dir.appendingPathComponent("\(id).\(ext)")))
+    }
+    for junk in ["notes.txt", ".2026-04-01_10-00-00.txt", "2026-04-01_10-00-00-.txt", "2026-04-01_10-00-00.txt.bak"] {
+        try Data("junk".utf8).write(to: dir.appendingPathComponent(junk))
+    }
+    expect(HistoryStore.latest(in: dir) == expected.last, "latest() ignores junk names")
+    try Data([0xFF, 0xFE, 0x41]).write(to: dir.appendingPathComponent("2026-01-01_09-00-00.txt"))
+    expect(HistoryStore.list(in: dir) == Array(expected.reversed()), "every entry, newest first, with the right audio file")
+    expect(HistoryStore.list(in: dir.appendingPathComponent("missing")).isEmpty, "missing directory lists nothing")
+    expect(HistoryStore.latest(in: dir.appendingPathComponent("missing")) == nil, "missing directory has no latest")
+    expect(expected[61].timeString == "10:01", "time label")
+    expect(HistoryEntry.groupByDay(expected).map(\.items.count) == [60, 60, 60, 60, 60], "grouped by day")
+}
+
+runTest("form encoding") {
+    let body = GoogleSpeechProtocol.formEncode([("count", Data("1".utf8)), ("req0___data__", Data("aZ9+/=-._* ~".utf8))])
+    expect(String(data: body, encoding: .utf8) == "count=1&req0___data__=aZ9%2B%2F%3D-._*%20%7E", "percent-encodes reserved bytes")
+    expect(GoogleSpeechProtocol.formEncode([]).isEmpty, "empty form")
+}
+
+runTest("wrapped line estimates agree with CoreText") {
+    let font = CTFontCreateUIFontForLanguage(.system, 13, nil)!
+    let counter = WrappedLineCounter(font: font)
+    func reference(_ text: String, _ width: Double) -> Int {
+        let string = NSAttributedString(string: text, attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font])
+        let typesetter = CTTypesetterCreateWithAttributedString(string)
+        var index = 0, lines = 0
+        while index < string.length && lines < 4 {
+            index += CTTypesetterSuggestLineBreak(typesetter, index, width)
+            lines += 1
+        }
+        return max(1, lines)
+    }
+    let words = ["i", "ill", "WAVE", "To.", "AV", "yap", "transcription", "https://example.com/a/very/long/path", "a  b", "café", "👍", "x\ny"]
+    var mismatches = 0
+    for length in 0..<400 {
+        let text = (0..<(length % 90)).map { _ in words.randomElement()! }.joined(separator: " ")
+        for width in [120.0, 247.0, 600.0] where counter.count(text, maxWidth: width, limit: 4) != reference(text, width) {
+            mismatches += 1
+        }
+    }
+    let long = String(repeating: "naïve words ", count: 1_000)
+    expect(counter.count(long, maxWidth: 247, limit: 4) == 4, "long text hits the limit")
+    expect(mismatches == 0, "\(mismatches) line counts differ from CoreText")
+}
+
 runTest("config JSON round-trip") {
     let tmpFile = FileManager.default.temporaryDirectory
         .appendingPathComponent(UUID().uuidString)
@@ -387,6 +446,56 @@ runTest("macOS shortcut engine chords, side-specific release, and paired consump
     expect(sideEngine.handle(.init(kind: .flagsChanged, keyCode: 63, modifiers: [.fn], timestamp: 3.05)).event == nil, "adding Fn to bare Space without active PTT must not trigger HF")
 }
 
+runTest("shortcut engine typing fast path matches the full path") {
+    let solo = { (code: UInt16) in ShortcutBinding(keyCode: code, modifiers: [], isModifierOnly: true) }
+    let bindings: [ShortcutBinding?] = [
+        nil, solo(63), solo(61), .modifierChord([.control, .option]), .modifierChord([.control, .shift]),
+        ShortcutBinding(keyCode: 49, modifiers: [.fn]), ShortcutBinding(keyCode: 9, modifiers: [.control, .option]),
+        ShortcutBinding(keyCode: 96), ShortcutBinding(keyCode: 0, modifiers: [.control])
+    ]
+    let modifierKeys: [(UInt16, ModifierFlags)] = [(59, .control), (58, .option), (61, .option), (56, .shift), (63, .fn)]
+    let keys: [UInt16] = [0, 9, 49, 53, 96, 17, 200, 61]
+    var mismatches = 0
+    var fast = 0
+    for _ in 0..<400 {
+        var config = AppConfig.default
+        config.pushToTalk = bindings.randomElement()!
+        config.handsFree = bindings.randomElement()!
+        config.pasteLast = bindings.compactMap { $0 }.randomElement()!
+        var full = ShortcutEngine(config: config)
+        var quick = full
+        var down: Set<UInt16> = []
+        for step in 0..<200 {
+            if Int.random(in: 0..<40) == 0 {
+                let flag = Bool.random()
+                full.setHudVisible(flag); quick.setHudVisible(flag)
+            }
+            let modifiers = modifierKeys.filter { down.contains($0.0) }.reduce(into: ModifierFlags()) { $0.formUnion($1.1) }
+            var event: ShortcutKeyEvent
+            if Bool.random() {
+                let (code, _) = modifierKeys.randomElement()!
+                if down.remove(code) == nil { down.insert(code) }
+                let after = modifierKeys.filter { down.contains($0.0) }.reduce(into: ModifierFlags()) { $0.formUnion($1.1) }
+                event = .init(kind: .flagsChanged, keyCode: code, modifiers: after)
+            } else {
+                event = .init(kind: Bool.random() ? .keyDown : .keyUp, keyCode: keys.randomElement()!, modifiers: modifiers, isRepeat: Int.random(in: 0..<4) == 0)
+            }
+            event.timestamp = Double(step) * 0.3
+            let expected = full.handle(event)
+            let actual: ShortcutDecision
+            if quick.passesThrough(kind: event.kind, keyCode: event.keyCode) {
+                fast += 1
+                actual = ShortcutDecision()
+            } else {
+                actual = quick.handle(event)
+            }
+            if actual != expected { mismatches += 1 }
+        }
+    }
+    expect(mismatches == 0, "\(mismatches) decisions differ")
+    expect(fast > 1_000, "fast path is exercised (\(fast) events)")
+}
+
 runTest("cursor context smart spacing and capitalization") {
     expect(TextContextFormatter.format("Hello world", beforeCursor: nil, afterCursor: nil) == "Hello world", "no context leaves text unchanged")
     expect(TextContextFormatter.format("Hello world", beforeCursor: "", afterCursor: "") == "Hello world", "empty field keeps capital")
@@ -466,6 +575,23 @@ do {
     let b = FuzzySearch.match("proxy", in: "pr ox y server")!.score
     expect(a > b, "contiguous match scores higher than a split one")
 
+    // Plain ASCII is matched as bytes and everything else as Characters: both must agree. Trailing
+    // "é"s force the Character path without being able to take part in a match.
+    let alphabet = Array("aabcdeAB  .-/x1")
+    var disagreements = 0
+    var matched = 0
+    for _ in 0..<4_000 {
+        let text = String((0..<Int.random(in: 1...160)).map { _ in alphabet.randomElement()! })
+        let query = FuzzySearch.prepare(String((0..<Int.random(in: 1...7)).map { _ in alphabet.randomElement()! }))
+        let bytes = FuzzySearch.match(prepared: query, in: .init(text))
+        if bytes != nil { matched += 1 }
+        if bytes != FuzzySearch.match(prepared: query, in: .init(text + "é")) { disagreements += 1 }
+    }
+    expect(disagreements == 0 && matched > 100, "ASCII and Character matching agree (\(disagreements) differ, \(matched) matched)")
+    expect(ranges("b", "a\r\nb") == [2..<3], "CRLF counts as one Character")
+    expect(ranges("caf", "👍 Café") == [2..<5], "non-ASCII text still matches ASCII queries")
+    expect(FuzzySearch.match("é", in: "cafe") == nil, "accented query doesn't match plain ASCII")
+
     let words = "the quick brown fox jumps over lazy dog yap dictation history scroll performance proxy GitHub issues".split(separator: " ")
     var rng = SystemRandomNumberGenerator()
     let corpus: [String] = (0..<1500).map { _ in
@@ -477,7 +603,7 @@ do {
     var hits = 0
     for c in candidates where FuzzySearch.match(prepared: prepared, in: c) != nil { hits += 1 }
     let ms = Date().timeIntervalSince(start) * 1000
-    print("  fuzzy search over 1,500 transcripts: \(String(format: "%.1f", ms)) ms (\(hits) hits)")
+    print("  fuzzy search over 1,500 transcripts: \(String(format: "%.2f", ms)) ms (\(hits) hits)")
     #if DEBUG
     // `swift run YapTests` (CI) is an unoptimized debug build, ~50× slower; the app ships optimized.
     print("  (debug build: per-keystroke budget only asserted in release builds)")

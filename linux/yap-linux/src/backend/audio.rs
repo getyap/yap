@@ -77,11 +77,7 @@ impl Recording {
                 let end = pcm.len() & !1;
                 if end > metered {
                     let chunk = &pcm[metered..end];
-                    let samples: Vec<i16> = chunk
-                        .chunks_exact(2)
-                        .map(|b| i16::from_le_bytes([b[0], b[1]]))
-                        .collect();
-                    on_level(audio_utils::level(&samples));
+                    on_level(audio_utils::level_le_bytes(chunk));
                     audio.send(chunk.to_vec());
                     metered = end;
                 }
@@ -104,10 +100,7 @@ impl Recording {
             }
             bail!("recording was empty");
         }
-        Ok(pcm
-            .chunks_exact(2)
-            .map(|b| i16::from_le_bytes([b[0], b[1]]))
-            .collect())
+        Ok(audio_utils::pcm_le_bytes_to_i16(&pcm))
     }
 }
 
@@ -299,13 +292,20 @@ pub fn play_chime(is_start: bool) {
     let Some(path) = chime_wav_path(is_start) else {
         return;
     };
-    if let Ok(mut child) = std::process::Command::new("pw-play")
+    let mut player = std::process::Command::new("pw-play");
+    player
         .arg(&path)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-    {
+        .stderr(Stdio::null());
+    // The daemon's runtime reaps the player. Only a caller outside Tokio needs a thread for it.
+    if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+        if let Ok(mut child) = Command::from(player).spawn() {
+            runtime.spawn(async move {
+                let _ = child.wait().await;
+            });
+        }
+    } else if let Ok(mut child) = player.spawn() {
         std::thread::spawn(move || {
             let _ = child.wait();
         });

@@ -8,6 +8,7 @@
 //! shortcut modifiers to be released before emitting `Ctrl+V`. On non-KDE compositors where
 //! `org_kde_kwin_keystate` isn't present, proceeds directly.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -31,6 +32,9 @@ use crate::config;
 const XK_CONTROL_L: i32 = 0xffe3;
 const XK_V: i32 = 0x0076;
 const MODIFIERS_WAIT: Duration = Duration::from_secs(10);
+
+/// Set once the compositor turns out not to offer keystate v5, so later pastes skip asking.
+static NO_KEYSTATE: AtomicBool = AtomicBool::new(false);
 
 pub struct Paster {
     keyboard: Option<VirtualDevice>,
@@ -56,14 +60,16 @@ impl Paster {
     /// Pastes `text` into the focused window, preserving the user's clipboard.
     /// Returns `true` if an app accepted the pasted text, `false` if nothing took it.
     pub async fn paste(&mut self, text: &str) -> Result<bool> {
-        match tokio::task::spawn_blocking(|| modifiers_released(MODIFIERS_WAIT)).await? {
-            Ok(true) => {}
-            Ok(false) => {
-                config::log_line("modifier keys still held, skipping paste");
-                return Ok(false);
-            }
-            Err(_) => {
-                // Non-KDE compositor or older KWin without keystate v5 — paste anyway.
+        if !NO_KEYSTATE.load(Ordering::Relaxed) {
+            match tokio::task::spawn_blocking(|| modifiers_released(MODIFIERS_WAIT)).await? {
+                Ok(true) => {}
+                Ok(false) => {
+                    config::log_line("modifier keys still held, skipping paste");
+                    return Ok(false);
+                }
+                Err(_) => {
+                    // Non-KDE compositor or older KWin without keystate v5 — paste anyway.
+                }
             }
         }
 
@@ -104,6 +110,8 @@ fn modifiers_released(timeout: Duration) -> Result<bool> {
     let (globals, mut queue) = registry_queue_init::<Modifiers>(&conn)?;
     let keystate: OrgKdeKwinKeystate = globals
         .bind(&queue.handle(), 5..=5, ())
+        // Only a missing global is remembered. A failed connection may work next time.
+        .inspect_err(|_| NO_KEYSTATE.store(true, Ordering::Relaxed))
         .context("KWin keystate v5 not available")?;
     let mut held = Modifiers::default();
     keystate.fetchStates();

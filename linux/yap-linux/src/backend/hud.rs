@@ -16,7 +16,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ab_glyph::{Font, FontRef, PxScale, ScaleFont, point};
 use smithay_client_toolkit::{
@@ -25,8 +25,9 @@ use smithay_client_toolkit::{
     output::{OutputHandler, OutputState},
     reexports::{
         calloop::{
-            EventLoop,
+            EventLoop, LoopHandle, RegistrationToken,
             channel::{self, Channel, Sender},
+            timer::{TimeoutAction, Timer},
         },
         calloop_wayland_source::WaylandSource,
         client::{
@@ -54,7 +55,9 @@ use smithay_client_toolkit::{
     shm::{Shm, ShmHandler, slot::SlotPool},
 };
 use tokio::sync::{mpsc::UnboundedSender, watch};
-use yap_core::hud_render::{HudButton, HudFailure, HudModel, NoticeIcon, SHADOW_PAD, TextDrawOp};
+use yap_core::hud_render::{
+    HudButton, HudFailure, HudModel, HudRenderCache, NoticeIcon, SHADOW_PAD, TextDrawOp,
+};
 
 use crate::Event;
 use crate::config;
@@ -62,6 +65,8 @@ use crate::config;
 const FONT_BYTES: &[u8] = include_bytes!("../../assets/NotoSans-Medium.ttf");
 const BOTTOM_MARGIN: i32 = 88;
 const BUTTON_LEFT: u32 = 0x110;
+/// How often a still HUD checks its auto-hide countdown instead of rendering at 60 fps.
+const IDLE_TICK: Duration = Duration::from_millis(100);
 
 enum Msg {
     ShowRecording { hands_free: bool },
@@ -151,7 +156,7 @@ fn run(
     let conn = Connection::connect_to_env()?;
     let (globals, event_queue) = registry_queue_init(&conn)?;
     let qh = event_queue.handle();
-    let mut event_loop: EventLoop<HudState> = EventLoop::try_new()?;
+    let mut event_loop: EventLoop<'static, HudState> = EventLoop::try_new()?;
     WaylandSource::new(conn.clone(), event_queue)
         .insert(event_loop.handle())
         .map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -176,9 +181,11 @@ fn run(
         cursor_shapes: CursorShapeManager::bind(&globals, &qh).ok(),
         qh,
         conn,
+        loop_handle: event_loop.handle(),
         events,
         visible,
         pool: None,
+        render_cache: HudRenderCache::default(),
         layer: None,
         pointer: None,
         scale: 1,
@@ -187,6 +194,8 @@ fn run(
         model: HudModel::new(),
         last_frame: Instant::now(),
         frame_pending: false,
+        dirty: false,
+        idle_timer: None,
         hovered: false,
         hovered_button: None,
         enter_serial: 0,
@@ -209,9 +218,11 @@ struct HudState {
     cursor_shapes: Option<CursorShapeManager>,
     qh: QueueHandle<Self>,
     conn: Connection,
+    loop_handle: LoopHandle<'static, Self>,
     events: UnboundedSender<Event>,
     visible: watch::Sender<bool>,
     pool: Option<SlotPool>,
+    render_cache: HudRenderCache,
     layer: Option<LayerSurface>,
     pointer: Option<(wl_pointer::WlPointer, Option<WpCursorShapeDeviceV1>)>,
     scale: i32,
@@ -220,6 +231,10 @@ struct HudState {
     model: HudModel,
     last_frame: Instant,
     frame_pending: bool,
+    /// The picture may differ from the last committed frame.
+    dirty: bool,
+    /// Runs in place of frame callbacks while the picture is still.
+    idle_timer: Option<RegistrationToken>,
     hovered: bool,
     hovered_button: Option<HudButton>,
     enter_serial: u32,
@@ -229,6 +244,12 @@ struct HudState {
 
 impl HudState {
     fn handle_msg(&mut self, msg: Msg) {
+        // Levels only move the bars of a recording, which is always animating.
+        if let Msg::Level(level) = msg {
+            self.model.set_level(level);
+            return;
+        }
+        self.leave_idle();
         match msg {
             Msg::ShowRecording { hands_free } => {
                 self.model.show_recording(hands_free);
@@ -255,10 +276,55 @@ impl HudState {
                 self.update_input_region();
                 self.report_visible(false);
             }
-            Msg::Level(level) => {
-                self.model.set_level(level);
-            }
+            Msg::Level(_) => {}
         }
+        self.redraw();
+    }
+
+    /// Hands time back to `draw`. Call before changing the model, so that time spent idle counts
+    /// towards the old state and not, say, the fade-out that is about to start.
+    fn leave_idle(&mut self) {
+        if let Some(timer) = self.idle_timer.take() {
+            self.loop_handle.remove(timer);
+            let now = Instant::now();
+            advance(&mut self.model, now - self.last_frame);
+            self.last_frame = now;
+        }
+    }
+
+    /// Shows a change now if no frame callback is due to pick it up.
+    fn redraw(&mut self) {
+        self.dirty = true;
+        if !self.frame_pending {
+            self.draw();
+        }
+    }
+
+    /// Keeps the auto-hide countdown running without rendering or committing anything.
+    fn enter_idle(&mut self) {
+        if self.idle_timer.is_some() {
+            return;
+        }
+        self.idle_timer = self
+            .loop_handle
+            .insert_source(Timer::from_duration(IDLE_TICK), |_, _, state| {
+                let now = Instant::now();
+                advance(&mut state.model, now - state.last_frame);
+                state.last_frame = now;
+                if state.model.is_settled_static() {
+                    return TimeoutAction::ToDuration(IDLE_TICK);
+                }
+                state.idle_timer = None;
+                state.redraw();
+                TimeoutAction::Drop
+            })
+            .ok();
+    }
+
+    /// Returns the shared memory and pixel buffers, which are only needed while showing.
+    fn release_buffers(&mut self) {
+        self.pool = None;
+        self.render_cache = HudRenderCache::default();
     }
 
     fn desired_u32_size(&self) -> (u32, u32) {
@@ -359,15 +425,27 @@ impl HudState {
                 );
             }
         }
-        self.hovered = inside;
+        self.set_hovered(inside, button);
+    }
+
+    fn set_hovered(&mut self, hovered: bool, button: Option<HudButton>) {
+        if (hovered, button) == (self.hovered, self.hovered_button) {
+            // Still pass it on: the model forgets the pointer when it switches views.
+            self.model.set_hovered(hovered, button);
+            return;
+        }
+        self.leave_idle();
+        self.hovered = hovered;
         self.hovered_button = button;
-        self.model.set_hovered(inside, button);
+        self.model.set_hovered(hovered, button);
+        self.redraw();
     }
 
     fn click(&mut self) {
         let Some(btn) = self.hovered_button else {
             return;
         };
+        self.leave_idle();
         match btn {
             HudButton::Cancel => {
                 let _ = self.events.send(Event::Dismiss);
@@ -390,6 +468,7 @@ impl HudState {
             }
             HudButton::Copy => {}
         }
+        self.redraw();
     }
 
     fn draw(&mut self) {
@@ -404,8 +483,10 @@ impl HudState {
         if !alive {
             self.layer = None;
             self.frame_pending = false;
+            self.dirty = false;
             self.configured_size = (0, 0);
             self.requested_size = (0, 0);
+            self.release_buffers();
             self.report_visible(false);
             let _ = self.conn.flush();
             return;
@@ -424,7 +505,11 @@ impl HudState {
         }
 
         let scale = self.scale.max(1) as u32;
-        let mut frame = self.model.render(scale as f32);
+        // Once this frame is up, nothing moves until the next change.
+        let still = self.model.is_settled_static();
+        let frame = self
+            .model
+            .render_cached(scale as f32, &mut self.render_cache);
 
         // Composite crisp anti-aliased text ops directly onto the premultiplied BGRA8 buffer.
         for op in &frame.text_ops {
@@ -466,14 +551,29 @@ impl HudState {
         let surface = layer.wl_surface();
         surface.set_buffer_scale(scale as i32);
         surface.damage_buffer(0, 0, frame.width as i32, frame.height as i32);
-        if !self.frame_pending {
+        if !still && !self.frame_pending {
             surface.frame(&self.qh, FrameCallbackData(surface.clone()));
             self.frame_pending = true;
         }
         if buffer.attach_to(surface).is_ok() {
             layer.commit();
+            self.dirty = false;
         }
         let _ = self.conn.flush();
+        if still {
+            self.enter_idle();
+        }
+    }
+}
+
+/// Ticks `model` through all of `elapsed`, since a single tick covers at most 100 ms.
+/// Stops when the picture starts moving again, so the animation plays from its beginning.
+fn advance(model: &mut HudModel, elapsed: Duration) {
+    let mut left = elapsed.as_secs_f32();
+    while left > 0.0 && model.is_settled_static() {
+        let step = left.min(0.1);
+        model.tick(step);
+        left -= step;
     }
 }
 
@@ -584,6 +684,8 @@ impl CompositorHandler for HudState {
         new_factor: i32,
     ) {
         self.scale = new_factor.max(1);
+        self.leave_idle();
+        self.redraw();
     }
 
     fn transform_changed(
@@ -603,7 +705,10 @@ impl CompositorHandler for HudState {
         _: u32,
     ) {
         self.frame_pending = false;
-        self.draw();
+        if self.dirty || self.idle_timer.is_none() {
+            self.leave_idle();
+            self.draw();
+        }
     }
 
     fn surface_enter(
@@ -636,8 +741,10 @@ impl OutputHandler for HudState {
 
 impl LayerShellHandler for HudState {
     fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface) {
+        self.leave_idle();
         self.layer = None;
         self.frame_pending = false;
+        self.release_buffers();
         self.report_visible(false);
     }
 
@@ -662,7 +769,9 @@ impl LayerShellHandler for HudState {
                 dh
             },
         );
+        self.leave_idle();
         self.update_input_region();
+        self.dirty = true;
         self.draw();
     }
 }
@@ -727,11 +836,7 @@ impl PointerHandler for HudState {
                     self.point_at(event.position);
                 }
                 PointerEventKind::Motion { .. } => self.point_at(event.position),
-                PointerEventKind::Leave { .. } => {
-                    self.hovered = false;
-                    self.hovered_button = None;
-                    self.model.set_hovered(false, None);
-                }
+                PointerEventKind::Leave { .. } => self.set_hovered(false, None),
                 PointerEventKind::Press {
                     button: BUTTON_LEFT,
                     ..
@@ -757,3 +862,68 @@ impl ProvidesRegistryState for HudState {
 
 delegate_registry!(HudState);
 smithay_client_toolkit::delegate_dispatch2!(HudState);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settled(mut model: HudModel) -> HudModel {
+        for _ in 0..200 {
+            if model.is_settled_static() {
+                return model;
+            }
+            assert!(model.tick(1.0 / 60.0));
+        }
+        panic!("never settled");
+    }
+
+    fn notice() -> HudModel {
+        let mut model = HudModel::new();
+        model.set_notice("Using Mic", NoticeIcon::Mic);
+        settled(model)
+    }
+
+    #[test]
+    fn idle_time_counts_down_a_notice_and_starts_its_fade_out_from_the_top() {
+        let mut model = notice();
+        advance(&mut model, Duration::from_millis(500));
+        assert!(model.is_settled_static());
+
+        // Far longer than the countdown: it leaves, but the fade-out hasn't been skipped.
+        advance(&mut model, Duration::from_secs(60));
+        assert!(!model.is_settled_static());
+        assert!(model.is_visible());
+        assert!(model.tick(0.1));
+        assert!(!model.tick(0.1));
+    }
+
+    #[test]
+    fn hiding_a_still_card_animates_out() {
+        let mut model = HudModel::new();
+        model.set_offer("Hello");
+        model.set_hovered(true, None);
+        let mut model = settled(model);
+
+        // Hovering pauses the countdown however long the pointer rests.
+        advance(&mut model, Duration::from_secs(60));
+        assert!(model.is_settled_static());
+
+        model.begin_hide();
+        assert!(!model.is_settled_static());
+        assert!(model.tick(0.1));
+        assert!(!model.tick(0.1));
+    }
+
+    #[test]
+    fn a_copied_card_closes_while_hovered() {
+        let mut model = HudModel::new();
+        model.set_offer("Hello");
+        model.set_hovered(true, Some(HudButton::Copy));
+        let mut model = settled(model);
+        model.mark_copied();
+        advance(&mut model, Duration::from_millis(600));
+        assert!(model.is_settled_static());
+        advance(&mut model, Duration::from_millis(200));
+        assert!(!model.is_settled_static());
+    }
+}

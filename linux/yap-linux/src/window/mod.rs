@@ -23,7 +23,7 @@ static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
 pub(crate) fn runtime() -> &'static tokio::runtime::Runtime {
     RUNTIME.get_or_init(|| {
         tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
+            .worker_threads(1)
             .enable_all()
             .build()
             .expect("tokio runtime for Yap window")

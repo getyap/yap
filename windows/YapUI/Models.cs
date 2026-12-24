@@ -229,7 +229,7 @@ public sealed class IpcUpdateState
     public string? Message { get; set; }
 }
 
-public sealed class StateSnapshot
+public class StateSnapshot
 {
     [JsonPropertyName("cleanup_status")]
     public string CleanupStatus { get; set; } = "";
@@ -256,10 +256,28 @@ public sealed class StateSnapshot
     public IpcUpdateState UpdateState { get; set; } = new();
 }
 
+/// Any message sent by yap.exe, discriminated by `type`. State fields sit beside `type` on the
+/// wire, so inheriting them lets one deserialization pass handle every message.
+public sealed class ServerMessage : StateSnapshot
+{
+    [JsonPropertyName("type")]
+    public string? Type { get; set; }
+
+    [JsonPropertyName("target")]
+    public string? Target { get; set; }
+}
+
 /// Virtualized History list item (either a day header or a single transcription entry).
 /// Implements `INotifyPropertyChanged` so copy/playback icon updates touch only the affected row.
 public sealed class HistoryRowItem : INotifyPropertyChanged
 {
+    private static readonly PropertyChangedEventArgs IsCopiedArgs = new(nameof(IsCopied));
+    private static readonly PropertyChangedEventArgs CopyGlyphArgs = new(nameof(CopyGlyph));
+    private static readonly PropertyChangedEventArgs CopyTooltipArgs = new(nameof(CopyTooltip));
+    private static readonly PropertyChangedEventArgs IsPlayingArgs = new(nameof(IsPlaying));
+    private static readonly PropertyChangedEventArgs PlayGlyphArgs = new(nameof(PlayGlyph));
+    private static readonly PropertyChangedEventArgs PlayTooltipArgs = new(nameof(PlayTooltip));
+
     public bool IsHeader { get; init; }
     public string DayTitle { get; init; } = "";
     public Thickness HeaderMargin { get; init; }
@@ -277,9 +295,9 @@ public sealed class HistoryRowItem : INotifyPropertyChanged
         {
             if (_isCopied == value) return;
             _isCopied = value;
-            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsCopied)));
-            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CopyGlyph)));
-            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CopyTooltip)));
+            PropertyChanged?.Invoke(this, IsCopiedArgs);
+            PropertyChanged?.Invoke(this, CopyGlyphArgs);
+            PropertyChanged?.Invoke(this, CopyTooltipArgs);
         }
     }
 
@@ -294,9 +312,9 @@ public sealed class HistoryRowItem : INotifyPropertyChanged
         {
             if (_isPlaying == value) return;
             _isPlaying = value;
-            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsPlaying)));
-            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(PlayGlyph)));
-            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(PlayTooltip)));
+            PropertyChanged?.Invoke(this, IsPlayingArgs);
+            PropertyChanged?.Invoke(this, PlayGlyphArgs);
+            PropertyChanged?.Invoke(this, PlayTooltipArgs);
         }
     }
 

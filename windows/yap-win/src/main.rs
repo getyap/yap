@@ -16,10 +16,25 @@ mod shortcuts;
 mod tray;
 #[cfg(windows)]
 mod ui_ipc;
+// Free of Win32 calls, so its tests run on every platform.
+#[cfg(any(windows, test))]
+mod ui_link;
 #[cfg(windows)]
 mod ui_window;
 #[cfg(windows)]
 mod updater;
+
+// `#[implement]` expands to `::windows_core::...` paths, but only the `windows` crate is a direct
+// dependency. Pointing that name at this crate and re-exporting what the macro uses avoids adding
+// one. Remove both once `windows-core` is a dependency.
+#[cfg(windows)]
+extern crate self as windows_core;
+#[cfg(windows)]
+#[doc(hidden)]
+pub use windows::core::{
+    imp, AsImpl, ComObject, ComObjectInner, ComObjectInterface, IInspectable, IInspectable_Vtbl,
+    IUnknown, IUnknownImpl, Interface, InterfaceRef, Result, Type, DYNAMIC_CAST_IID, GUID, HRESULT,
+};
 
 #[cfg(not(windows))]
 fn main() {
@@ -41,7 +56,7 @@ fn main() {
 }
 
 #[cfg(windows)]
-fn run_windows() -> Result<(), String> {
+fn run_windows() -> std::result::Result<(), String> {
     use std::cell::RefCell;
     use std::sync::mpsc;
     use std::sync::Arc;
@@ -61,8 +76,7 @@ fn run_windows() -> Result<(), String> {
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GetMessageW,
-        KillTimer, PostMessageW, RegisterClassW, SetTimer, TranslateMessage, HWND_MESSAGE, MSG,
-        WM_TIMER, WNDCLASSW,
+        PostMessageW, RegisterClassW, TranslateMessage, HWND_MESSAGE, MSG, WNDCLASSW,
     };
     use yap_core::shortcut::YapEvent;
 
@@ -71,7 +85,6 @@ fn run_windows() -> Result<(), String> {
     };
 
     const COORD_CLASS_NAME: windows::core::PCWSTR = w!("YapSingleInstanceMsgWnd");
-    const DEVICE_POLL_TIMER_ID: usize = 1;
 
     thread_local! {
         static APP_STATE: RefCell<Option<(AppController, mpsc::Receiver<AppMsg>)>> = const { RefCell::new(None) };
@@ -106,14 +119,6 @@ fn run_windows() -> Result<(), String> {
                 APP_STATE.with(|cell| {
                     if let Some((app, _)) = cell.borrow_mut().as_mut() {
                         app.handle_msg(AppMsg::OpenWindow(None));
-                    }
-                });
-                LRESULT(0)
-            }
-            WM_TIMER if wparam.0 == DEVICE_POLL_TIMER_ID => {
-                APP_STATE.with(|cell| {
-                    if let Some((app, _)) = cell.borrow_mut().as_mut() {
-                        app.handle_msg(AppMsg::PollDevices);
                     }
                 });
                 LRESULT(0)
@@ -214,10 +219,6 @@ fn run_windows() -> Result<(), String> {
         *cell.borrow_mut() = Some((controller, rx));
     });
 
-    unsafe {
-        SetTimer(coord_hwnd, DEVICE_POLL_TIMER_ID, 2500, None);
-    }
-
     // 5. Standard Win32 message loop.
     let mut msg = MSG::default();
     unsafe {
@@ -228,9 +229,6 @@ fn run_windows() -> Result<(), String> {
     }
 
     // 6. Clean teardown.
-    unsafe {
-        let _ = KillTimer(coord_hwnd, DEVICE_POLL_TIMER_ID);
-    }
     APP_STATE.with(|cell| {
         if let Some((mut app, _)) = cell.borrow_mut().take() {
             app.shutdown();

@@ -85,7 +85,9 @@ mod win32_impl {
         WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
         WS_EX_TRANSPARENT, WS_POPUP,
     };
-    use yap_core::hud_render::{HudButton, HudFrame, HudModel, SHADOW_PAD, TextDrawOp};
+    use yap_core::hud_render::{
+        HudButton, HudFrame, HudModel, HudRenderCache, SHADOW_PAD, TextDrawOp,
+    };
 
     const HUD_CLASS_NAME: PCWSTR = w!("YapFloatingHudWindow");
     const WM_APP_HUD_CMD: u32 = WM_APP + 0x41;
@@ -160,6 +162,8 @@ mod win32_impl {
                     main_dib: None,
                     scratch_dib: None,
                     font_cache: FontCache::new(),
+                    render_cache: HudRenderCache::default(),
+                    still_frame_shown: false,
                 });
 
                 let state_ptr = Box::into_raw(state);
@@ -280,6 +284,9 @@ mod win32_impl {
         main_dib: Option<DibSurface>,
         scratch_dib: Option<DibSurface>,
         font_cache: FontCache,
+        render_cache: HudRenderCache,
+        /// The window already shows the picture every further frame would repeat.
+        still_frame_shown: bool,
     }
 
     impl HudWindowState {
@@ -344,7 +351,8 @@ mod win32_impl {
                     HudCommand::Hide => {
                         self.model.begin_hide();
                         self.report_visibility(false);
-                        needs_present = true;
+                        // Rendering while hidden would only allocate the buffers again.
+                        needs_present |= was_visible;
                     }
                     HudCommand::SetLevel(level) => {
                         self.model.set_level(level);
@@ -365,6 +373,10 @@ mod win32_impl {
             let still_active = self.model.tick(dt);
             if !still_active {
                 self.finish_hide();
+                return;
+            }
+            // The tick still runs the countdown that ends a still picture.
+            if self.still_frame_shown && self.model.is_settled_static() {
                 return;
             }
             self.present_frame();
@@ -401,6 +413,10 @@ mod win32_impl {
                 }
                 self.window_shown = false;
             }
+            self.main_dib = None;
+            self.scratch_dib = None;
+            self.render_cache = HudRenderCache::default();
+            self.still_frame_shown = false;
             self.report_visibility(false);
         }
 
@@ -459,14 +475,18 @@ mod win32_impl {
         }
 
         fn present_frame(&mut self) {
-            let frame = self.model.render(self.dpi_scale);
+            // Taken out so the frame doesn't borrow `self`.
+            let mut cache = std::mem::take(&mut self.render_cache);
+            let frame = self.model.render_cached(self.dpi_scale, &mut cache);
             if !frame.visible {
                 self.finish_hide();
                 return;
             }
 
             self.set_interactive(frame.interactive);
-            self.update_layered_surface(&frame);
+            self.still_frame_shown =
+                self.update_layered_surface(frame) && self.model.is_settled_static();
+            self.render_cache = cache;
 
             if !self.window_shown {
                 unsafe {
@@ -476,11 +496,12 @@ mod win32_impl {
             }
         }
 
-        fn update_layered_surface(&mut self, frame: &HudFrame) {
+        /// Returns `true` once the frame is on screen.
+        fn update_layered_surface(&mut self, frame: &HudFrame) -> bool {
             unsafe {
                 let screen_dc = GetDC(None);
                 if screen_dc.is_invalid() {
-                    return;
+                    return false;
                 }
 
                 // Ensure main 32-bit top-down DIB matches the rendered frame size.
@@ -494,7 +515,7 @@ mod win32_impl {
 
                 let Some(main_dib) = self.main_dib.as_mut() else {
                     ReleaseDC(None, screen_dc);
-                    return;
+                    return false;
                 };
 
                 // Copy tiny-skia premultiplied BGRA8 buffer into the DIB bits.
@@ -553,7 +574,7 @@ mod win32_impl {
                     AlphaFormat: AC_SRC_ALPHA as u8,
                 };
 
-                let _ = UpdateLayeredWindow(
+                let presented = UpdateLayeredWindow(
                     self.hwnd,
                     screen_dc,
                     Some(&pt_dst),
@@ -563,9 +584,11 @@ mod win32_impl {
                     COLORREF(0),
                     Some(&blend),
                     ULW_ALPHA,
-                );
+                )
+                .is_ok();
 
                 ReleaseDC(None, screen_dc);
+                presented
             }
         }
 
@@ -621,6 +644,7 @@ mod win32_impl {
             self.hovered_button = btn;
             self.model.set_hovered(inside, btn);
             self.pressed_button = btn;
+            self.still_frame_shown = false;
             if btn.is_some() {
                 unsafe {
                     SetCapture(self.hwnd);

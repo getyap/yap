@@ -35,7 +35,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos, GetWindowLongPtrW,
-    GetWindowTextLengthW, GetWindowTextW, LoadIconW, LoadImageW, MessageBoxW, MoveWindow,
+    GetWindowTextLengthW, GetWindowTextW, IsWindowVisible, LoadIconW, LoadImageW, MessageBoxW, MoveWindow,
     RegisterClassW, SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
     SetWindowTextW, ShowWindow, BM_GETCHECK, BM_SETCHECK, BN_CLICKED, BS_AUTOCHECKBOX,
     BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CBN_SELCHANGE, CBS_DROPDOWNLIST, CB_ADDSTRING, CB_GETCURSEL,
@@ -354,6 +354,12 @@ impl UiWindows {
             let _ = ShowWindow(hwnd, SW_RESTORE);
             let _ = SetForegroundWindow(hwnd);
         }
+    }
+
+    /// Whether the main window is on screen. Closing it only hides it.
+    pub fn is_main_open(&self) -> bool {
+        let hwnd = self.inner.borrow().main_hwnd;
+        !hwnd.0.is_null() && unsafe { IsWindowVisible(hwnd) }.as_bool()
     }
 
     pub fn open_onboarding(&mut self) {

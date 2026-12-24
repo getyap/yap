@@ -62,6 +62,18 @@ struct TrayMenuState {
     devices: Vec<AudioInputDevice>,
 }
 
+impl TrayMenuState {
+    fn tooltip(&self) -> &'static str {
+        if self.is_recording {
+            "Yap — Recording…"
+        } else if self.is_busy {
+            "Yap — Transcribing…"
+        } else {
+            "Yap"
+        }
+    }
+}
+
 struct TrayContext {
     state: Arc<Mutex<TrayMenuState>>,
     on_action: Box<dyn Fn(TrayAction) + Send + Sync>,
@@ -74,6 +86,8 @@ pub struct TrayIcon {
     ctx_ptr: *mut TrayContext,
     state: Arc<Mutex<TrayMenuState>>,
     hicon: HICON,
+    /// Last tooltip sent, so an unchanged one costs no round trip to Explorer.
+    last_tip: &'static str,
     destroyed: AtomicBool,
 }
 
@@ -128,7 +142,8 @@ impl TrayIcon {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, ctx_ptr as isize);
         }
 
-        if !add_tray_icon(hwnd, hicon, "Yap") {
+        let tip = TrayMenuState::default().tooltip();
+        if !add_tray_icon(hwnd, hicon, tip) {
             unsafe {
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
                 let _ = DestroyWindow(hwnd);
@@ -142,6 +157,7 @@ impl TrayIcon {
             ctx_ptr,
             state,
             hicon,
+            last_tip: tip,
             destroyed: AtomicBool::new(false),
         })
     }
@@ -155,6 +171,7 @@ impl TrayIcon {
         devices: &[AudioInputDevice],
         active_mic_name: Option<&str>,
     ) {
+        let mut tip = self.last_tip;
         if let Ok(mut guard) = self.state.lock() {
             guard.is_recording = is_recording;
             guard.is_busy = is_busy;
@@ -167,16 +184,11 @@ impl TrayIcon {
             guard.selected_mic_id = config.selected_mic_id.clone();
             guard.active_mic_name = active_mic_name.map(|s| s.to_string());
             guard.devices = devices.to_vec();
+            tip = guard.tooltip();
         }
 
-        if !self.destroyed.load(Ordering::SeqCst) {
-            let tip = if is_recording {
-                "Yap — Recording…"
-            } else if is_busy {
-                "Yap — Transcribing…"
-            } else {
-                "Yap"
-            };
+        if tip != self.last_tip && !self.destroyed.load(Ordering::SeqCst) {
+            self.last_tip = tip;
             modify_tray_tooltip(HWND(self.hwnd_raw as *mut _), self.hicon, tip);
         }
     }
@@ -301,7 +313,9 @@ unsafe extern "system" fn tray_wnd_proc(
             return LRESULT(0);
         }
         if ctx.taskbar_created_msg != 0 && msg == ctx.taskbar_created_msg {
-            let _ = add_tray_icon(hwnd, ctx.hicon, "Yap");
+            // Explorer restarted. Use the current tooltip: `update_state` won't resend it.
+            let tip = ctx.state.lock().map_or("Yap", |state| state.tooltip());
+            let _ = add_tray_icon(hwnd, ctx.hicon, tip);
             return LRESULT(0);
         }
     }

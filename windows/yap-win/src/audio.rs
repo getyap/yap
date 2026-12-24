@@ -1,3 +1,5 @@
+use std::fs::File;
+use std::io::Read;
 use std::path::Path;
 
 #[cfg(windows)]
@@ -7,7 +9,7 @@ use std::os::windows::ffi::OsStrExt;
 #[cfg(windows)]
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    mpsc, Arc,
+    mpsc, Arc, Mutex, OnceLock, PoisonError,
 };
 #[cfg(windows)]
 use std::thread::{self, JoinHandle};
@@ -19,14 +21,17 @@ use windows::core::{GUID, PCWSTR, PWSTR};
 #[cfg(windows)]
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 #[cfg(windows)]
-use windows::Win32::Foundation::{E_ACCESSDENIED, RPC_E_CHANGED_MODE};
+use windows::Win32::Foundation::{
+    CloseHandle, E_ACCESSDENIED, HANDLE, RPC_E_CHANGED_MODE, WAIT_FAILED,
+};
 #[cfg(windows)]
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 #[cfg(windows)]
 use windows::Win32::Media::Audio::{
-    eCapture, eConsole, eRender, IAudioCaptureClient, IAudioClient, IMMDevice, IMMDeviceEnumerator,
-    MMDeviceEnumerator, PlaySoundW, AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED,
-    DEVICE_STATE_ACTIVE, SND_ASYNC, SND_FILENAME, SND_MEMORY, SND_NODEFAULT, SND_PURGE,
+    eCapture, eConsole, eRender, EDataFlow, ERole, IAudioCaptureClient, IAudioClient, IMMDevice,
+    IMMDeviceEnumerator, IMMNotificationClient, IMMNotificationClient_Impl, MMDeviceEnumerator,
+    PlaySoundW, AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED,
+    AUDCLNT_STREAMFLAGS_EVENTCALLBACK, DEVICE_STATE, DEVICE_STATE_ACTIVE, SND_ASYNC, SND_FILENAME, SND_MEMORY, SND_NODEFAULT, SND_PURGE,
     WAVEFORMATEX, WAVEFORMATEXTENSIBLE, WAVE_FORMAT_PCM,
 };
 #[cfg(windows)]
@@ -36,6 +41,10 @@ use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
     COINIT_MULTITHREADED, STGM_READ,
 };
+#[cfg(windows)]
+use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForSingleObject};
+#[cfg(windows)]
+use windows::Win32::UI::Shell::PropertiesSystem::PROPERTYKEY;
 
 /// Target sample rate for speech recognition and saved recordings (16 kHz mono 16-bit PCM).
 #[cfg(windows)]
@@ -48,6 +57,14 @@ const CHUNK_SAMPLES: usize = 1_600;
 /// 100 ms WASAPI shared-mode capture buffer in 100-nanosecond REFERENCE_TIME units.
 #[cfg(windows)]
 const CAPTURE_BUFFER_DURATION_HNS: i64 = 1_000_000;
+
+/// Longest wait for a buffer event. Keeps the stream alive if a driver skips one.
+#[cfg(windows)]
+const CAPTURE_EVENT_TIMEOUT_MS: u32 = 20;
+
+/// Poll interval for drivers that don't support event-driven capture.
+#[cfg(windows)]
+const CAPTURE_POLL_INTERVAL: Duration = Duration::from_millis(5);
 
 /// Defined locally so we don't require the `Win32_Media_KernelStreaming` feature.
 #[cfg(windows)]
@@ -129,6 +146,9 @@ impl AudioDeviceManager {
 pub struct AudioRecorder {
     #[cfg(windows)]
     stop_flag: Arc<AtomicBool>,
+    /// `None` if Windows couldn't create the event, which leaves capture polling.
+    #[cfg(windows)]
+    wake: Option<Arc<CaptureEvent>>,
     #[cfg(windows)]
     join_handle: Option<JoinHandle<Vec<i16>>>,
 }
@@ -143,19 +163,29 @@ impl AudioRecorder {
         {
             let stop_flag = Arc::new(AtomicBool::new(false));
             let thread_stop = Arc::clone(&stop_flag);
+            let wake = CaptureEvent::new().map(Arc::new);
+            let thread_wake = wake.clone();
             let requested_id = device_id.map(|s| s.to_string());
             let (init_tx, init_rx) = mpsc::sync_channel::<Result<(), String>>(1);
 
             let join_handle = thread::Builder::new()
                 .name("yap-wasapi-capture".to_string())
                 .spawn(move || {
-                    capture_thread_main(requested_id, thread_stop, init_tx, on_chunk, on_level)
+                    capture_thread_main(
+                        requested_id,
+                        thread_stop,
+                        thread_wake,
+                        init_tx,
+                        on_chunk,
+                        on_level,
+                    )
                 })
                 .map_err(|e| format!("Failed to spawn audio capture thread: {e}"))?;
 
             match init_rx.recv() {
                 Ok(Ok(())) => Ok(Self {
                     stop_flag,
+                    wake,
                     join_handle: Some(join_handle),
                 }),
                 Ok(Err(err)) => {
@@ -180,7 +210,7 @@ impl AudioRecorder {
         #[cfg(windows)]
         {
             let mut this = self;
-            this.stop_flag.store(true, Ordering::Release);
+            this.signal_stop();
             this.join_handle
                 .take()
                 .and_then(|handle| handle.join().ok())
@@ -192,12 +222,21 @@ impl AudioRecorder {
             Vec::new()
         }
     }
+
+    /// Ends capture without waiting for the next audio packet.
+    #[cfg(windows)]
+    fn signal_stop(&self) {
+        self.stop_flag.store(true, Ordering::Release);
+        if let Some(wake) = &self.wake {
+            wake.signal();
+        }
+    }
 }
 
 #[cfg(windows)]
 impl Drop for AudioRecorder {
     fn drop(&mut self) {
-        self.stop_flag.store(true, Ordering::Release);
+        self.signal_stop();
         if let Some(handle) = self.join_handle.take() {
             let _ = handle.join();
         }
@@ -263,60 +302,55 @@ impl Drop for MediaMuter {
 
 /// Plays synthesized start/stop dictation chimes from memory and saved WAV
 /// history files asynchronously using WinMM `PlaySoundW`.
+#[derive(Default)]
 pub struct SoundEffects {
     // Heap-allocated `Box<[u16]>` guarantees a stable, 2-byte aligned address
     // for `PlaySoundW(..., SND_MEMORY | SND_ASYNC)` even if `SoundEffects` moves.
-    #[cfg_attr(not(windows), allow(dead_code))]
-    start_wav: Box<[u16]>,
-    #[cfg_attr(not(windows), allow(dead_code))]
-    stop_wav: Box<[u16]>,
-}
-
-impl Default for SoundEffects {
-    fn default() -> Self {
-        Self::new()
-    }
+    // The chimes are synthesized on first use.
+    #[cfg(windows)]
+    start_wav: OnceLock<Box<[u16]>>,
+    #[cfg(windows)]
+    stop_wav: OnceLock<Box<[u16]>>,
+    /// Decoded clip that `PlaySoundW` may still be reading. Purge playback before dropping it.
+    #[cfg(windows)]
+    playback_wav: Mutex<Option<Box<[u16]>>>,
 }
 
 impl SoundEffects {
     pub fn new() -> Self {
-        let start_wav = bytes_to_aligned_u16(yap_core::sound_synth::start_chime_wav());
-        let stop_wav = bytes_to_aligned_u16(yap_core::sound_synth::stop_chime_wav());
-        Self {
-            start_wav,
-            stop_wav,
-        }
+        Self::default()
     }
 
     pub fn play_start(&self) {
         #[cfg(windows)]
-        if !self.start_wav.is_empty() {
-            unsafe {
-                let _ = PlaySoundW(
-                    PCWSTR(self.start_wav.as_ptr()),
-                    None,
-                    SND_MEMORY | SND_ASYNC | SND_NODEFAULT,
-                );
-            }
-        }
+        play_wav_memory(
+            self.start_wav
+                .get_or_init(|| bytes_to_aligned_u16(yap_core::sound_synth::start_chime_wav())),
+        );
     }
 
     pub fn play_stop(&self) {
         #[cfg(windows)]
-        if !self.stop_wav.is_empty() {
-            unsafe {
-                let _ = PlaySoundW(
-                    PCWSTR(self.stop_wav.as_ptr()),
-                    None,
-                    SND_MEMORY | SND_ASYNC | SND_NODEFAULT,
-                );
-            }
-        }
+        play_wav_memory(
+            self.stop_wav
+                .get_or_init(|| bytes_to_aligned_u16(yap_core::sound_synth::stop_chime_wav())),
+        );
     }
 
+    /// Plays a history recording, replacing whatever is playing. Older PCM files stream from
+    /// disk; IMA-ADPCM ones are decoded into memory until playback is stopped or replaced.
     pub fn play_wav_file(&self, path: &Path) {
         #[cfg(windows)]
         {
+            self.stop_playback();
+            if let Some(wav) = decode_compressed_wav(path) {
+                let mut slot = self
+                    .playback_wav
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                play_wav_memory(slot.insert(bytes_to_aligned_u16(wav)));
+                return;
+            }
             let wide: Vec<u16> = path
                 .as_os_str()
                 .encode_wide()
@@ -338,8 +372,15 @@ impl SoundEffects {
 
     pub fn stop_playback(&self) {
         #[cfg(windows)]
-        unsafe {
-            let _ = PlaySoundW(PCWSTR::null(), None, SND_PURGE);
+        {
+            let mut slot = self
+                .playback_wav
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            unsafe {
+                let _ = PlaySoundW(PCWSTR::null(), None, SND_PURGE);
+            }
+            *slot = None;
         }
     }
 }
@@ -382,6 +423,35 @@ fn sort_devices(devices: &mut [AudioInputDevice]) {
     });
 }
 
+/// Bytes of a RIFF header up to and including the format tag.
+#[cfg_attr(not(windows), allow(dead_code))]
+const WAV_TAG_HEADER_LEN: usize = 22;
+
+/// `true` for the IMA-ADPCM files `HistoryStore` writes, `false` for older PCM recordings.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn is_ima_adpcm_header(header: &[u8; WAV_TAG_HEADER_LEN]) -> bool {
+    const WAVE_FORMAT_IMA_ADPCM: u16 = 0x0011;
+    header[..4] == *b"RIFF"
+        && header[8..16] == *b"WAVEfmt "
+        && u16::from_le_bytes([header[20], header[21]]) == WAVE_FORMAT_IMA_ADPCM
+}
+
+/// Decodes an IMA-ADPCM recording to a PCM WAV. `None` for any other file, after reading only
+/// its header.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn decode_compressed_wav(path: &Path) -> Option<Vec<u8>> {
+    let mut file = File::open(path).ok()?;
+    let mut header = [0u8; WAV_TAG_HEADER_LEN];
+    file.read_exact(&mut header).ok()?;
+    if !is_ima_adpcm_header(&header) {
+        return None;
+    }
+    let mut bytes = header.to_vec();
+    file.read_to_end(&mut bytes).ok()?;
+    yap_core::audio_utils::decode_wav_to_pcm_wav(&bytes)
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
 fn bytes_to_aligned_u16(bytes: Vec<u8>) -> Box<[u16]> {
     if bytes.is_empty() {
         return Vec::new().into_boxed_slice();
@@ -624,6 +694,156 @@ fn to_wide_null(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+/// Plays a complete WAV image. The caller keeps `wav` alive until playback is purged or replaced.
+#[cfg(windows)]
+fn play_wav_memory(wav: &[u16]) {
+    if wav.is_empty() {
+        return;
+    }
+    unsafe {
+        let _ = PlaySoundW(
+            PCWSTR(wav.as_ptr()),
+            None,
+            SND_MEMORY | SND_ASYNC | SND_NODEFAULT,
+        );
+    }
+}
+
+/// Auto-reset event that wakes the capture thread: WASAPI signals it when a buffer is ready, and
+/// `AudioRecorder::stop` signals it to end the wait. Both sides share it through an `Arc`, so the
+/// handle can't close while either may still use it.
+#[cfg(windows)]
+struct CaptureEvent(HANDLE);
+
+// SAFETY: event handles are process-wide and may be used from any thread.
+#[cfg(windows)]
+unsafe impl Send for CaptureEvent {}
+#[cfg(windows)]
+unsafe impl Sync for CaptureEvent {}
+
+#[cfg(windows)]
+impl CaptureEvent {
+    fn new() -> Option<Self> {
+        unsafe { CreateEventW(None, false, false, None) }
+            .map(Self)
+            .map_err(|e| crate::yap_log!("audio: couldn't create capture event: {e}"))
+            .ok()
+    }
+
+    fn signal(&self) {
+        let _ = unsafe { SetEvent(self.0) };
+    }
+
+    fn wait(&self) {
+        if unsafe { WaitForSingleObject(self.0, CAPTURE_EVENT_TIMEOUT_MS) } == WAIT_FAILED {
+            // Returns at once, so sleep instead of spinning.
+            thread::sleep(CAPTURE_POLL_INTERVAL);
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for CaptureEvent {
+    fn drop(&mut self) {
+        let _ = unsafe { CloseHandle(self.0) };
+    }
+}
+
+/// Reports microphones being plugged in, unplugged or made default, without polling.
+#[cfg(windows)]
+pub struct DeviceWatcher {
+    enumerator: IMMDeviceEnumerator,
+    client: IMMNotificationClient,
+    pending: Arc<AtomicBool>,
+}
+
+#[cfg(windows)]
+impl DeviceWatcher {
+    /// Calls `on_change` from a system thread on the first change, then stays quiet until
+    /// [`rearm`](Self::rearm). `on_change` must not block.
+    pub fn start(on_change: Box<dyn Fn() + Send + Sync + 'static>) -> Result<Self, String> {
+        let pending = Arc::new(AtomicBool::new(false));
+        let enumerator = create_device_enumerator()?;
+        let client: IMMNotificationClient = DeviceNotifications {
+            pending: Arc::clone(&pending),
+            on_change,
+        }
+        .into();
+        unsafe { enumerator.RegisterEndpointNotificationCallback(&client) }
+            .map_err(|e| format!("Failed to register for device notifications: {e}"))?;
+        Ok(Self {
+            enumerator,
+            client,
+            pending,
+        })
+    }
+
+    /// Call when handling a change, before enumerating devices.
+    pub fn rearm(&self) {
+        self.pending.store(false, Ordering::Release);
+    }
+}
+
+#[cfg(windows)]
+impl Drop for DeviceWatcher {
+    fn drop(&mut self) {
+        let _ = unsafe {
+            self.enumerator
+                .UnregisterEndpointNotificationCallback(&self.client)
+        };
+    }
+}
+
+#[cfg(windows)]
+#[windows::core::implement(IMMNotificationClient)]
+struct DeviceNotifications {
+    pending: Arc<AtomicBool>,
+    on_change: Box<dyn Fn() + Send + Sync + 'static>,
+}
+
+#[cfg(windows)]
+impl DeviceNotifications {
+    fn changed(&self) -> windows::core::Result<()> {
+        if !self.pending.swap(true, Ordering::AcqRel) {
+            (self.on_change)();
+        }
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+impl IMMNotificationClient_Impl for DeviceNotifications_Impl {
+    fn OnDeviceStateChanged(&self, _id: &PCWSTR, _state: DEVICE_STATE) -> windows::core::Result<()> {
+        self.changed()
+    }
+
+    fn OnDeviceAdded(&self, _id: &PCWSTR) -> windows::core::Result<()> {
+        self.changed()
+    }
+
+    fn OnDeviceRemoved(&self, _id: &PCWSTR) -> windows::core::Result<()> {
+        self.changed()
+    }
+
+    fn OnDefaultDeviceChanged(
+        &self,
+        flow: EDataFlow,
+        _role: ERole,
+        _id: &PCWSTR,
+    ) -> windows::core::Result<()> {
+        if flow == eCapture {
+            self.changed()
+        } else {
+            Ok(())
+        }
+    }
+
+    fn OnPropertyValueChanged(&self, _id: &PCWSTR, _key: &PROPERTYKEY) -> windows::core::Result<()> {
+        // Fires for volume and format changes too, which don't affect the device list.
+        Ok(())
+    }
+}
+
 #[cfg(windows)]
 fn create_device_enumerator() -> Result<IMMDeviceEnumerator, String> {
     unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
@@ -790,10 +1010,54 @@ unsafe fn parse_capture_format(mix_ptr: *const WAVEFORMATEX) -> Result<CaptureFo
     })
 }
 
+/// Activates and initializes a capture client, signalling `event` per buffer if given.
+#[cfg(windows)]
+fn open_audio_client(
+    device: &IMMDevice,
+    event: Option<&CaptureEvent>,
+) -> Result<(IAudioClient, CaptureFormat), String> {
+    let audio_client: IAudioClient = unsafe { device.Activate(CLSCTX_ALL, None) }
+        .map_err(|e| format!("Failed to activate IAudioClient: {e}"))?;
+
+    let mix_ptr = unsafe { audio_client.GetMixFormat() }
+        .map_err(|e| format!("Failed to query WASAPI mix format: {e}"))?;
+    let _mix_guard = CoTaskMemGuard(mix_ptr);
+    let fmt = unsafe { parse_capture_format(mix_ptr) }?;
+
+    let flags = if event.is_some() {
+        AUDCLNT_STREAMFLAGS_EVENTCALLBACK
+    } else {
+        0
+    };
+    unsafe {
+        audio_client.Initialize(
+            AUDCLNT_SHAREMODE_SHARED,
+            flags,
+            CAPTURE_BUFFER_DURATION_HNS,
+            0,
+            mix_ptr,
+            None,
+        )
+    }
+    .map_err(|e| {
+        if e.code() == E_ACCESSDENIED {
+            "Microphone access is denied. Allow access in Windows Settings → Privacy & security → Microphone.".to_string()
+        } else {
+            format!("Failed to initialize WASAPI capture client: {e}")
+        }
+    })?;
+    if let Some(event) = event {
+        unsafe { audio_client.SetEventHandle(event.0) }
+            .map_err(|e| format!("Failed to set WASAPI capture event: {e}"))?;
+    }
+    Ok((audio_client, fmt))
+}
+
 #[cfg(windows)]
 fn capture_thread_main(
     requested_id: Option<String>,
     stop_flag: Arc<AtomicBool>,
+    wake: Option<Arc<CaptureEvent>>,
     init_tx: mpsc::SyncSender<Result<(), String>>,
     on_chunk: Box<dyn Fn(Vec<u8>) + Send + 'static>,
     on_level: Box<dyn Fn(f32) + Send + 'static>,
@@ -806,34 +1070,20 @@ fn capture_thread_main(
         }
     };
 
+    let mut event = wake.as_deref();
     let setup = (|| -> Result<(IAudioClient, IAudioCaptureClient, CaptureFormat), String> {
         let enumerator = create_device_enumerator()?;
         let device = open_capture_device(&enumerator, requested_id.as_deref())?;
-        let audio_client: IAudioClient = unsafe { device.Activate(CLSCTX_ALL, None) }
-            .map_err(|e| format!("Failed to activate IAudioClient: {e}"))?;
-
-        let mix_ptr = unsafe { audio_client.GetMixFormat() }
-            .map_err(|e| format!("Failed to query WASAPI mix format: {e}"))?;
-        let _mix_guard = CoTaskMemGuard(mix_ptr);
-        let fmt = unsafe { parse_capture_format(mix_ptr) }?;
-
-        unsafe {
-            audio_client.Initialize(
-                AUDCLNT_SHAREMODE_SHARED,
-                0,
-                CAPTURE_BUFFER_DURATION_HNS,
-                0,
-                mix_ptr,
-                None,
-            )
-        }
-        .map_err(|e| {
-            if e.code() == E_ACCESSDENIED {
-                "Microphone access is denied. Allow access in Windows Settings → Privacy & security → Microphone.".to_string()
-            } else {
-                format!("Failed to initialize WASAPI capture client: {e}")
+        let opened = match open_audio_client(&device, event) {
+            Err(err) if event.is_some() => {
+                // Needs a new client: a failed `Initialize` can leave the old one unusable.
+                crate::yap_log!("audio: event-driven capture unavailable, polling: {err}");
+                event = None;
+                open_audio_client(&device, None)
             }
-        })?;
+            opened => opened,
+        };
+        let (audio_client, fmt) = opened?;
 
         let capture_client: IAudioCaptureClient = unsafe { audio_client.GetService() }
             .map_err(|e| format!("Failed to get IAudioCaptureClient: {e}"))?;
@@ -861,15 +1111,13 @@ fn capture_thread_main(
     let mut pending_chunk: Vec<i16> = Vec::with_capacity(CHUNK_SAMPLES * 2);
     let mut recorded: Vec<i16> = Vec::with_capacity(TARGET_SAMPLE_RATE as usize * 5);
 
+    // Reads every waiting packet. Returns `false` once the stream is dead.
     let mut drain_packets = |stop_early: bool| -> bool {
-        let mut drained_any = false;
         loop {
-            let packet_frames = match unsafe { capture_client.GetNextPacketSize() } {
-                Ok(n) => n,
+            match unsafe { capture_client.GetNextPacketSize() } {
+                Ok(0) => return true,
+                Ok(_) => {}
                 Err(_) => return false,
-            };
-            if packet_frames == 0 {
-                break;
             }
 
             let mut data_ptr: *mut u8 = std::ptr::null_mut();
@@ -880,7 +1128,8 @@ fn capture_thread_main(
             }
             .is_err()
             {
-                return false;
+                // Can be momentary. If the device is gone, `GetNextPacketSize` says so next time.
+                return true;
             }
 
             let frames = num_frames as usize;
@@ -904,32 +1153,28 @@ fn capture_thread_main(
                     recorded.extend_from_slice(&resampled_buf);
                     pending_chunk.extend_from_slice(&resampled_buf);
 
-                    while pending_chunk.len() >= CHUNK_SAMPLES {
-                        let chunk: Vec<i16> = pending_chunk.drain(..CHUNK_SAMPLES).collect();
-                        on_level(yap_core::audio_utils::level(&chunk));
-                        on_chunk(yap_core::audio_utils::to_little_endian_bytes(&chunk));
+                    let mut sent = 0;
+                    for chunk in pending_chunk.chunks_exact(CHUNK_SAMPLES) {
+                        on_level(yap_core::audio_utils::level(chunk));
+                        on_chunk(yap_core::audio_utils::to_little_endian_bytes(chunk));
+                        sent += CHUNK_SAMPLES;
                     }
+                    pending_chunk.drain(..sent);
                 }
             }
 
             let _ = unsafe { capture_client.ReleaseBuffer(num_frames) };
-            drained_any = true;
 
             if stop_early && stop_flag.load(Ordering::Acquire) {
-                break;
+                return true;
             }
         }
-        drained_any
     };
 
-    while !stop_flag.load(Ordering::Acquire) {
-        let had_data = drain_packets(true);
-        if !had_data {
-            // Check if the stream errored/invalidated vs simply waiting for next packet.
-            if unsafe { capture_client.GetNextPacketSize() }.is_err() {
-                break;
-            }
-            thread::sleep(Duration::from_millis(5));
+    while !stop_flag.load(Ordering::Acquire) && drain_packets(true) {
+        match event {
+            Some(event) => event.wait(),
+            None => thread::sleep(CAPTURE_POLL_INTERVAL),
         }
     }
 
@@ -1114,6 +1359,29 @@ mod tests {
         }
         assert!((out96.len() as isize - 1_600).abs() <= 1);
         assert!(out96.iter().all(|&s| (s + 16_384).abs() <= 2));
+    }
+
+    #[test]
+    fn only_compressed_recordings_are_decoded_for_playback() {
+        let samples: Vec<i16> = (0..3_200).map(|i| ((i % 100) * 80) as i16).collect();
+        let path = std::env::temp_dir().join(format!("yap-win-test-{}.wav", std::process::id()));
+
+        std::fs::write(&path, yap_core::audio_utils::encode_wav(&samples, 16_000)).unwrap();
+        assert!(decode_compressed_wav(&path).is_none(), "PCM plays from disk");
+
+        std::fs::write(
+            &path,
+            yap_core::audio_utils::encode_ima_adpcm_wav(&samples, 16_000),
+        )
+        .unwrap();
+        let pcm = decode_compressed_wav(&path).unwrap();
+        assert_eq!(pcm.len(), 44 + samples.len() * 2);
+        assert_eq!(pcm[20..22], [0x01, 0x00], "decoded to PCM");
+
+        std::fs::write(&path, b"RIFF").unwrap();
+        assert!(decode_compressed_wav(&path).is_none(), "truncated file");
+        std::fs::remove_file(&path).unwrap();
+        assert!(decode_compressed_wav(&path).is_none(), "missing file");
     }
 
     #[test]

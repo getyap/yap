@@ -4,21 +4,21 @@
 //! daemon and the on-demand WinUI 3 companion (`YapUI.exe`).
 //!
 //! When `YapUI.exe` is present alongside `yap.exe`, all Onboarding / History /
-//! Settings / About windows render in genuine Windows 11 WinUI 3 (Mica + Fluent 2)
-//! and exit cleanly when closed so idle RAM stays ~16 MB.
+//! Settings / About windows render in genuine Windows 11 WinUI 3 (Mica + Fluent 2).
+//! It starts when the user opens a window and exits when the last one closes, so nothing
+//! but `yap.exe` stays resident.
 
-use std::os::windows::process::CommandExt;
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::process::{Child, Command};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::windows::named_pipe::ServerOptions;
 use tokio::runtime::Runtime;
-use tokio::sync::broadcast;
-use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+use tokio::sync::broadcast::{self, error::RecvError};
 use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY};
 
 use yap_core::config::AppConfig;
@@ -27,75 +27,106 @@ use yap_core::history::{DayNameCache, HistoryEntry};
 use crate::app_state::{AppDispatcher, AppMsg};
 use crate::audio::AudioInputDevice;
 use crate::tray::autostart;
+use crate::ui_link::{OpenAction, UiLink};
 use crate::ui_window::{MainTab, UiAction};
 use crate::updater::{UpdateState, CURRENT_VERSION};
 
 pub const PIPE_NAME: &str = r"\\.\pipe\io.github.mohiwalla.yap.ui";
 
-#[derive(Debug, Clone, Serialize)]
-pub struct IpcDevice {
-    pub id: String,
-    pub name: String,
-    pub is_default: bool,
+/// A companion window that can be opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiTarget {
+    Onboarding,
+    Main(MainTab),
 }
 
-#[derive(Debug, Clone, Serialize)]
-pub struct IpcHistoryEntry {
-    pub id: String,
-    pub text: String,
-    pub audio_path: String,
-    pub has_audio: bool,
-    pub date_key: String,
-    pub time_string: String,
-    pub day_name: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum IpcUpdateState {
-    Idle,
-    Checking,
-    UpToDate { version: String },
-    Available { version: String, html_url: String, notes: String },
-    Installing { message: String },
-    Failed { message: String },
-}
-
-impl From<&UpdateState> for IpcUpdateState {
-    fn from(st: &UpdateState) -> Self {
-        match st {
-            UpdateState::Idle => Self::Idle,
-            UpdateState::Checking => Self::Checking,
-            UpdateState::UpToDate(v) => Self::UpToDate { version: v.clone() },
-            UpdateState::Available(r) => Self::Available {
-                version: r.version.clone(),
-                html_url: r.html_url.clone(),
-                notes: r.notes.clone(),
-            },
-            UpdateState::Installing(m) => Self::Installing { message: m.clone() },
-            UpdateState::Failed(m) => Self::Failed { message: m.clone() },
+impl UiTarget {
+    fn name(self) -> &'static str {
+        match self {
+            UiTarget::Onboarding => "onboarding",
+            UiTarget::Main(MainTab::History) => "history",
+            UiTarget::Main(MainTab::Settings) => "settings",
+            UiTarget::Main(MainTab::About) => "about",
         }
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
-pub struct StateSnapshot {
-    pub config: AppConfig,
-    pub cleanup_status: String,
-    pub launch_at_login: bool,
-    pub version: String,
-    pub devices: Vec<IpcDevice>,
-    pub history: Vec<IpcHistoryEntry>,
-    pub playing_id: Option<String>,
-    pub update_state: IpcUpdateState,
+// The outgoing messages borrow from the controller, so a snapshot of a long history is
+// serialized without first copying every transcript.
+
+#[derive(Debug, Serialize)]
+struct IpcDevice<'a> {
+    id: &'a str,
+    name: &'a str,
+    is_default: bool,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Serialize)]
+struct IpcHistoryEntry<'a> {
+    id: &'a str,
+    text: &'a str,
+    audio_path: Cow<'a, str>,
+    has_audio: bool,
+    date_key: &'a str,
+    time_string: String,
+    day_name: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum IpcUpdateState<'a> {
+    Idle,
+    Checking,
+    UpToDate { version: &'a str },
+    Available { version: &'a str, html_url: &'a str, notes: &'a str },
+    Installing { message: &'a str },
+    Failed { message: &'a str },
+}
+
+impl<'a> From<&'a UpdateState> for IpcUpdateState<'a> {
+    fn from(st: &'a UpdateState) -> Self {
+        match st {
+            UpdateState::Idle => Self::Idle,
+            UpdateState::Checking => Self::Checking,
+            UpdateState::UpToDate(version) => Self::UpToDate { version },
+            UpdateState::Available(r) => Self::Available {
+                version: &r.version,
+                html_url: &r.html_url,
+                notes: &r.notes,
+            },
+            UpdateState::Installing(message) => Self::Installing { message },
+            UpdateState::Failed(message) => Self::Failed { message },
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct StateSnapshot<'a> {
+    config: &'a AppConfig,
+    cleanup_status: &'a str,
+    launch_at_login: bool,
+    version: &'a str,
+    devices: Vec<IpcDevice<'a>>,
+    history: Vec<IpcHistoryEntry<'a>>,
+    playing_id: Option<&'a str>,
+    update_state: IpcUpdateState<'a>,
+}
+
+#[derive(Debug, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-enum ServerMsg {
-    State(StateSnapshot),
-    Navigate { target: String },
+enum ServerMsg<'a> {
+    State(StateSnapshot<'a>),
+    Navigate { target: &'a str },
     Close,
+}
+
+impl ServerMsg<'_> {
+    /// One newline-terminated JSON line.
+    fn to_line(&self) -> Option<Arc<String>> {
+        let mut line = serde_json::to_string(self).ok()?;
+        line.push('\n');
+        Some(Arc::new(line))
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -115,196 +146,150 @@ enum ClientMsg {
     CompleteOnboarding { open_settings: bool },
 }
 
+#[derive(Default)]
+struct Companion {
+    link: UiLink<UiTarget>,
+    /// The launched process until it connects, so a crashed launch is noticed.
+    launched: Option<Child>,
+}
+
+type SharedCompanion = Arc<Mutex<Companion>>;
+
+fn lock(companion: &Mutex<Companion>) -> MutexGuard<'_, Companion> {
+    companion.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 pub struct UiIpcServer {
-    latest_state: Arc<Mutex<StateSnapshot>>,
-    outbound_tx: broadcast::Sender<String>,
-    connected: Arc<AtomicBool>,
-    spawning: Arc<AtomicBool>,
-    pending_navigate: Arc<Mutex<Option<String>>>,
+    outbound_tx: broadcast::Sender<Arc<String>>,
+    companion: SharedCompanion,
     ui_exe_path: Option<PathBuf>,
 }
 
 impl UiIpcServer {
-    pub fn start(
-        rt: &Arc<Runtime>,
-        dispatcher: AppDispatcher,
-        config: AppConfig,
-        devices: &[AudioInputDevice],
-        history: &[HistoryEntry],
-        update_state: &UpdateState,
-    ) -> Self {
-        let initial = StateSnapshot {
-            cleanup_status: String::new(),
-            config,
-            launch_at_login: autostart::is_enabled(),
-            version: CURRENT_VERSION.to_string(),
-            devices: map_devices(devices),
-            history: map_history(history),
-            playing_id: None,
-            update_state: IpcUpdateState::from(update_state),
-        };
-        let latest_state = Arc::new(Mutex::new(initial));
-        let (outbound_tx, _) = broadcast::channel::<String>(32);
-        let connected = Arc::new(AtomicBool::new(false));
-        let spawning = Arc::new(AtomicBool::new(false));
-        let pending_navigate = Arc::new(Mutex::new(None));
-        let ui_exe_path = find_winui_exe();
-
-        let state_arc = Arc::clone(&latest_state);
-        let tx_clone = outbound_tx.clone();
-        let conn_arc = Arc::clone(&connected);
-        let spawn_arc = Arc::clone(&spawning);
-        let nav_arc = Arc::clone(&pending_navigate);
-
-        rt.spawn(async move {
-            run_pipe_loop(state_arc, tx_clone, conn_arc, spawn_arc, nav_arc, dispatcher).await;
-        });
-
+    pub fn start(rt: &Arc<Runtime>, dispatcher: AppDispatcher) -> Self {
+        let (outbound_tx, _) = broadcast::channel(32);
+        let companion = SharedCompanion::default();
+        rt.spawn(run_pipe_loop(
+            outbound_tx.clone(),
+            Arc::clone(&companion),
+            dispatcher,
+        ));
         Self {
-            latest_state,
             outbound_tx,
-            connected,
-            spawning,
-            pending_navigate,
-            ui_exe_path,
+            companion,
+            ui_exe_path: find_winui_exe(),
         }
     }
 
+    /// Pushes a full snapshot to the companion. Costs nothing while it isn't running: no copy
+    /// is kept, because [`AppMsg::UiConnected`] makes the controller push a fresh one.
     pub fn update_state(
         &self,
         config: &AppConfig,
         cleanup_status: &str,
         devices: &[AudioInputDevice],
         history: &[HistoryEntry],
-        playing_id: Option<String>,
+        playing_id: Option<&str>,
         update_state: &UpdateState,
     ) {
-        let snap = StateSnapshot {
-            cleanup_status: cleanup_status.to_owned(),
-            config: config.clone(),
+        if !lock(&self.companion).link.is_connected() {
+            return;
+        }
+        self.send(&ServerMsg::State(StateSnapshot {
+            config,
+            cleanup_status,
             launch_at_login: autostart::is_enabled(),
-            version: CURRENT_VERSION.to_string(),
+            version: CURRENT_VERSION,
             devices: map_devices(devices),
             history: map_history(history),
             playing_id,
             update_state: IpcUpdateState::from(update_state),
-        };
-        if let Ok(mut guard) = self.latest_state.lock() {
-            *guard = snap.clone();
-        }
-        if self.connected.load(Ordering::Acquire) {
-            if let Ok(line) = serde_json::to_string(&ServerMsg::State(snap)) {
-                let _ = self.outbound_tx.send(line);
-            }
-        }
+        }));
     }
 
-    /// Pre-warms `YapUI.exe --hidden` in the background so opening History/Settings/About
-    /// from the tray or taskbar is near-instant (< 30 ms) with zero black flash.
-    pub fn prewarm(&self) {
-        let Some(exe) = &self.ui_exe_path else {
-            return;
-        };
-        if self.connected.load(Ordering::Acquire)
-            || self.spawning.swap(true, Ordering::AcqRel)
-        {
-            return;
-        }
-        let mut cmd = Command::new(exe);
-        cmd.arg("--hidden").creation_flags(CREATE_NO_WINDOW.0);
-        if let Err(err) = cmd.spawn() {
-            self.spawning.store(false, Ordering::Release);
-            crate::yap_log!("ui_ipc: prewarm spawn failed: {err}");
-        }
+    /// Returns `false` if no companion is listening.
+    fn send(&self, msg: &ServerMsg<'_>) -> bool {
+        msg.to_line()
+            .is_some_and(|line| self.outbound_tx.send(line).is_ok())
     }
 
-    /// Opens or focuses the WinUI 3 companion window on the requested tab (`history`/`settings`/`about`)
-    /// or `onboarding`. Returns `true` if handled by WinUI 3, `false` to fall back to Win32 UI.
-    pub fn open_target(&self, target: &str) -> bool {
+    /// Opens or focuses a WinUI 3 companion window. Returns `true` if handled by WinUI 3,
+    /// `false` to fall back to the Win32 UI.
+    pub fn open(&self, target: UiTarget) -> bool {
         let Some(exe) = &self.ui_exe_path else {
             return false;
         };
         unsafe {
             let _ = AllowSetForegroundWindow(ASFW_ANY);
         }
-        if self.connected.load(Ordering::Acquire) {
-            if let Ok(line) = serde_json::to_string(&ServerMsg::Navigate {
-                target: target.to_string(),
-            }) {
-                if self.outbound_tx.send(line).is_ok() {
-                    return true;
-                }
-            }
-        }
-        if self.spawning.load(Ordering::Acquire) {
-            // Prewarm process is already starting; queue this navigate so it opens as soon as pipe connects.
-            if let Ok(mut pending) = self.pending_navigate.lock() {
-                *pending = Some(target.to_string());
-            }
+
+        // Held throughout, so the pipe task can't report a disconnect halfway through.
+        let mut companion = lock(&self.companion);
+        let alive = companion
+            .launched
+            .as_mut()
+            .is_some_and(|child| matches!(child.try_wait(), Ok(None)));
+        let action = companion.link.open(target, Instant::now(), alive, || {
+            self.send(&ServerMsg::Navigate {
+                target: target.name(),
+            })
+        });
+        if action != OpenAction::Launch {
             return true;
         }
-        self.spawning.store(true, Ordering::Release);
+
+        if let Some(mut stuck) = companion.launched.take().filter(|_| alive) {
+            crate::yap_log!("ui_ipc: YapUI.exe started but never connected, replacing it");
+            let _ = stuck.kill();
+        }
         let mut cmd = Command::new(exe);
-        if target == "onboarding" {
-            cmd.arg("--onboarding");
-        } else {
-            cmd.arg("--tab").arg(target);
-        }
-        let ok = cmd.spawn().is_ok();
-        if !ok {
-            self.spawning.store(false, Ordering::Release);
-        }
-        ok
-    }
-
-    pub fn open_main(&self, tab: Option<MainTab>) -> bool {
-        let target = match tab.unwrap_or(MainTab::History) {
-            MainTab::History => "history",
-            MainTab::Settings => "settings",
-            MainTab::About => "about",
+        match target {
+            UiTarget::Onboarding => cmd.arg("--onboarding"),
+            UiTarget::Main(_) => cmd.arg("--tab").arg(target.name()),
         };
-        self.open_target(target)
-    }
-
-    pub fn open_onboarding(&self) -> bool {
-        self.open_target("onboarding")
+        match cmd.spawn() {
+            Ok(child) => {
+                companion.launched = Some(child);
+                true
+            }
+            Err(err) => {
+                crate::yap_log!("ui_ipc: couldn't start YapUI.exe: {err}");
+                companion.link.launch_failed();
+                false
+            }
+        }
     }
 
     pub fn close_ui(&self) {
-        if self.connected.load(Ordering::Acquire) {
-            if let Ok(line) = serde_json::to_string(&ServerMsg::Close) {
-                let _ = self.outbound_tx.send(line);
-            }
-        }
+        self.send(&ServerMsg::Close);
     }
 }
 
-fn map_devices(devices: &[AudioInputDevice]) -> Vec<IpcDevice> {
+fn map_devices(devices: &[AudioInputDevice]) -> Vec<IpcDevice<'_>> {
     devices
         .iter()
         .map(|d| IpcDevice {
-            id: d.id.clone(),
-            name: d.name.clone(),
+            id: &d.id,
+            name: &d.name,
             is_default: d.is_default,
         })
         .collect()
 }
 
-fn map_history(entries: &[HistoryEntry]) -> Vec<IpcHistoryEntry> {
+fn map_history(entries: &[HistoryEntry]) -> Vec<IpcHistoryEntry<'_>> {
     let mut day_cache = DayNameCache::new();
     entries
         .iter()
         .map(|e| {
             let date_key = e.date_key();
-            let day_name = day_cache.get(date_key).to_string();
             IpcHistoryEntry {
-                id: e.id.clone(),
-                text: e.text.clone(),
-                audio_path: e.audio_path.to_string_lossy().into_owned(),
+                id: &e.id,
+                text: &e.text,
+                audio_path: e.audio_path.to_string_lossy(),
                 has_audio: e.has_audio,
-                date_key: date_key.to_string(),
+                date_key,
                 time_string: e.time_string(),
-                day_name,
+                day_name: day_cache.get(date_key).to_string(),
             }
         })
         .collect()
@@ -322,11 +307,8 @@ fn find_winui_exe() -> Option<PathBuf> {
 }
 
 async fn run_pipe_loop(
-    latest_state: Arc<Mutex<StateSnapshot>>,
-    outbound_tx: broadcast::Sender<String>,
-    connected: Arc<AtomicBool>,
-    spawning: Arc<AtomicBool>,
-    pending_navigate: Arc<Mutex<Option<String>>>,
+    outbound_tx: broadcast::Sender<Arc<String>>,
+    companion: SharedCompanion,
     dispatcher: AppDispatcher,
 ) {
     let mut first = true;
@@ -349,74 +331,84 @@ async fn run_pipe_loop(
             continue;
         }
 
-        connected.store(true, Ordering::Release);
-        spawning.store(false, Ordering::Release);
-        let mut rx = outbound_tx.subscribe();
-        let (read_half, mut write_half) = tokio::io::split(server);
+        // Subscribe before `connected` becomes visible, so nothing sent from then on is lost.
+        let rx = outbound_tx.subscribe();
+        let queued = {
+            let mut companion = lock(&companion);
+            companion.launched = None;
+            companion.link.on_connect()
+        };
+        // The controller answers by loading the history and pushing the first full snapshot.
+        dispatcher.send(AppMsg::UiConnected);
 
-        // Push fresh state immediately on connect.
-        let initial_line = latest_state
-            .lock()
-            .ok()
-            .and_then(|g| serde_json::to_string(&ServerMsg::State(g.clone())).ok());
-        if let Some(mut line) = initial_line {
-            line.push('\n');
-            let _ = write_half.write_all(line.as_bytes()).await;
+        let (read_half, write_half) = tokio::io::split(server);
+        // Either side ending means the companion is gone. Dropping both futures drops `rx` too,
+        // so a click from here on fails to send and starts a new process.
+        tokio::select! {
+            _ = write_messages(write_half, rx, queued) => {}
+            _ = read_messages(read_half, &dispatcher) => {}
         }
 
-        // Flush any queued navigate requested while the prewarm process was booting.
-        let queued_target = pending_navigate.lock().ok().and_then(|mut g| g.take());
-        if let Some(target) = queued_target {
-            if let Ok(mut nav) = serde_json::to_string(&ServerMsg::Navigate { target }) {
-                nav.push('\n');
-                let _ = write_half.write_all(nav.as_bytes()).await;
-            }
-        }
-
-        let writer = tokio::spawn(async move {
-            while let Ok(mut line) = rx.recv().await {
-                line.push('\n');
-                if write_half.write_all(line.as_bytes()).await.is_err() {
-                    break;
-                }
-            }
-        });
-
-        let mut reader = BufReader::new(read_half);
-        let mut buf = String::new();
-        while let Ok(n) = reader.read_line(&mut buf).await {
-            if n == 0 {
-                break;
-            }
-            let trimmed = buf.trim();
-            if !trimmed.is_empty() {
-                if let Ok(msg) = serde_json::from_str::<ClientMsg>(trimmed) {
-                    handle_client_msg(msg, &latest_state, &outbound_tx, &dispatcher);
-                }
-            }
-            buf.clear();
-        }
-
-        writer.abort();
-        connected.store(false, Ordering::Release);
+        let lost = lock(&companion).link.on_disconnect(Instant::now());
         // Ensure global shortcuts are never left paused if YapUI exits mid-capture.
         dispatcher.send(AppMsg::Ui(UiAction::ShortcutCaptureChanged(false)));
+        dispatcher.send(AppMsg::UiDisconnected);
+        if let Some(target) = lost {
+            dispatcher.send(AppMsg::ReopenUi(target));
+        }
     }
 }
 
-fn handle_client_msg(
-    msg: ClientMsg,
-    latest_state: &Arc<Mutex<StateSnapshot>>,
-    outbound_tx: &broadcast::Sender<String>,
-    dispatcher: &AppDispatcher,
+async fn write_messages(
+    mut pipe: impl AsyncWrite + Unpin,
+    mut rx: broadcast::Receiver<Arc<String>>,
+    queued: Option<UiTarget>,
 ) {
-    match msg {
-        ClientMsg::GetState => {
-            if let Ok(g) = latest_state.lock() {
-                if let Ok(line) = serde_json::to_string(&ServerMsg::State(g.clone())) {
-                    let _ = outbound_tx.send(line);
+    // A target clicked while the companion was still starting.
+    if let Some(line) = queued.and_then(|target| {
+        ServerMsg::Navigate {
+            target: target.name(),
+        }
+        .to_line()
+    }) {
+        if pipe.write_all(line.as_bytes()).await.is_err() {
+            return;
+        }
+    }
+    loop {
+        match rx.recv().await {
+            Ok(line) => {
+                if pipe.write_all(line.as_bytes()).await.is_err() {
+                    return;
                 }
             }
+            // Snapshots are complete, so the ones still buffered supersede those skipped.
+            Err(RecvError::Lagged(_)) => {}
+            Err(RecvError::Closed) => return,
+        }
+    }
+}
+
+async fn read_messages(pipe: impl AsyncRead + Unpin, dispatcher: &AppDispatcher) {
+    let mut reader = BufReader::new(pipe);
+    let mut buf = String::new();
+    // YapUI asks for the state right after connecting. The push for `UiConnected` already
+    // answers that, so only later requests need another one.
+    let mut state_pushed_on_connect = true;
+    while matches!(reader.read_line(&mut buf).await, Ok(n) if n > 0) {
+        match serde_json::from_str::<ClientMsg>(buf.trim()) {
+            Ok(ClientMsg::GetState) if std::mem::take(&mut state_pushed_on_connect) => {}
+            Ok(msg) => handle_client_msg(msg, dispatcher),
+            Err(_) => {}
+        }
+        buf.clear();
+    }
+}
+
+fn handle_client_msg(msg: ClientMsg, dispatcher: &AppDispatcher) {
+    match msg {
+        ClientMsg::GetState => {
+            dispatcher.send(AppMsg::UiConnected);
         }
         ClientMsg::SetConfig { config } => {
             dispatcher.send(AppMsg::Ui(UiAction::ConfigChanged(config)));

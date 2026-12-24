@@ -107,18 +107,6 @@ internal static class WindowHelpers
         window.Activate();
     }
 
-    public static void HideAndTrim(Window window)
-    {
-        try
-        {
-            var appWindow = GetAppWindow(window);
-            appWindow.Hide();
-            SetCloaked(window, false);
-        }
-        catch { }
-        TrimWorkingSet();
-    }
-
     public static BitmapImage? LoadAppLogo()
     {
         var pngPath = Path.Combine(AppContext.BaseDirectory, "Assets", "icon.png");

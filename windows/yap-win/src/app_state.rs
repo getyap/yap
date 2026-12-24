@@ -1,5 +1,6 @@
 #![cfg(windows)]
 
+use std::io;
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::time::Duration;
@@ -16,18 +17,22 @@ use yap_core::history::{HistoryEntry, HistoryStore};
 use yap_core::hud_render::{HudFailure, NoticeIcon};
 use yap_core::shortcut::YapEvent;
 
-use crate::audio::{AudioDeviceManager, AudioRecorder, MediaMuter, SoundEffects};
+use crate::audio::{AudioDeviceManager, AudioRecorder, DeviceWatcher, MediaMuter, SoundEffects};
 use crate::clipboard::ClipboardPaster;
 use crate::hud::{HudCommand, HudWindow};
 use crate::shortcuts::ShortcutManager;
 use crate::tray::{autostart, TrayAction, TrayIcon};
-use crate::ui_ipc::UiIpcServer;
+use crate::ui_ipc::{UiIpcServer, UiTarget};
 use crate::ui_window::{MainTab, UiAction, UiWindows};
 use crate::updater::{self, UpdateState};
 
 pub const WM_APP_WAKE: u32 = WM_APP + 100;
 pub const WM_APP_TOGGLE: u32 = WM_APP + 200;
 pub const WM_APP_OPEN_WINDOW: u32 = WM_APP + 201;
+
+/// Plugging in one headset fires a burst of endpoint callbacks. Waiting this long after the
+/// first lets Windows finish picking the new default, so we enumerate and notify once.
+const DEVICE_SETTLE: Duration = Duration::from_millis(120);
 
 #[derive(Clone)]
 pub struct AppDispatcher {
@@ -63,9 +68,9 @@ pub enum AppMsg {
     TranscriptionFinished {
         generation: u64,
         result: Result<String, TranscriptionFailure>,
-        samples: Vec<i16>,
+        samples: Arc<Vec<i16>>,
     },
-    HistorySaved,
+    HistorySaved(HistoryEntry),
     CleanupInstalled(bool),
     PasteFinished {
         text: String,
@@ -79,8 +84,12 @@ pub enum AppMsg {
     HudVisibility(bool),
     UpdateStateChanged(UpdateState),
     OpenWindow(Option<MainTab>),
-    PrewarmUi,
-    PollDevices,
+    /// The companion connected, or asked for the state again.
+    UiConnected,
+    UiDisconnected,
+    /// The companion exited before it could act on this request.
+    ReopenUi(UiTarget),
+    DevicesChanged,
 }
 
 pub enum TranscriptionFailure {
@@ -110,6 +119,7 @@ pub struct AppController {
     generation: u64,
 
     audio_devices: AudioDeviceManager,
+    device_watcher: Option<DeviceWatcher>,
     media_muter: MediaMuter,
     sounds: SoundEffects,
 
@@ -121,9 +131,13 @@ pub struct AppController {
 
     active_recording: Option<ActiveRecording>,
     active_transcription: Option<JoinHandle<()>>,
-    failed_samples: Option<Vec<i16>>,
+    failed_samples: Option<Arc<Vec<i16>>>,
     last_transcript: Option<String>,
+    /// Empty unless `history_loaded`: only an open window needs more than the last transcript.
     history_entries: Vec<HistoryEntry>,
+    history_loaded: bool,
+    /// Set once the companion got its first snapshot, so nothing pushes one without the history.
+    ui_ready: bool,
     playing_id: Option<String>,
     update_state: UpdateState,
 }
@@ -132,8 +146,24 @@ impl AppController {
     pub fn new(rt: Arc<Runtime>, dispatcher: AppDispatcher) -> Result<Self, String> {
         let mut config = ConfigStore::load_default();
         config.cleanup_enabled &= yap_core::cleanup::installed(&yap_core::config::AppPaths::data_dir());
-        let history = HistoryStore::list();
-        let last_transcript = history.first().map(|e| e.text.clone());
+        let last_transcript = HistoryStore::latest().map(|e| e.text);
+
+        // Before the first enumeration, so no change falls between the two.
+        let d_dev = dispatcher.clone();
+        let rt_dev = rt.handle().clone();
+        let device_watcher = match DeviceWatcher::start(Box::new(move || {
+            let d = d_dev.clone();
+            rt_dev.spawn(async move {
+                tokio::time::sleep(DEVICE_SETTLE).await;
+                d.send(AppMsg::DevicesChanged);
+            });
+        })) {
+            Ok(watcher) => Some(watcher),
+            Err(err) => {
+                crate::yap_log!("audio: no hot-plug notifications, refresh manually: {err}");
+                None
+            }
+        };
 
         let audio_devices = AudioDeviceManager::new(config.selected_mic_id.clone());
         let devices = audio_devices.devices();
@@ -159,17 +189,9 @@ impl AppController {
 
         let d_ui = dispatcher.clone();
         let mut ui = UiWindows::new(config.clone(), Box::new(move |act| d_ui.send(AppMsg::Ui(act))));
-        ui.set_history(history.clone());
-        ui.set_devices(devices.clone());
+        ui.set_devices(devices);
 
-        let ui_ipc = UiIpcServer::start(
-            &rt,
-            dispatcher.clone(),
-            config.clone(),
-            &devices,
-            &history,
-            &UpdateState::Idle,
-        );
+        let ui_ipc = UiIpcServer::start(&rt, dispatcher.clone());
 
         let d_sc = dispatcher.clone();
         let shortcuts = match ShortcutManager::start(
@@ -191,6 +213,7 @@ impl AppController {
             state: DictationState::Idle,
             generation: 0,
             audio_devices,
+            device_watcher,
             media_muter: MediaMuter::new(),
             sounds: SoundEffects::new(),
             hud,
@@ -202,20 +225,15 @@ impl AppController {
             active_transcription: None,
             failed_samples: None,
             last_transcript,
-            history_entries: history,
+            history_entries: Vec::new(),
+            history_loaded: false,
+            ui_ready: false,
             playing_id: None,
             update_state: UpdateState::Idle,
         };
 
         if !controller.config.has_completed_onboarding {
             controller.open_onboarding_window();
-        } else {
-            // Pre-warm WinUI 3 off-screen ~1.2s after startup so tray/taskbar opens are instant.
-            let d_warm = controller.dispatcher.clone();
-            controller.rt.spawn(async move {
-                tokio::time::sleep(Duration::from_millis(1200)).await;
-                d_warm.send(AppMsg::PrewarmUi);
-            });
         }
 
         // Silent background update check ~6s after startup so users get notified
@@ -265,10 +283,9 @@ impl AppController {
                         let text_for_hist = trimmed.clone();
                         let d_hist = self.dispatcher.clone();
                         self.rt.spawn_blocking(move || {
-                            if let Err(err) = HistoryStore::save(&text_for_hist, &samples) {
-                                crate::yap_log!("history: save failed: {err}");
-                            } else {
-                                d_hist.send(AppMsg::HistorySaved);
+                            match HistoryStore::save(&text_for_hist, &samples) {
+                                Ok(entry) => d_hist.send(AppMsg::HistorySaved(entry)),
+                                Err(err) => crate::yap_log!("history: save failed: {err}"),
                             }
                         });
 
@@ -292,12 +309,17 @@ impl AppController {
                 let _ = ConfigStore::save_default(&self.config);
                 self.sync_ui_ipc();
             }
-            AppMsg::HistorySaved => {
-                let entries = HistoryStore::list();
-                self.last_transcript = entries.first().map(|e| e.text.clone());
-                self.history_entries = entries.clone();
-                self.ui.set_history(entries);
-                self.sync_ui_ipc();
+            AppMsg::HistorySaved(entry) => {
+                self.last_transcript = Some(entry.text.clone());
+                if self.history_loaded {
+                    // Normally index 0. Already listed if the history was read from disk
+                    // between the save and this message.
+                    let at = self.history_entries.partition_point(|e| e.id > entry.id);
+                    if self.history_entries.get(at).map_or(true, |e| e.id != entry.id) {
+                        self.history_entries.insert(at, entry);
+                    }
+                    self.history_changed();
+                }
                 self.sync_tray();
             }
             AppMsg::PasteFinished { text, pasted } => {
@@ -344,10 +366,32 @@ impl AppController {
             AppMsg::OpenWindow(tab) => {
                 self.open_main_window(tab);
             }
-            AppMsg::PrewarmUi => {
-                self.ui_ipc.prewarm();
+            AppMsg::UiConnected => {
+                self.ui_ready = true;
+                self.ensure_history_loaded();
+                self.sync_ui_ipc();
             }
-            AppMsg::PollDevices => {
+            AppMsg::UiDisconnected => {
+                self.ui_ready = false;
+                // The stop button went away with the window. This also frees a decoded clip.
+                if self.playing_id.take().is_some() {
+                    self.sounds.stop_playback();
+                    self.ui.set_playing_id(None);
+                }
+                if !self.ui.is_main_open() {
+                    self.history_entries = Vec::new();
+                    self.history_loaded = false;
+                }
+            }
+            AppMsg::ReopenUi(target) => match target {
+                UiTarget::Onboarding => self.open_onboarding_window(),
+                UiTarget::Main(tab) => self.open_main_window(Some(tab)),
+            },
+            AppMsg::DevicesChanged => {
+                // Before enumerating, so a change that lands meanwhile triggers another pass.
+                if let Some(watcher) = &self.device_watcher {
+                    watcher.rearm();
+                }
                 let prev_devices = self.audio_devices.devices();
                 let (devices, switched) = self.audio_devices.refresh();
                 let devices_changed = prev_devices.len() != devices.len()
@@ -357,9 +401,9 @@ impl AppController {
                 if devices_changed || switched.is_some() {
                     self.ui.set_devices(devices);
                     self.sync_ui_ipc();
+                    self.sync_tray();
                 }
                 if let Some(active) = switched {
-                    self.sync_tray();
                     if matches!(self.state, DictationState::Idle) {
                         self.hud.apply(HudCommand::Notice {
                             text: format!("Using {}", active.name),
@@ -372,6 +416,7 @@ impl AppController {
     }
 
     pub fn shutdown(&mut self) {
+        self.device_watcher = None;
         self.media_muter.restore();
         self.sounds.stop_playback();
         if let Some(mut sc) = self.shortcuts.take() {
@@ -391,25 +436,46 @@ impl AppController {
     }
 
     fn open_main_window(&mut self, tab: Option<MainTab>) {
-        if !self.ui_ipc.open_main(tab) {
+        let target = UiTarget::Main(tab.unwrap_or(MainTab::History));
+        if !self.ui_ipc.open(target) {
+            self.ensure_history_loaded();
+            self.ui.set_history(self.history_entries.clone());
             self.ui.open_main(tab);
         }
     }
 
     fn open_onboarding_window(&mut self) {
-        if !self.ui_ipc.open_onboarding() {
+        if !self.ui_ipc.open(UiTarget::Onboarding) {
             self.ui.open_onboarding();
         }
     }
 
+    fn ensure_history_loaded(&mut self) {
+        if !self.history_loaded {
+            self.history_entries = HistoryStore::list();
+            self.history_loaded = true;
+        }
+    }
+
+    /// Shows an edited `history_entries` in whichever window is open.
+    fn history_changed(&mut self) {
+        if self.ui.is_main_open() {
+            self.ui.set_history(self.history_entries.clone());
+        }
+        self.sync_ui_ipc();
+    }
+
     fn sync_ui_ipc(&self) {
+        if !self.ui_ready {
+            return;
+        }
         let devices = self.audio_devices.devices();
         self.ui_ipc.update_state(
             &self.config,
             self.cleanup_status,
             &devices,
             &self.history_entries,
-            self.playing_id.clone(),
+            self.playing_id.as_deref(),
             &self.update_state,
         );
     }
@@ -571,7 +637,7 @@ impl AppController {
 
         let samples = active.recorder.stop();
         active.session.finish_audio();
-        self.run_transcription(active.session, samples, true);
+        self.run_transcription(active.session, Arc::new(samples), true);
     }
 
     fn cancel_recording(&mut self) {
@@ -585,7 +651,7 @@ impl AppController {
         if samples.is_empty() {
             self.set_state(DictationState::Idle);
         } else {
-            self.failed_samples = Some(samples);
+            self.failed_samples = Some(Arc::new(samples));
             self.set_state(DictationState::Failed(HudFailure::Cancelled));
         }
     }
@@ -605,13 +671,13 @@ impl AppController {
     fn run_transcription(
         &mut self,
         session: GoogleSpeechSession,
-        samples: Vec<i16>,
+        samples: Arc<Vec<i16>>,
         check_speech: bool,
     ) {
         self.generation = self.generation.wrapping_add(1);
         let gen = self.generation;
         self.set_state(DictationState::Transcribing);
-        self.failed_samples = Some(samples.clone());
+        self.failed_samples = Some(Arc::clone(&samples));
 
         if let Some(prev) = self.active_transcription.take() {
             prev.abort();
@@ -755,14 +821,22 @@ impl AppController {
                 let _ = ClipboardPaster::copy_to_clipboard(&text);
             }
             UiAction::DeleteHistory(id) => {
-                if let Err(err) = HistoryStore::delete(&id) {
-                    crate::yap_log!("history: failed to delete {id}: {err}");
+                match HistoryStore::delete(&id) {
+                    Ok(()) => {}
+                    // Deleted outside the app: only the list is out of date.
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                    Err(err) => {
+                        crate::yap_log!("history: failed to delete {id}: {err}");
+                        return;
+                    }
                 }
-                let entries = HistoryStore::list();
-                self.last_transcript = entries.first().map(|e| e.text.clone());
-                self.history_entries = entries.clone();
-                self.ui.set_history(entries);
-                self.sync_ui_ipc();
+                self.last_transcript = if self.history_loaded {
+                    self.history_entries.retain(|e| e.id != id);
+                    self.history_entries.first().map(|e| e.text.clone())
+                } else {
+                    HistoryStore::latest().map(|e| e.text)
+                };
+                self.history_changed();
                 self.sync_tray();
             }
             UiAction::CheckForUpdates => self.trigger_update_check(),

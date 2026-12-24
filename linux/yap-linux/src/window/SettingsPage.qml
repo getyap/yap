@@ -81,6 +81,7 @@ Kirigami.ScrollablePage {
         if (shortcutProblem === "") {
             stopCapture();
         } else {
+            settings.pauseShortcuts(true);
             captureTimeout.restart();
         }
     }

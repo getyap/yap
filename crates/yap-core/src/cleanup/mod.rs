@@ -98,13 +98,22 @@ async fn download(
 async fn fetch(on_progress: impl Fn(f32)) -> Result<Vec<u8>> {
     let mut response = download::client()?.get(URL).send().await?.error_for_status()?;
     let mut bytes = Vec::with_capacity(SIZE);
+    let mut last_tick = Instant::now() - Duration::from_secs(1);
+    let mut last_progress = -1.0f32;
     while let Some(chunk) = response.chunk().await? {
         ensure!(
             bytes.len() + chunk.len() <= SIZE,
             "oversized cleanup archive"
         );
         bytes.extend_from_slice(&chunk);
-        on_progress(bytes.len() as f32 / SIZE as f32);
+        let progress = bytes.len() as f32 / SIZE as f32;
+        if bytes.len() == SIZE
+            || (progress - last_progress >= 0.01 && last_tick.elapsed() >= Duration::from_millis(100))
+        {
+            last_progress = progress;
+            last_tick = Instant::now();
+            on_progress(progress);
+        }
     }
     Ok(bytes)
 }

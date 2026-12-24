@@ -15,14 +15,17 @@ Kirigami.ApplicationWindow {
     property string currentTab: "history"
     readonly property bool onboarding: currentTab === "onboarding"
 
+    readonly property bool backgroundWorkActive: models.busy || about.updateStatus === "installing"
+
     // Here rather than on their pages, so that a download or an update goes on while others show.
     readonly property Models models: Models {
         // The window was closed in the meantime, see `onClosing`.
-        onBusyChanged: if (!busy && !root.visible) Qt.quit()
+        onBusyChanged: if (!root.backgroundWorkActive && !root.visible) Qt.quit()
     }
     readonly property About about: About {
         // The new version opens its own window once this one is gone.
-        onUpdateStatusChanged: if (updateStatus === "restarting") Qt.quit()
+        onUpdateStatusChanged: if (updateStatus === "restarting"
+            || (!root.backgroundWorkActive && !root.visible)) Qt.quit()
     }
 
     readonly property var pages: ({
@@ -49,7 +52,7 @@ Kirigami.ApplicationWindow {
         if (onboarding) {
             pageStack.currentItem.leave();
         }
-        if (models.busy) {
+        if (root.backgroundWorkActive) {
             close.accepted = false;
             root.hide();
         }

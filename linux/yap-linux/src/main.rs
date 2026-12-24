@@ -479,9 +479,35 @@ impl ActiveRecording {
 
 type Samples = Arc<Vec<i16>>;
 
+struct FailedRecording {
+    samples: Samples,
+    /// Model chosen when recording started; on-device audio is never retried in the cloud.
+    recorded_for: TranscriptionModelId,
+}
+
 fn transcription_plan(cfg: &LinuxConfig, data_dir: &Path) -> TranscriptionPlan {
     TranscriptionPlan::resolve(
         cfg.transcription_model,
+        cfg.offline_fallback_enabled,
+        cfg.fallback_model,
+        |model| local_asr::is_downloaded(data_dir, model),
+    )
+}
+
+/// Resolves a plan for retrying `recorded_for`. Audio captured under an on-device model stays
+/// on-device even if the user later switches to Yap Cloud or deletes the model.
+fn retry_plan(
+    recorded_for: TranscriptionModelId,
+    cfg: &LinuxConfig,
+    data_dir: &Path,
+) -> TranscriptionPlan {
+    let primary = if recorded_for.is_on_device() {
+        recorded_for
+    } else {
+        cfg.transcription_model
+    };
+    TranscriptionPlan::resolve(
+        primary,
         cfg.offline_fallback_enabled,
         cfg.fallback_model,
         |model| local_asr::is_downloaded(data_dir, model),
@@ -566,13 +592,14 @@ async fn settle(
     context: Option<&FocusWatcher>,
     last: &mut Option<String>,
     result: Result<Option<String>>,
-    samples: Samples,
-) -> Option<Samples> {
+    failed: FailedRecording,
+) -> Option<FailedRecording> {
     let (why, problem) = match result {
         Ok(Some(text)) => {
             ui.tray.update(|t| t.has_last = true).await;
             if let Ok(hist_dir) = config::history_dir() {
                 let text_clone = text.clone();
+                let samples = failed.samples;
                 tokio::task::spawn_blocking(move || {
                     if let Err(e) = HistoryStore::save_in(&text_clone, &samples, &hist_dir) {
                         config::log_line(&format!("couldn't save history: {e}"));
@@ -591,16 +618,16 @@ async fn settle(
         desktop::notify("Transcription failed", &problem);
     }
     ui.set(State::Failed { why }).await;
-    Some(samples)
+    Some(failed)
 }
 
-async fn cancel(ui: &mut Ui, samples: Samples) -> Option<Samples> {
+async fn cancel(ui: &mut Ui, failed: FailedRecording) -> Option<FailedRecording> {
     config::log_line("dictation cancelled");
     ui.set(State::Failed {
         why: HudFailure::Cancelled,
     })
     .await;
-    Some(samples)
+    Some(failed)
 }
 
 async fn unless_dismissed<T>(
@@ -788,7 +815,7 @@ async fn run_daemon() -> Result<()> {
     let muter = MediaMuter::default();
     let mut context = cfg.smart_context_formatting.then(FocusWatcher::spawn);
     let mut active: Option<ActiveRecording> = None;
-    let mut failed: Option<Samples> = None;
+    let mut failed: Option<FailedRecording> = None;
 
     let mut last: Option<String> = config::history_dir()
         .ok()
@@ -973,8 +1000,18 @@ async fn run_daemon() -> Result<()> {
             (Event::Dismiss, Some(rec)) => {
                 rec.cancel_session();
                 muter.restore();
+                let recorded_for = rec.plan.primary;
                 match rec.recording.stop().await {
-                    Ok(samples) => failed = cancel(&mut ui, Arc::new(samples)).await,
+                    Ok(samples) => {
+                        failed = cancel(
+                            &mut ui,
+                            FailedRecording {
+                                samples: Arc::new(samples),
+                                recorded_for,
+                            },
+                        )
+                        .await
+                    }
                     Err(e) => {
                         config::log_line(&format!("cancel stop failed: {e:#}"));
                         ui.set(State::Idle).await;
@@ -997,10 +1034,10 @@ async fn run_daemon() -> Result<()> {
                 }
             }
             (Event::Retry, None) => {
-                let Some(samples) = failed.take() else {
+                let Some(prev) = failed.take() else {
                     continue;
                 };
-                let plan = transcription_plan(&cfg, &data_dir);
+                let plan = retry_plan(prev.recorded_for, &cfg, &data_dir);
                 if let Some(model) = plan.missing_primary {
                     // Keeps the recording, so that Retry works once this is sorted out.
                     config::log_line(&not_downloaded(model));
@@ -1009,21 +1046,27 @@ async fn run_daemon() -> Result<()> {
                         why: HudFailure::Error,
                     })
                     .await;
-                    failed = Some(samples);
+                    failed = Some(prev);
                     continue;
                 }
                 ui.set(State::Transcribing).await;
                 let session = plan
                     .uses_cloud()
-                    .then(|| GoogleSpeechSession::replay(&samples));
-                let work =
-                    transcribe(&data_dir, session, plan, &samples, false, cfg.cleanup_enabled);
+                    .then(|| GoogleSpeechSession::replay(&prev.samples));
+                let work = transcribe(
+                    &data_dir,
+                    session,
+                    plan,
+                    &prev.samples,
+                    false,
+                    cfg.cleanup_enabled,
+                );
                 failed = match unless_dismissed(work, &mut inbox, &mut quit).await {
                     Some(result) => {
                         let context = context.as_ref();
-                        settle(&mut ui, &mut paster, context, &mut last, result, samples).await
+                        settle(&mut ui, &mut paster, context, &mut last, result, prev).await
                     }
-                    None => cancel(&mut ui, samples).await,
+                    None => cancel(&mut ui, prev).await,
                 };
                 quit |= inbox.drain();
             }
@@ -1138,12 +1181,13 @@ async fn finish_dictation(
     rec: ActiveRecording,
     inbox: &mut Inbox,
     quit: &mut bool,
-) -> Option<Samples> {
+) -> Option<FailedRecording> {
     muter.restore();
     if cfg.sound_effects_enabled {
         audio::play_chime(false);
     }
     ui.set(State::Transcribing).await;
+    let recorded_for = rec.plan.primary;
     let failed = match rec.recording.stop().await {
         Ok(samples) => {
             let samples = Arc::new(samples);
@@ -1155,9 +1199,14 @@ async fn finish_dictation(
                 true,
                 cfg.cleanup_enabled,
             );
-            match unless_dismissed(work, inbox, quit).await {
-                Some(result) => settle(ui, paster, context, last, result, samples).await,
-                None => cancel(ui, samples).await,
+            let outcome = unless_dismissed(work, inbox, quit).await;
+            let recording = FailedRecording {
+                samples,
+                recorded_for,
+            };
+            match outcome {
+                Some(result) => settle(ui, paster, context, last, result, recording).await,
+                None => cancel(ui, recording).await,
             }
         }
         Err(e) => {
@@ -1220,6 +1269,19 @@ mod tests {
         let missing = plan(CohereTranscribe2Nano, true, Some(ParakeetV3));
         assert_eq!(missing.missing_primary, Some(CohereTranscribe2Nano));
         assert!(!missing.uses_cloud() && missing.fallback.is_none());
+
+        // Audio captured under an on-device model never retries in Yap Cloud, even after switching
+        // settings to Cloud or deleting the model.
+        let cloud_cfg = LinuxConfig {
+            transcription_model: Cloud,
+            ..LinuxConfig::default()
+        };
+        let keep_local = retry_plan(ParakeetV3, &cloud_cfg, &dir);
+        assert_eq!(keep_local.primary, ParakeetV3);
+        assert!(!keep_local.uses_cloud());
+        let deleted_local = retry_plan(CohereTranscribe2Nano, &cloud_cfg, &dir);
+        assert_eq!(deleted_local.missing_primary, Some(CohereTranscribe2Nano));
+        assert!(!deleted_local.uses_cloud());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

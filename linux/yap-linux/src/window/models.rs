@@ -264,7 +264,25 @@ impl qobject::Models {
         super::runtime().spawn_blocking(move || {
             let on_progress = {
                 let (thread, id) = (thread.clone(), id.clone());
+                let gate = std::sync::Mutex::new((
+                    std::time::Instant::now() - std::time::Duration::from_secs(1),
+                    -1.0f32,
+                    String::new(),
+                ));
                 move |progress: f32, status: &str| {
+                    {
+                        let mut last = gate.lock().unwrap_or_else(|e| e.into_inner());
+                        let phase_changed = last.2 != status;
+                        let moved = (progress - last.1).abs() >= 0.01
+                            && last.0.elapsed() >= std::time::Duration::from_millis(100);
+                        if !phase_changed && !moved && progress < 1.0 {
+                            return;
+                        }
+                        last.0 = std::time::Instant::now();
+                        last.1 = progress;
+                        last.2.clear();
+                        last.2.push_str(status);
+                    }
                     let (id, status) = (id.clone(), status.to_owned());
                     let _ = thread.queue(move |mut models| {
                         if let Some(download) = models.as_mut().rust_mut().downloads.get_mut(&id) {
@@ -293,25 +311,40 @@ impl qobject::Models {
                 .map(drop)
                 .map_err(|_| "Download failed. Check your connection and try again.".into()),
             };
-            let cancelled = result.is_err() && cancel.load(Ordering::Relaxed);
+            let cancel_requested = cancel.load(Ordering::Relaxed);
+            let cancelled = result.is_err() && cancel_requested;
             let _ = thread.queue(move |models| {
-                models.finish_download(&id, if cancelled { None } else { Some(result) });
+                models.finish_download(
+                    &id,
+                    if cancelled { None } else { Some(result) },
+                    cancel_requested,
+                );
             });
         });
     }
 
     /// `result` is `None` if the user cancelled.
-    fn finish_download(mut self: Pin<&mut Self>, id: &str, result: Option<Result<(), String>>) {
+    fn finish_download(
+        mut self: Pin<&mut Self>,
+        id: &str,
+        result: Option<Result<(), String>>,
+        cancel_requested: bool,
+    ) {
         self.as_mut().rust_mut().downloads.remove(id);
         let model = TranscriptionModelId::from_id(id);
-        let select = model.is_some() && self.select_when_ready == model;
-        if select {
+        let wants_select = model.is_some() && self.select_when_ready == model;
+        if wants_select {
             self.as_mut().rust_mut().select_when_ready = None;
         }
+        let select = wants_select && !cancel_requested;
         match result {
             Some(Ok(())) => self.as_mut().update_config(|cfg| match model {
                 Some(model) => use_downloaded(cfg, model, select),
-                None => cfg.cleanup_enabled = true,
+                None => {
+                    if !cancel_requested {
+                        cfg.cleanup_enabled = true;
+                    }
+                }
             }),
             Some(Err(error)) => {
                 config::log_line(&format!("downloading {id}: {error}"));
@@ -322,8 +355,14 @@ impl qobject::Models {
         self.publish_state();
     }
 
-    fn cancel(self: Pin<&mut Self>, id: &QString) {
-        if let Some(download) = self.downloads.get(&id.to_string()) {
+    fn cancel(mut self: Pin<&mut Self>, id: &QString) {
+        let id_str = id.to_string();
+        if TranscriptionModelId::from_id(&id_str).is_some()
+            && self.select_when_ready == TranscriptionModelId::from_id(&id_str)
+        {
+            self.as_mut().rust_mut().select_when_ready = None;
+        }
+        if let Some(download) = self.downloads.get(&id_str) {
             download.cancel.store(true, Ordering::Relaxed);
         }
     }

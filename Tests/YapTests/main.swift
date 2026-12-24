@@ -324,6 +324,24 @@ runTest("config JSON round-trip") {
     expect(loadedToggle.pushToTalk == .defaultPushToTalk, "legacy toggle gets default Fn PTT")
 }
 
+runTest("confirm before deleting defaults on and can be turned back on") {
+    expect(AppConfig().confirmDelete, "a new config confirms deletes")
+    expect(AppConfig.default.confirmDelete, "the default config confirms deletes")
+    let missing = try JSONDecoder().decode(AppConfig.self, from: Data(#"{"soundEffectsEnabled":true}"#.utf8))
+    expect(missing.confirmDelete, "a config without the key confirms deletes")
+
+    let tmpFile = FileManager.default.temporaryDirectory
+        .appendingPathComponent(UUID().uuidString)
+        .appendingPathComponent("config.json")
+    defer { try? FileManager.default.removeItem(at: tmpFile.deletingLastPathComponent()) }
+    var cfg = AppConfig.default
+    for value in [false, true] {
+        cfg.confirmDelete = value
+        try ConfigStore.save(cfg, to: tmpFile)
+        expect(ConfigStore.load(from: tmpFile) == cfg, "confirmDelete=\(value) survives a save and load")
+    }
+}
+
 runTest("solo modifier Fn normalization") {
     expect(ShortcutBinding.normalizedModifierKeyCode(179) == 63, "alternate Globe keyCode normalizes to 63")
     expect(ShortcutBinding.isModifierKeyCode(179), "179 recognized as modifier key")

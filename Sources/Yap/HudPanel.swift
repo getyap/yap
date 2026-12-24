@@ -19,6 +19,7 @@ final class HudController {
     private let onEvent: (YapEvent) -> Void
     private let onVisibilityChanged: (Bool) -> Void
     private var lastReportedVisible = false
+    var isVisible: Bool { lastReportedVisible }
 
     init(
         logoProvider: @escaping @MainActor () -> NSImage?,

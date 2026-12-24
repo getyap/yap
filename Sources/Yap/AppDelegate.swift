@@ -176,6 +176,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         } else if needsPermissions {
             openMainWindow(tab: .settings)
         }
+
+        scheduleStartupUpdateCheck()
+    }
+
+    /// Checks for an update once, shortly after launch. Never repeats, so an idle Yap has no timer.
+    private func scheduleStartupUpdateCheck() {
+        guard !isSnapshotMode else { return }
+        Task(priority: .background) { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(6), tolerance: .seconds(1))
+            guard let self, let release = await self.viewModel.checkForUpdatesSilently() else { return }
+            // Don't replace a recording, a retry, or a copy card, and don't float over an open Yap
+            // window. About offers the update either way.
+            guard case .idle = self.state, self.pendingStartHandsFree == nil, !self.hud.isVisible,
+                  self.mainWindow?.isVisible != true, self.onboardingWindow?.isVisible != true
+            else { return }
+            self.hud.showNotice("Update v\(release.version) available — open About to install", icon: "info.circle")
+        }
     }
 
     private func runVisualSnapshots(to dir: URL) {
@@ -478,6 +495,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
         menu.addItem(.separator())
 
+        let historyItem = NSMenuItem(title: "History…", action: #selector(menuOpenHistory), keyEquivalent: "")
+        historyItem.target = self
+        menu.addItem(historyItem)
+
         let settingsItem = NSMenuItem(title: "Settings…", action: #selector(menuOpenSettings), keyEquivalent: ",")
         settingsItem.target = self
         menu.addItem(settingsItem)
@@ -578,6 +599,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
     @objc private func menuPasteLast() { handle(.pasteLast) }
     @objc private func menuOpenWindow() { openMainWindow() }
+    @objc private func menuOpenHistory() {
+        openMainWindow(tab: .history)
+    }
     @objc private func menuOpenSettings() {
         openMainWindow(tab: .settings)
     }

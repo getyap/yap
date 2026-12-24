@@ -244,6 +244,8 @@ runTest("large history lists in order, skipping junk and unreadable entries") {
     }
     expect(HistoryStore.latest(in: dir) == expected.last, "latest() ignores junk names")
     try Data([0xFF, 0xFE, 0x41]).write(to: dir.appendingPathComponent("2026-01-01_09-00-00.txt"))
+    try Data([0xFF, 0xFE, 0x42]).write(to: dir.appendingPathComponent("2026-12-31_23-59-59.txt"))
+    expect(HistoryStore.latest(in: dir) == expected.last, "latest() falls back when newest entry is unreadable")
     expect(HistoryStore.list(in: dir) == Array(expected.reversed()), "every entry, newest first, with the right audio file")
     expect(HistoryStore.list(in: dir.appendingPathComponent("missing")).isEmpty, "missing directory lists nothing")
     expect(HistoryStore.latest(in: dir.appendingPathComponent("missing")) == nil, "missing directory has no latest")

@@ -316,8 +316,9 @@ public enum HistoryStore {
     }
 
     /// Reads only the single newest entry (scans filenames only, reading 1 `.txt` file instead of all).
+    /// Falls back to a full scan only if the newest `.txt` is unreadable or invalid UTF-8.
     public static func latest(in directory: URL = AppPaths.historyDir()) -> HistoryEntry? {
-        withDirectory(directory) { dir, fd in
+        let fast: HistoryEntry? = withDirectory(directory) { dir, fd in
             var newest: [UInt8] = []
             forEachEntryFile(in: dir) { id, ext in
                 guard ext == .txt, newest.withUnsafeBytes({ $0.lexicographicallyPrecedes(id) }) else { return }
@@ -330,6 +331,7 @@ public enum HistoryStore {
             let hasM4A = faccessat(fd, "\(id).m4a", F_OK, 0) == 0
             return HistoryEntry(id: id, text: text, audioURL: audioURL(id: id, isM4A: hasM4A, in: directory))
         }
+        return fast ?? list(in: directory).first
     }
 
     /// Lists every entry, newest first. One directory scan resolves both transcripts and audio
@@ -414,16 +416,17 @@ public enum HistoryStore {
         defer { close(fd) }
         var length = 0
         while true {
+            if length == buffer.count {
+                buffer.append(contentsOf: repeatElement(0, count: buffer.count))
+            }
             let capacity = buffer.count - length
             let n = buffer.withUnsafeMutableBytes { read(fd, $0.baseAddress! + length, capacity) }
             if n < 0 {
                 if errno == EINTR { continue }
                 return nil
             }
+            if n == 0 { break }
             length += n
-            // A short read of a regular file is its end, which saves a second `read` per entry.
-            if n < capacity { break }
-            buffer.append(contentsOf: repeatElement(0, count: buffer.count))
         }
         return buffer.withUnsafeBytes { String(bytes: $0[..<length], encoding: .utf8) }
     }

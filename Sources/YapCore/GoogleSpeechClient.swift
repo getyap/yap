@@ -533,7 +533,8 @@ public final class GoogleSpeechSession: @unchecked Sendable {
             req.timeoutInterval = 90
             applyCommonHeaders(&req)
 
-            let (resp, chunks) = try await openChunkStream(session: channel.session, request: req)
+            let (resp, chunks, task) = try await openChunkStream(session: channel.session, request: req)
+            defer { task.cancel() }
             _ = try checkHTTP(resp)
 
             var frames = WebChannelFrames()
@@ -567,15 +568,15 @@ public final class GoogleSpeechSession: @unchecked Sendable {
     private static func openChunkStream(
         session: URLSession,
         request: URLRequest
-    ) async throws -> (URLResponse, AsyncThrowingStream<Data, Error>) {
+    ) async throws -> (URLResponse, AsyncThrowingStream<Data, Error>, URLSessionDataTask) {
         let delegate = ChunkStreamDelegate()
         let task = session.dataTask(with: request)
         task.delegate = delegate
 
         let stream = AsyncThrowingStream<Data, Error> { continuation in
             delegate.setStreamContinuation(continuation)
-            continuation.onTermination = { @Sendable _ in
-                task.cancel()
+            continuation.onTermination = { @Sendable [weak task] _ in
+                task?.cancel()
             }
         }
 
@@ -587,7 +588,7 @@ public final class GoogleSpeechSession: @unchecked Sendable {
         } onCancel: {
             task.cancel()
         }
-        return (response, stream)
+        return (response, stream, task)
     }
 }
 

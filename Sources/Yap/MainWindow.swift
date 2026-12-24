@@ -116,6 +116,7 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     private var lastHistoryMtime: Date?
     private var hasLoadedHistory = false
     private var historyLoadTask: Task<Void, Never>?
+    private var pendingSavedEntries: [HistoryEntry] = []
     private var lastPermissionRefresh: ContinuousClock.Instant?
     private let onConfigChanged: (AppConfig) -> Void
     private let onShortcutCaptureChanged: (Bool) -> Void
@@ -154,13 +155,21 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
         lastHistoryMtime = mtime
         historyLoadTask?.cancel()
         historyLoadTask = Task.detached(priority: .userInitiated) { [weak self] in
-            let fresh = HistoryStore.list(in: dir)
+            var fresh = HistoryStore.list(in: dir)
             guard !Task.isCancelled else { return }
             await MainActor.run { [weak self] in
                 // A cancelled scan must not repopulate the list after the window closed.
                 guard let self, !Task.isCancelled else { return }
                 self.historyLoadTask = nil
                 self.hasLoadedHistory = true
+                if !self.pendingSavedEntries.isEmpty {
+                    let pending = self.pendingSavedEntries
+                    self.pendingSavedEntries.removeAll(keepingCapacity: false)
+                    for entry in pending {
+                        Self.insertOrdered(entry, into: &fresh)
+                    }
+                    self.lastHistoryMtime = HistoryStore.directoryModificationDate(in: dir)
+                }
                 if self.entries != fresh {
                     self.entries = fresh
                 }
@@ -171,13 +180,20 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
         }
     }
 
-    /// Prepends a freshly saved entry in O(1) without rescanning the history directory.
-    /// Does nothing if the History window isn't open (keeping idle RAM flat).
+    private static func insertOrdered(_ entry: HistoryEntry, into list: inout [HistoryEntry]) {
+        guard !list.contains(where: { $0.id == entry.id }) else { return }
+        let idx = list.firstIndex(where: { $0.id < entry.id }) ?? list.endIndex
+        list.insert(entry, at: idx)
+    }
+
+    /// Inserts a freshly saved entry in descending `id` order without rescanning the history
+    /// directory. Queues behind an in-flight scan, and does nothing while the History window is closed.
     func insertSavedEntry(_ entry: HistoryEntry) {
-        guard hasLoadedHistory else { return }
-        lastHistoryMtime = HistoryStore.directoryModificationDate()
-        if !entries.contains(where: { $0.id == entry.id }) {
-            entries.insert(entry, at: 0)
+        if hasLoadedHistory {
+            lastHistoryMtime = HistoryStore.directoryModificationDate()
+            Self.insertOrdered(entry, into: &entries)
+        } else if historyLoadTask != nil {
+            pendingSavedEntries.append(entry)
         }
     }
 
@@ -185,6 +201,7 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     func releaseHistoryCache() {
         historyLoadTask?.cancel()
         historyLoadTask = nil
+        pendingSavedEntries.removeAll(keepingCapacity: false)
         player?.stop()
         player = nil
         playingID = nil
@@ -212,7 +229,7 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
         if launchAtLogin != login { launchAtLogin = login }
         onRefreshDevices()
         if hasMicrophone && hasAccessibility {
-            stopPermissionPolling()
+            stopPermissionTimer()
         }
     }
 
@@ -231,15 +248,19 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
                 if self.hasAccessibility != ax { self.hasAccessibility = ax }
                 if self.hasMicrophone != mic { self.hasMicrophone = mic }
                 if self.hasMicrophone && self.hasAccessibility {
-                    self.stopPermissionPolling()
+                    self.stopPermissionTimer()
                 }
             }
         }
     }
 
-    func stopPermissionPolling() {
+    private func stopPermissionTimer() {
         permissionTimer?.invalidate()
         permissionTimer = nil
+    }
+
+    func stopPermissionPolling() {
+        stopPermissionTimer()
         stopShortcutRecording()
     }
 

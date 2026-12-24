@@ -152,6 +152,25 @@ public sealed class IpcClient : IDisposable
     public Task SendDeleteHistoryAsync(string id) =>
         SendObjectAsync(new { type = "delete_history", id });
 
+    /// Has yap.exe write the recording to `destPath` as a standard WAV that any player opens.
+    public Task SendExportAudioAsync(string id, string destPath) =>
+        SendObjectAsync(new { type = "export_audio", id, dest_path = destPath });
+
+    public Task SendDownloadModelAsync(string id, bool selectWhenReady) =>
+        SendObjectAsync(new { type = "download_model", id, select_when_ready = selectWhenReady });
+
+    public Task SendCancelModelDownloadAsync(string id) =>
+        SendObjectAsync(new { type = "cancel_model_download", id });
+
+    public Task SendDeleteModelAsync(string id) =>
+        SendObjectAsync(new { type = "delete_model", id });
+
+    public Task SendCancelCleanupDownloadAsync() =>
+        SendRawAsync("{\"type\":\"cancel_cleanup_download\"}");
+
+    public Task SendDeleteCleanupModelAsync() =>
+        SendRawAsync("{\"type\":\"delete_cleanup_model\"}");
+
     public Task SendCheckUpdatesAsync() =>
         SendRawAsync("{\"type\":\"check_updates\"}");
 

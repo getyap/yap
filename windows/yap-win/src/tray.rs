@@ -37,6 +37,7 @@ const IDM_HISTORY: u32 = 1020;
 const IDM_SETTINGS: u32 = 1021;
 const IDM_CHECK_UPDATES: u32 = 1022;
 const IDM_QUIT: u32 = 1023;
+const IDM_MODELS: u32 = 1024;
 const IDM_MIC_BASE: u32 = 2000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,6 +47,7 @@ pub enum TrayAction {
     SelectMic(Option<String>),
     OpenSettings,
     OpenHistory,
+    OpenModels,
     CheckForUpdates,
     Quit,
 }
@@ -415,6 +417,7 @@ unsafe fn show_context_menu(hwnd: HWND, ctx: &TrayContext) {
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
 
     append_str(menu, MF_STRING, IDM_HISTORY as usize, "History\u{2026}");
+    append_str(menu, MF_STRING, IDM_MODELS as usize, "Models\u{2026}");
     append_str(menu, MF_STRING, IDM_SETTINGS as usize, "Settings\u{2026}");
     append_str(
         menu,
@@ -447,6 +450,7 @@ unsafe fn show_context_menu(hwnd: HWND, ctx: &TrayContext) {
         IDM_PASTE_LAST => (ctx.on_action)(TrayAction::PasteLast),
         IDM_MIC_AUTO => (ctx.on_action)(TrayAction::SelectMic(None)),
         IDM_HISTORY => (ctx.on_action)(TrayAction::OpenHistory),
+        IDM_MODELS => (ctx.on_action)(TrayAction::OpenModels),
         IDM_SETTINGS => (ctx.on_action)(TrayAction::OpenSettings),
         IDM_CHECK_UPDATES => (ctx.on_action)(TrayAction::CheckForUpdates),
         IDM_QUIT => (ctx.on_action)(TrayAction::Quit),

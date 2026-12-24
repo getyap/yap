@@ -1,11 +1,16 @@
 using System.Collections.ObjectModel;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using Microsoft.UI.Composition.SystemBackdrops;
-using Microsoft.UI.Text;
+using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Windows.Foundation;
+using Windows.Storage.Pickers;
+using Windows.System;
+using Windows.UI.Core;
 
 namespace YapUI;
 
@@ -27,12 +32,16 @@ public sealed partial class MainWindow : Window
     private bool _hasDevicesHash;
     private readonly ObservableCollection<HistoryRowItem> _historyRows = [];
     private readonly Dictionary<string, HistoryRowItem> _entryRowsById = [];
+    /// Each entry's text prepared for fuzzy matching, so a keystroke only runs the alignment.
+    private readonly Dictionary<string, FuzzyCandidate> _searchCandidates = [];
+    private bool _modalOpen;
 
     public MainWindow(IpcClient ipc, string initialTab)
     {
         _ipc = ipc;
         InitializeComponent();
         HistoryListView.ItemsSource = _historyRows;
+        ModelsList.ItemsSource = _modelRows;
         Activated += (_, e) =>
         {
             if (e.WindowActivationState == WindowActivationState.Deactivated)
@@ -54,6 +63,7 @@ public sealed partial class MainWindow : Window
         // Work around WinUI 3 SelectorBarItem getting stuck in its pressed/muted visual state
         // when the user presses down on a tab and drags the pointer outside before releasing.
         AttachSelectorBarPointerWorkaround(TabHistory);
+        AttachSelectorBarPointerWorkaround(TabModels);
         AttachSelectorBarPointerWorkaround(TabSettings);
         AttachSelectorBarPointerWorkaround(TabAbout);
 
@@ -128,6 +138,7 @@ public sealed partial class MainWindow : Window
     {
         var item = tab switch
         {
+            "models" => TabModels,
             "settings" => TabSettings,
             "about" => TabAbout,
             _ => TabHistory
@@ -143,11 +154,8 @@ public sealed partial class MainWindow : Window
         _suppressEvents = true;
         try
         {
-            // History empty hint
-            var primary = state.Config.PushToTalk?.DisplayString()
-                ?? state.Config.HandsFree?.DisplayString()
-                ?? "Right Ctrl";
-            HistoryEmptyHint.Text = $"Hold {primary} and speak — your dictations will appear here.";
+            if (_historyRows.Count == 0)
+                UpdateHistoryEmptyState();
 
             // Shortcuts
             UpdateShortcutButtons();
@@ -178,20 +186,15 @@ public sealed partial class MainWindow : Window
             // Toggles
             MuteToggle.IsOn = state.Config.MuteMediaWhileDictating;
             SoundsToggle.IsOn = state.Config.SoundEffectsEnabled;
-            CleanupToggle.IsOn = state.Config.CleanupEnabled;
-            CleanupToggle.IsEnabled = state.CleanupStatus != "downloading";
-            CleanupDescription.Text = state.CleanupStatus switch
-            {
-                "downloading" => "Downloading cleanup model…",
-                "" => "Removes English fillers and keeps spoken corrections locally after transcription. One-time 27 MB download.",
-                _ => state.CleanupStatus
-            };
             SmartContextToggle.IsOn = state.Config.SmartContextFormatting;
             AutostartToggle.IsOn = state.LaunchAtLogin;
             ConfirmDeleteToggle.IsOn = state.Config.ConfirmDelete;
 
+            ApplyModels();
+            ApplyCleanup();
+
             // About & updates
-            AboutVersionText.Text = $"Version {state.Version}";
+            AboutVersionText.Text = $"Version {state.Version}".TrimEnd();
             ApplyUpdateState(state.UpdateState);
         }
         finally
@@ -219,11 +222,13 @@ public sealed partial class MainWindow : Window
         var tag = (sender.SelectedItem?.Tag as string) ?? "history";
 
         HistoryPanel.Visibility = tag == "history" ? Visibility.Visible : Visibility.Collapsed;
+        ModelsPanel.Visibility = tag == "models" ? Visibility.Visible : Visibility.Collapsed;
         SettingsPanel.Visibility = tag == "settings" ? Visibility.Visible : Visibility.Collapsed;
         AboutPanel.Visibility = tag == "about" ? Visibility.Visible : Visibility.Collapsed;
 
         TitleBarText.Text = tag switch
         {
+            "models" => "Yap — Models",
             "settings" => "Yap — Settings",
             "about" => "Yap — About",
             _ => "Yap — History"
@@ -283,22 +288,71 @@ public sealed partial class MainWindow : Window
     private static RowKey KeyOf(HistoryRowItem item) =>
         new(item.IsHeader, item.IsHeader ? item.DayTitle : item.Entry?.Id ?? "");
 
+    /// Entries matching the search, still newest first, and where each transcript matched.
+    private List<IpcHistoryEntry> FilterHistory(out Dictionary<string, FuzzyMatch>? matches)
+    {
+        matches = null;
+        if (_searchQuery.Length == 0) return _state.History;
+
+        var query = new FuzzyQuery(_searchQuery);
+        bool mayMatchTime = FuzzySearch.IsTimeQuery(_searchQuery);
+        var filtered = new List<IpcHistoryEntry>();
+        matches = [];
+        foreach (var entry in _state.History)
+        {
+            if (!_searchCandidates.TryGetValue(entry.Id, out var candidate) || candidate.Text != entry.Text)
+                _searchCandidates[entry.Id] = candidate = new FuzzyCandidate(entry.Text);
+
+            if (FuzzySearch.Match(query, candidate) is { } match)
+            {
+                matches[entry.Id] = match;
+                filtered.Add(entry);
+            }
+            else if (mayMatchTime && entry.TimeString.Contains(_searchQuery, StringComparison.Ordinal))
+            {
+                filtered.Add(entry);
+            }
+        }
+
+        // Every live entry has a candidate by now, so any surplus belongs to deleted entries.
+        if (_searchCandidates.Count > _state.History.Count)
+        {
+            var live = _state.History.Select(e => e.Id).ToHashSet();
+            foreach (var id in _searchCandidates.Keys.Where(id => !live.Contains(id)).ToList())
+                _searchCandidates.Remove(id);
+        }
+        return filtered;
+    }
+
+    private void UpdateHistoryEmptyState()
+    {
+        if (_searchQuery.Length > 0 && _state.History.Count > 0)
+        {
+            HistoryEmptyIcon.Glyph = "\uE721";
+            HistoryEmptyTitle.Text = "No matching transcriptions";
+            HistoryEmptyHint.Text = "Try a different search.";
+            return;
+        }
+        var primary = _state.Config.PushToTalk?.DisplayString()
+            ?? _state.Config.HandsFree?.DisplayString()
+            ?? "Right Ctrl";
+        HistoryEmptyIcon.Glyph = "\uE720";
+        HistoryEmptyTitle.Text = "No transcriptions yet";
+        HistoryEmptyHint.Text = $"Hold {primary} and speak — your dictations will appear here.";
+    }
+
     private void RebuildHistoryList(ulong historyHash)
     {
         _lastHistoryHash = historyHash;
         _hasHistoryHash = true;
 
-        var filtered = string.IsNullOrEmpty(_searchQuery)
-            ? _state.History
-            : _state.History.Where(e =>
-                e.Text.Contains(_searchQuery, StringComparison.OrdinalIgnoreCase) ||
-                e.DayName.Contains(_searchQuery, StringComparison.OrdinalIgnoreCase) ||
-                e.TimeString.Contains(_searchQuery, StringComparison.OrdinalIgnoreCase)).ToList();
+        var filtered = FilterHistory(out var matches);
 
         if (filtered.Count == 0)
         {
             _historyRows.Clear();
             _entryRowsById.Clear();
+            UpdateHistoryEmptyState();
             HistoryEmptyState.Visibility = Visibility.Visible;
             return;
         }
@@ -308,6 +362,7 @@ public sealed partial class MainWindow : Window
         string? lastDay = null;
         foreach (var entry in filtered)
         {
+            var match = matches?.GetValueOrDefault(entry.Id);
             if (entry.DayName != lastDay)
             {
                 lastDay = entry.DayName;
@@ -322,6 +377,7 @@ public sealed partial class MainWindow : Window
             {
                 existing.IsCopied = _copiedId == entry.Id;
                 existing.IsPlaying = _state.PlayingId == entry.Id;
+                existing.Match = match;
                 desired.Add(existing);
             }
             else
@@ -329,7 +385,8 @@ public sealed partial class MainWindow : Window
                 desired.Add(HistoryRowItem.FromEntry(
                     entry,
                     isCopied: _copiedId == entry.Id,
-                    isPlaying: _state.PlayingId == entry.Id));
+                    isPlaying: _state.PlayingId == entry.Id,
+                    match));
             }
         }
 
@@ -394,9 +451,8 @@ public sealed partial class MainWindow : Window
             newRow.IsCopied = true;
     }
 
-    private async void HistoryCopyBtn_Click(object sender, RoutedEventArgs e)
+    private async Task CopyEntryAsync(IpcHistoryEntry entry)
     {
-        if (sender is not FrameworkElement { Tag: HistoryRowItem { Entry: { } entry } }) return;
         await _ipc.SendCopyTextAsync(entry.Text);
         SetCopiedRowState(entry.Id);
         await Task.Delay(1200);
@@ -404,61 +460,272 @@ public sealed partial class MainWindow : Window
             SetCopiedRowState(null);
     }
 
-    private async void HistoryPlayBtn_Click(object sender, RoutedEventArgs e)
+    private Task TogglePlaybackAsync(IpcHistoryEntry entry)
     {
-        if (sender is not FrameworkElement { Tag: HistoryRowItem { Entry: { } entry } }) return;
         if (_state.PlayingId == entry.Id)
-            await _ipc.SendStopAudioAsync();
-        else if (entry.HasAudio)
-            await _ipc.SendPlayAudioAsync(entry.AudioPath);
+            return _ipc.SendStopAudioAsync();
+        return entry.HasAudio ? _ipc.SendPlayAudioAsync(entry.AudioPath) : Task.CompletedTask;
+    }
+
+    private static void ShowInExplorer(IpcHistoryEntry entry)
+    {
+        if (!entry.HasAudio) return;
+        try { Process.Start("explorer.exe", $"/select,\"{entry.AudioPath}\""); } catch { }
+    }
+
+    private async Task SaveRecordingAsync(IpcHistoryEntry entry)
+    {
+        if (!entry.HasAudio || _modalOpen) return;
+        _modalOpen = true;
+        try
+        {
+            var picker = new FileSavePicker
+            {
+                SuggestedStartLocation = PickerLocationId.DocumentsLibrary,
+                // The picker appends the extension of the chosen file type.
+                SuggestedFileName = entry.Id
+            };
+            picker.FileTypeChoices.Add("WAV audio", new List<string> { ".wav" });
+            WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
+            var file = await picker.PickSaveFileAsync();
+            if (!string.IsNullOrEmpty(file?.Path))
+                await _ipc.SendExportAudioAsync(entry.Id, file.Path);
+        }
+        catch (COMException)
+        {
+            // The system file dialog couldn't open, for example when running as administrator.
+        }
+        finally
+        {
+            _modalOpen = false;
+        }
+    }
+
+    private void HistoryCopyBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: HistoryRowItem { Entry: { } entry } })
+            _ = CopyEntryAsync(entry);
+    }
+
+    private void HistoryPlayBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: HistoryRowItem { Entry: { } entry } })
+            _ = TogglePlaybackAsync(entry);
     }
 
     private void HistoryMoreBtn_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is not FrameworkElement { Tag: HistoryRowItem { Entry: { } entry } } anchor) return;
-
-        var flyout = new MenuFlyout();
-
-        var copyItem = new MenuFlyoutItem { Text = "Copy text", Icon = new FontIcon { Glyph = "\uE8C8" } };
-        copyItem.Click += async (_, _) => await _ipc.SendCopyTextAsync(entry.Text);
-        flyout.Items.Add(copyItem);
-
-        var revealItem = new MenuFlyoutItem
-        {
-            Text = "Reveal in Explorer",
-            Icon = new FontIcon { Glyph = "\uE838" },
-            IsEnabled = entry.HasAudio
-        };
-        revealItem.Click += (_, _) =>
-        {
-            if (entry.HasAudio)
-            {
-                try { Process.Start("explorer.exe", $"/select,\"{entry.AudioPath}\""); } catch { }
-            }
-        };
-        flyout.Items.Add(revealItem);
-        flyout.Items.Add(new MenuFlyoutSeparator());
-
-        var deleteItem = new MenuFlyoutItem { Text = "Delete", Icon = new FontIcon { Glyph = "\uE74D" } };
-        deleteItem.Click += async (_, _) => await ConfirmAndDeleteAsync(entry);
-        flyout.Items.Add(deleteItem);
-
-        flyout.ShowAt(anchor);
+        if (sender is FrameworkElement { Tag: HistoryRowItem { Entry: { } entry } } anchor)
+            CreateEntryMenu(entry).ShowAt(anchor);
     }
+
+    /// Shared by a row's "…" button and its right-click menu.
+    private MenuFlyout CreateEntryMenu(IpcHistoryEntry entry)
+    {
+        bool isPlaying = _state.PlayingId == entry.Id;
+        var flyout = new MenuFlyout();
+        AddMenuItem(flyout, "Copy", "\uE8C8", () => _ = CopyEntryAsync(entry), "Ctrl+C");
+        AddMenuItem(flyout, isPlaying ? "Stop" : "Play", isPlaying ? "\uE71A" : "\uE768",
+            () => _ = TogglePlaybackAsync(entry), "Space", isPlaying || entry.HasAudio);
+        flyout.Items.Add(new MenuFlyoutSeparator());
+        AddMenuItem(flyout, "Save Recording As…", "\uE792", () => _ = SaveRecordingAsync(entry), "Ctrl+S", entry.HasAudio);
+        AddMenuItem(flyout, "Show in Explorer", "\uE838", () => ShowInExplorer(entry), "Enter", entry.HasAudio);
+        flyout.Items.Add(new MenuFlyoutSeparator());
+        AddMenuItem(flyout, "Delete", "\uE74D", () => _ = ConfirmAndDeleteAsync(entry), "Del");
+        return flyout;
+    }
+
+    private static void AddMenuItem(
+        MenuFlyout flyout, string text, string glyph, Action action, string shortcut = "", bool isEnabled = true)
+    {
+        var item = new MenuFlyoutItem
+        {
+            Text = text,
+            Icon = new FontIcon { Glyph = glyph },
+            IsEnabled = isEnabled,
+            KeyboardAcceleratorTextOverride = shortcut
+        };
+        item.Click += (_, _) => action();
+        flyout.Items.Add(item);
+    }
+
+    // ── History Tab: Selection, keyboard & context menu ──────────────────────
+
+    private void HistoryListView_ContainerContentChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
+    {
+        // Containers are recycled between headers and entries, so always set this both ways.
+        args.ItemContainer.IsHitTestVisible = args.Item is not HistoryRowItem { IsHeader: true };
+    }
+
+    /// Day headers never take focus: hand it to the entry below, which every header has.
+    private void HistoryListView_GettingFocus(UIElement sender, GettingFocusEventArgs args)
+    {
+        if (args.NewFocusedElement is ListViewItem { Content: HistoryRowItem { IsHeader: true } header }
+            && HistoryListView.ContainerFromIndex(_historyRows.IndexOf(header) + 1) is ListViewItem entry)
+        {
+            args.TrySetNewFocusedElement(entry);
+        }
+    }
+
+    /// Page Up and Page Down can land on a day header; move on to its first entry.
+    private void HistoryListView_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (HistoryListView.SelectedItem is not HistoryRowItem { IsHeader: true } header) return;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (ReferenceEquals(HistoryListView.SelectedItem, header))
+                SelectHistoryRow(_historyRows.IndexOf(header) + 1);
+        });
+    }
+
+    private void HistoryListView_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        // A focused Copy/Play/… button keeps Space and Enter, and its row is the one acted on.
+        var focusedButton = FocusManager.GetFocusedElement(HistoryListView.XamlRoot) as Button;
+        var row = focusedButton?.Tag as HistoryRowItem ?? HistoryListView.SelectedItem as HistoryRowItem;
+
+        bool ctrl = IsKeyDown(VirtualKey.Control);
+        if (IsKeyDown(VirtualKey.Menu) || IsKeyDown(VirtualKey.Shift)) return;
+        if (!ctrl)
+        {
+            switch (e.Key)
+            {
+                case VirtualKey.Up:
+                    MoveHistorySelection(row, -1);
+                    e.Handled = true;
+                    return;
+                case VirtualKey.Down:
+                    MoveHistorySelection(row, 1);
+                    e.Handled = true;
+                    return;
+                case VirtualKey.Home:
+                    SelectHistoryRow(FindEntryRow(0, 1));
+                    e.Handled = true;
+                    return;
+                case VirtualKey.End:
+                    SelectHistoryRow(FindEntryRow(_historyRows.Count - 1, -1));
+                    e.Handled = true;
+                    return;
+            }
+        }
+
+        if (row?.Entry is not { } entry) return;
+        Action? action = (ctrl, e.Key) switch
+        {
+            (true, VirtualKey.C) => () => _ = CopyEntryAsync(entry),
+            (true, VirtualKey.S) => () => _ = SaveRecordingAsync(entry),
+            (false, VirtualKey.Space) when focusedButton is null => () => _ = TogglePlaybackAsync(entry),
+            (false, VirtualKey.Enter) when focusedButton is null => () => ShowInExplorer(entry),
+            (false, VirtualKey.Delete) => () => _ = ConfirmAndDeleteAsync(entry),
+            _ => null
+        };
+        if (action is null) return;
+        e.Handled = true;
+        // Holding a key down must not toggle playback or delete one entry after another.
+        if (!e.KeyStatus.WasKeyDown)
+            action();
+    }
+
+    private static bool IsKeyDown(VirtualKey key) =>
+        InputKeyboardSource.GetKeyStateForCurrentThread(key).HasFlag(CoreVirtualKeyStates.Down);
+
+    private void MoveHistorySelection(HistoryRowItem? from, int step)
+    {
+        int index = from is null ? -1 : _historyRows.IndexOf(from);
+        // Nothing selected yet: start at the first entry on screen instead of jumping to the top.
+        int target = index >= 0
+            ? FindEntryRow(index + step, step)
+            : FindEntryRow((HistoryListView.ItemsPanelRoot as ItemsStackPanel)?.FirstVisibleIndex ?? 0, 1);
+        SelectHistoryRow(target);
+    }
+
+    /// The first entry at or after `index` in the direction of `step`, skipping day headers, or -1.
+    private int FindEntryRow(int index, int step)
+    {
+        for (; index >= 0 && index < _historyRows.Count; index += step)
+        {
+            if (!_historyRows[index].IsHeader) return index;
+        }
+        return -1;
+    }
+
+    private void SelectHistoryRow(int index)
+    {
+        if (index < 0 || index >= _historyRows.Count) return;
+        HistoryListView.SelectedIndex = index;
+        // Bring the day header along with its first entry.
+        if (index > 0 && _historyRows[index - 1].IsHeader)
+            HistoryListView.ScrollIntoView(_historyRows[index - 1]);
+        HistoryListView.ScrollIntoView(_historyRows[index]);
+        // Focus follows, but the container may only exist after the scroll is laid out.
+        HistoryListView.UpdateLayout();
+        (HistoryListView.ContainerFromIndex(index) as ListViewItem)?.Focus(FocusState.Keyboard);
+    }
+
+    /// The list item an input event happened in, and whether it was on one of the row's buttons.
+    private static (ListViewItem? Container, bool OnButton) FindRow(object source)
+    {
+        bool onButton = false;
+        for (var element = source as DependencyObject; element is not null; element = VisualTreeHelper.GetParent(element))
+        {
+            if (element is ListViewItem container) return (container, onButton);
+            onButton |= element is Button;
+        }
+        return (null, onButton);
+    }
+
+    private void HistoryListView_DoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
+    {
+        if (FindRow(e.OriginalSource) is (ListViewItem { Content: HistoryRowItem { Entry: { } entry } }, false))
+            _ = CopyEntryAsync(entry);
+    }
+
+    /// Right-click, long-press, Shift+F10 and the Menu key.
+    private void HistoryListView_ContextRequested(UIElement sender, ContextRequestedEventArgs args)
+    {
+        var (container, _) = FindRow(args.OriginalSource);
+        if (container?.Content is not HistoryRowItem { Entry: { } entry } row) return;
+        args.Handled = true;
+        HistoryListView.SelectedItem = row;
+
+        var flyout = CreateEntryMenu(entry);
+        if (args.TryGetPosition(container, out Point position))
+            flyout.ShowAt(container, position);
+        else
+            flyout.ShowAt(container);
+    }
+
+    // ── Dialogs ──────────────────────────────────────────────────────────────
 
     private async Task ConfirmAndDeleteAsync(IpcHistoryEntry entry)
     {
-        if (!_state.Config.ConfirmDelete)
+        if (_state.Config.ConfirmDelete)
         {
-            await _ipc.SendDeleteHistoryAsync(entry.Id);
-            return;
-        }
+            var dontAskAgain = new CheckBox { Content = "Don't ask again" };
+            var content = new StackPanel { Spacing = 12 };
+            content.Children.Add(new TextBlock
+            {
+                Text = "This permanently removes the saved transcript and audio clip.",
+                TextWrapping = TextWrapping.Wrap
+            });
+            content.Children.Add(dontAskAgain);
 
+            if (!await ConfirmDestructiveAsync("Delete transcription?", content)) return;
+            if (dontAskAgain.IsChecked == true)
+                await UpdateConfig(cfg => cfg.ConfirmDelete = false);
+        }
+        await _ipc.SendDeleteHistoryAsync(entry.Id);
+    }
+
+    /// Asks before deleting something. False if cancelled, or if another dialog is already open.
+    private async Task<bool> ConfirmDestructiveAsync(string title, object content)
+    {
+        if (_modalOpen) return false;
         var dlg = new ContentDialog
         {
             XamlRoot = RootGrid.XamlRoot,
-            Title = "Delete transcription?",
-            Content = "This permanently removes the saved transcript and audio clip.",
+            Title = title,
+            Content = content,
             PrimaryButtonText = "Delete",
             CloseButtonText = "Cancel",
             DefaultButton = ContentDialogButton.None,
@@ -484,11 +751,24 @@ public sealed partial class MainWindow : Window
         dlg.Resources["AccentButtonBorderBrushPointerOver"] = subtleRim;
         dlg.Resources["AccentButtonBorderBrushPressed"] = subtleRim;
 
-        var result = await dlg.ShowAsync();
-        if (result == ContentDialogResult.Primary)
+        _modalOpen = true;
+        try
         {
-            await _ipc.SendDeleteHistoryAsync(entry.Id);
+            return await dlg.ShowAsync() == ContentDialogResult.Primary;
         }
+        finally
+        {
+            _modalOpen = false;
+        }
+    }
+
+    /// Changes a copy of the settings, keeps it as the current one and sends it to yap.exe.
+    private Task UpdateConfig(Action<AppConfig> change)
+    {
+        var cfg = _state.Config.Clone();
+        change(cfg);
+        _state.Config = cfg;
+        return _ipc.SendConfigAsync(cfg);
     }
 
     // ── Settings Tab: Shortcuts ──────────────────────────────────────────────
@@ -578,15 +858,15 @@ public sealed partial class MainWindow : Window
         var target = _capturingTarget;
         if (target is null) return;
 
-        var cfg = _state.Config.Clone();
-        switch (target.Value)
+        _ = UpdateConfig(cfg =>
         {
-            case ShortcutTarget.PushToTalk: cfg.PushToTalk = binding; break;
-            case ShortcutTarget.HandsFree: cfg.HandsFree = binding; break;
-            case ShortcutTarget.PasteLast: cfg.PasteLast = binding; break;
-        }
-        _state.Config = cfg;
-        _ = _ipc.SendConfigAsync(cfg);
+            switch (target.Value)
+            {
+                case ShortcutTarget.PushToTalk: cfg.PushToTalk = binding; break;
+                case ShortcutTarget.HandsFree: cfg.HandsFree = binding; break;
+                case ShortcutTarget.PasteLast: cfg.PasteLast = binding; break;
+            }
+        });
         StopShortcutCapture();
     }
 
@@ -594,35 +874,23 @@ public sealed partial class MainWindow : Window
     private void HfShortcutBtn_Click(object sender, RoutedEventArgs e) => BeginShortcutCapture(ShortcutTarget.HandsFree);
     private void PasteShortcutBtn_Click(object sender, RoutedEventArgs e) => BeginShortcutCapture(ShortcutTarget.PasteLast);
 
-    private void PttClearBtn_Click(object sender, RoutedEventArgs e)
+    private void SetShortcut(Action<AppConfig> change)
     {
         StopShortcutCapture();
-        var cfg = _state.Config.Clone();
-        cfg.PushToTalk = null;
-        _state.Config = cfg;
+        _ = UpdateConfig(change);
         UpdateShortcutButtons();
-        _ = _ipc.SendConfigAsync(cfg);
     }
 
-    private void HfClearBtn_Click(object sender, RoutedEventArgs e)
-    {
-        StopShortcutCapture();
-        var cfg = _state.Config.Clone();
-        cfg.HandsFree = null;
-        _state.Config = cfg;
-        UpdateShortcutButtons();
-        _ = _ipc.SendConfigAsync(cfg);
-    }
-
-    private void PasteResetBtn_Click(object sender, RoutedEventArgs e)
-    {
-        StopShortcutCapture();
-        var cfg = _state.Config.Clone();
-        cfg.PasteLast = ShortcutBinding.DefaultPasteLast();
-        _state.Config = cfg;
-        UpdateShortcutButtons();
-        _ = _ipc.SendConfigAsync(cfg);
-    }
+    private void PttResetBtn_Click(object sender, RoutedEventArgs e) =>
+        SetShortcut(cfg => cfg.PushToTalk = ShortcutBinding.DefaultPushToTalk());
+    private void PttClearBtn_Click(object sender, RoutedEventArgs e) =>
+        SetShortcut(cfg => cfg.PushToTalk = null);
+    private void HfResetBtn_Click(object sender, RoutedEventArgs e) =>
+        SetShortcut(cfg => cfg.HandsFree = ShortcutBinding.DefaultHandsFree());
+    private void HfClearBtn_Click(object sender, RoutedEventArgs e) =>
+        SetShortcut(cfg => cfg.HandsFree = null);
+    private void PasteResetBtn_Click(object sender, RoutedEventArgs e) =>
+        SetShortcut(cfg => cfg.PasteLast = ShortcutBinding.DefaultPasteLast());
 
     // ── Settings Tab: Audio & Toggles ────────────────────────────────────────
 
@@ -631,10 +899,7 @@ public sealed partial class MainWindow : Window
         if (_suppressEvents) return;
         if (MicComboBox.SelectedItem is not ComboBoxItem item) return;
         var id = item.Tag as string;
-        var cfg = _state.Config.Clone();
-        cfg.SelectedMicId = string.IsNullOrEmpty(id) ? null : id;
-        _state.Config = cfg;
-        _ = _ipc.SendConfigAsync(cfg);
+        _ = UpdateConfig(cfg => cfg.SelectedMicId = string.IsNullOrEmpty(id) ? null : id);
     }
 
     private void RefreshMics_Click(object sender, RoutedEventArgs e) => _ = _ipc.SendRefreshDevicesAsync();
@@ -642,37 +907,19 @@ public sealed partial class MainWindow : Window
     private void MuteToggle_Toggled(object sender, RoutedEventArgs e)
     {
         if (_suppressEvents) return;
-        var cfg = _state.Config.Clone();
-        cfg.MuteMediaWhileDictating = MuteToggle.IsOn;
-        _state.Config = cfg;
-        _ = _ipc.SendConfigAsync(cfg);
+        _ = UpdateConfig(cfg => cfg.MuteMediaWhileDictating = MuteToggle.IsOn);
     }
 
     private void SoundsToggle_Toggled(object sender, RoutedEventArgs e)
     {
         if (_suppressEvents) return;
-        var cfg = _state.Config.Clone();
-        cfg.SoundEffectsEnabled = SoundsToggle.IsOn;
-        _state.Config = cfg;
-        _ = _ipc.SendConfigAsync(cfg);
-    }
-
-    private void CleanupToggle_Toggled(object sender, RoutedEventArgs e)
-    {
-        if (_suppressEvents) return;
-        var cfg = _state.Config.Clone();
-        cfg.CleanupEnabled = CleanupToggle.IsOn;
-        _state.Config = cfg;
-        _ = _ipc.SendConfigAsync(cfg);
+        _ = UpdateConfig(cfg => cfg.SoundEffectsEnabled = SoundsToggle.IsOn);
     }
 
     private void SmartContextToggle_Toggled(object sender, RoutedEventArgs e)
     {
         if (_suppressEvents) return;
-        var cfg = _state.Config.Clone();
-        cfg.SmartContextFormatting = SmartContextToggle.IsOn;
-        _state.Config = cfg;
-        _ = _ipc.SendConfigAsync(cfg);
+        _ = UpdateConfig(cfg => cfg.SmartContextFormatting = SmartContextToggle.IsOn);
     }
 
     private void AutostartToggle_Toggled(object sender, RoutedEventArgs e)
@@ -685,10 +932,7 @@ public sealed partial class MainWindow : Window
     private void ConfirmDeleteToggle_Toggled(object sender, RoutedEventArgs e)
     {
         if (_suppressEvents) return;
-        var cfg = _state.Config.Clone();
-        cfg.ConfirmDelete = ConfirmDeleteToggle.IsOn;
-        _state.Config = cfg;
-        _ = _ipc.SendConfigAsync(cfg);
+        _ = UpdateConfig(cfg => cfg.ConfirmDelete = ConfirmDeleteToggle.IsOn);
     }
 
     // ── About Tab: Updates & Links ───────────────────────────────────────────
@@ -734,17 +978,8 @@ public sealed partial class MainWindow : Window
     private void CheckUpdatesBtn_Click(object sender, RoutedEventArgs e) => _ = _ipc.SendCheckUpdatesAsync();
     private void InstallUpdateBtn_Click(object sender, RoutedEventArgs e) => _ = _ipc.SendInstallUpdateAsync();
 
-    private static void OpenUrl(string url)
-    {
-        try
-        {
-            Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true });
-        }
-        catch { }
-    }
-
-    private void WebsiteBtn_Click(object sender, RoutedEventArgs e) => OpenUrl("https://yap.mohiwalla.com");
-    private void GitHubBtn_Click(object sender, RoutedEventArgs e) => OpenUrl("https://github.com/getyap/yap");
-    private void ReleasesBtn_Click(object sender, RoutedEventArgs e) => OpenUrl("https://github.com/getyap/yap/releases");
-    private void LicenseBtn_Click(object sender, RoutedEventArgs e) => OpenUrl("https://github.com/getyap/yap/blob/main/LICENSE");
+    private void WebsiteBtn_Click(object sender, RoutedEventArgs e) => WindowHelpers.OpenUrl("https://yap.mohiwalla.com");
+    private void GitHubBtn_Click(object sender, RoutedEventArgs e) => WindowHelpers.OpenUrl("https://github.com/getyap/yap");
+    private void ReleasesBtn_Click(object sender, RoutedEventArgs e) => WindowHelpers.OpenUrl("https://github.com/getyap/yap/releases");
+    private void LicenseBtn_Click(object sender, RoutedEventArgs e) => WindowHelpers.OpenUrl("https://github.com/getyap/yap/blob/main/LICENSE");
 }

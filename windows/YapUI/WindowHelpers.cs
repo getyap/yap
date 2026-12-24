@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Microsoft.UI;
 using Microsoft.UI.Windowing;
@@ -82,7 +83,8 @@ internal static class WindowHelpers
         // Scale logical dimensions by monitor DPI so sizing looks crisp on 100%/125%/150%/200% screens.
         double scale = GetDpiScale(hwnd);
         int pxW = (int)Math.Round(logicalWidth * scale);
-        int pxH = (int)Math.Round(logicalHeight * scale);
+        // Never taller than the screen, so footer buttons stay reachable; the content scrolls.
+        int pxH = Math.Min((int)Math.Round(logicalHeight * scale), workArea.Height);
         int x = workArea.X + Math.Max(0, (workArea.Width - pxW) / 2);
         int y = workArea.Y + Math.Max(0, (workArea.Height - pxH) / 2);
 
@@ -105,6 +107,16 @@ internal static class WindowHelpers
         }
         SetForegroundWindow(hwnd);
         window.Activate();
+    }
+
+    /// Opens a web page or an `ms-settings:` page with its default app.
+    public static void OpenUrl(string url)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true });
+        }
+        catch { }
     }
 
     public static BitmapImage? LoadAppLogo()

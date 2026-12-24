@@ -6,19 +6,25 @@ mod app_state;
 mod audio;
 #[cfg(windows)]
 mod clipboard;
+// Modules marked `any(windows, test)` are free of Win32 calls, so their tests run on every platform.
+#[cfg(any(windows, test))]
+mod downloads;
 #[cfg(windows)]
 mod hud;
 #[cfg(windows)]
 mod log;
+#[cfg(any(windows, test))]
+mod recordings;
 #[cfg(windows)]
 mod shortcuts;
 #[cfg(windows)]
 mod tray;
 #[cfg(windows)]
 mod ui_ipc;
-// Free of Win32 calls, so its tests run on every platform.
 #[cfg(any(windows, test))]
 mod ui_link;
+#[cfg(any(windows, test))]
+mod ui_proto;
 #[cfg(windows)]
 mod ui_window;
 #[cfg(windows)]
@@ -234,6 +240,11 @@ fn run_windows() -> std::result::Result<(), String> {
             app.shutdown();
         }
     });
+    // Dropping the runtime would wait for a model that is still loading or transcribing, and keep
+    // an update from replacing yap.exe. The limit leaves time to finish saving a dictation.
+    if let Ok(rt) = Arc::try_unwrap(rt) {
+        rt.shutdown_timeout(std::time::Duration::from_secs(3));
+    }
     unsafe {
         let _ = DestroyWindow(coord_hwnd);
         CoUninitialize();

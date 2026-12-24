@@ -21,112 +21,171 @@
         </Grid>
 
         <!-- Main content -->
-        <StackPanel Grid.Row="1" Padding="28,8,28,16" Spacing="18">
-            <!-- Header -->
-            <StackPanel HorizontalAlignment="Center" Spacing="10">
-                <Image
-                    x:Name="LogoImage"
-                    Width="72"
-                    Height="72"
-                    Stretch="Uniform"
-                    HorizontalAlignment="Center" />
-                <TextBlock
-                    Text="Welcome to Yap"
-                    HorizontalAlignment="Center"
-                    Style="{StaticResource TitleTextBlockStyle}" />
-                <TextBlock
-                    x:Name="SubtitleText"
-                    Text="Hold Right Ctrl anywhere to dictate, release to paste."
-                    HorizontalAlignment="Center"
-                    TextAlignment="Center"
-                    TextWrapping="Wrap"
-                    Style="{StaticResource BodyTextBlockStyle}"
-                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-            </StackPanel>
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+            <StackPanel Padding="28,8,28,16" Spacing="18">
+                <!-- Header -->
+                <StackPanel HorizontalAlignment="Center" Spacing="10">
+                    <Image
+                        x:Name="LogoImage"
+                        Width="72"
+                        Height="72"
+                        Stretch="Uniform"
+                        HorizontalAlignment="Center" />
+                    <TextBlock
+                        Text="Welcome to Yap"
+                        HorizontalAlignment="Center"
+                        Style="{StaticResource TitleTextBlockStyle}" />
+                    <TextBlock
+                        x:Name="SubtitleText"
+                        Text="Hold Right Ctrl anywhere to dictate, release to paste."
+                        HorizontalAlignment="Center"
+                        TextAlignment="Center"
+                        TextWrapping="Wrap"
+                        Style="{StaticResource BodyTextBlockStyle}"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                </StackPanel>
 
-            <!-- Shortcut summary cards -->
-            <Grid ColumnSpacing="10">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="*" />
-                </Grid.ColumnDefinitions>
+                <!-- Shortcut summary cards -->
+                <Grid ColumnSpacing="10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
 
+                    <Border
+                        Grid.Column="0"
+                        Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                        BorderThickness="1"
+                        CornerRadius="10"
+                        Padding="14,12">
+                        <StackPanel Spacing="6">
+                            <TextBlock
+                                Text="Push to talk"
+                                Style="{StaticResource CaptionTextBlockStyle}"
+                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <Border
+                                HorizontalAlignment="Left"
+                                Background="{ThemeResource ControlFillColorDefaultBrush}"
+                                BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                                BorderThickness="1"
+                                CornerRadius="6"
+                                Padding="10,4">
+                                <TextBlock
+                                    x:Name="PttKeyLabel"
+                                    Text="Right Ctrl"
+                                    Style="{StaticResource BodyStrongTextBlockStyle}" />
+                            </Border>
+                            <TextBlock
+                                Text="Hold while speaking"
+                                Style="{StaticResource CaptionTextBlockStyle}"
+                                Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+                        </StackPanel>
+                    </Border>
+
+                    <Border
+                        Grid.Column="1"
+                        Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                        BorderThickness="1"
+                        CornerRadius="10"
+                        Padding="14,12">
+                        <StackPanel Spacing="6">
+                            <TextBlock
+                                Text="Hands-free"
+                                Style="{StaticResource CaptionTextBlockStyle}"
+                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <Border
+                                HorizontalAlignment="Left"
+                                Background="{ThemeResource ControlFillColorDefaultBrush}"
+                                BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                                BorderThickness="1"
+                                CornerRadius="6"
+                                Padding="10,4">
+                                <TextBlock
+                                    x:Name="HfKeyLabel"
+                                    Text="Ctrl+Space"
+                                    Style="{StaticResource BodyStrongTextBlockStyle}" />
+                            </Border>
+                            <TextBlock
+                                Text="Tap to toggle or lock in"
+                                Style="{StaticResource CaptionTextBlockStyle}"
+                                Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+                        </StackPanel>
+                    </Border>
+                </Grid>
+
+                <!-- Microphone check -->
                 <Border
-                    Grid.Column="0"
                     Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                     BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                     BorderThickness="1"
                     CornerRadius="10"
-                    Padding="14,12">
-                    <StackPanel Spacing="6">
-                        <TextBlock
-                            Text="Push to talk"
-                            Style="{StaticResource CaptionTextBlockStyle}"
-                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                        <Border
-                            HorizontalAlignment="Left"
-                            Background="{ThemeResource ControlFillColorDefaultBrush}"
-                            BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
-                            BorderThickness="1"
-                            CornerRadius="6"
-                            Padding="10,4">
+                    Padding="14,10">
+                    <Grid ColumnSpacing="10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <Grid Grid.Column="0" VerticalAlignment="Center">
+                            <FontIcon
+                                x:Name="MicIcon"
+                                Glyph="&#xE720;"
+                                FontSize="16"
+                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <FontIcon
+                                x:Name="MicOkIcon"
+                                Glyph="&#xEC61;"
+                                FontSize="16"
+                                Foreground="{ThemeResource SystemFillColorSuccessBrush}"
+                                Visibility="Collapsed" />
+                            <FontIcon
+                                x:Name="MicMissingIcon"
+                                Glyph="&#xE7BA;"
+                                FontSize="16"
+                                Foreground="{ThemeResource SystemFillColorCautionBrush}"
+                                Visibility="Collapsed" />
+                        </Grid>
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
                             <TextBlock
-                                x:Name="PttKeyLabel"
-                                Text="Right Ctrl"
-                                Style="{StaticResource BodyStrongTextBlockStyle}" />
-                        </Border>
-                        <TextBlock
-                            Text="Hold while speaking"
-                            Style="{StaticResource CaptionTextBlockStyle}"
-                            Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
-                    </StackPanel>
+                                x:Name="MicStatusText"
+                                Text="Looking for a microphone…"
+                                TextTrimming="CharacterEllipsis"
+                                Style="{StaticResource BodyTextBlockStyle}" />
+                            <HyperlinkButton
+                                Content="Microphone Privacy…"
+                                Click="MicPrivacy_Click"
+                                ToolTipService.ToolTip="Allow desktop apps to use the microphone"
+                                Padding="0"
+                                FontSize="12" />
+                        </StackPanel>
+                        <Button
+                            Grid.Column="2"
+                            VerticalAlignment="Center"
+                            Padding="8,7"
+                            ToolTipService.ToolTip="Refresh microphones"
+                            AutomationProperties.Name="Refresh microphones"
+                            Click="RefreshMics_Click">
+                            <FontIcon Glyph="&#xE72C;" FontSize="12" />
+                        </Button>
+                    </Grid>
                 </Border>
 
-                <Border
-                    Grid.Column="1"
-                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                    BorderThickness="1"
-                    CornerRadius="10"
-                    Padding="14,12">
-                    <StackPanel Spacing="6">
-                        <TextBlock
-                            Text="Hands-free"
-                            Style="{StaticResource CaptionTextBlockStyle}"
-                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                        <Border
-                            HorizontalAlignment="Left"
-                            Background="{ThemeResource ControlFillColorDefaultBrush}"
-                            BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
-                            BorderThickness="1"
-                            CornerRadius="6"
-                            Padding="10,4">
-                            <TextBlock
-                                x:Name="HfKeyLabel"
-                                Text="Ctrl+Space"
-                                Style="{StaticResource BodyStrongTextBlockStyle}" />
-                        </Border>
-                        <TextBlock
-                            Text="Tap to toggle or lock in"
-                            Style="{StaticResource CaptionTextBlockStyle}"
-                            Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
-                    </StackPanel>
-                </Border>
-            </Grid>
-
-            <!-- Live dictation sandbox -->
-            <StackPanel Spacing="8">
-                <TextBlock
-                    Text="Try dictating right here"
-                    Style="{StaticResource BodyStrongTextBlockStyle}" />
-                <TextBox
-                    x:Name="SandboxTextBox"
-                    Height="116"
-                    AcceptsReturn="True"
-                    TextWrapping="Wrap"
-                    PlaceholderText="Click here, hold Right Ctrl, speak, and release to test Yap…" />
+                <!-- Live dictation sandbox -->
+                <StackPanel Spacing="8">
+                    <TextBlock
+                        Text="Try dictating right here"
+                        Style="{StaticResource BodyStrongTextBlockStyle}" />
+                    <TextBox
+                        x:Name="SandboxTextBox"
+                        Height="116"
+                        AcceptsReturn="True"
+                        TextWrapping="Wrap"
+                        PlaceholderText="Click here, hold Right Ctrl, speak, and release to test Yap…" />
+                </StackPanel>
             </StackPanel>
-        </StackPanel>
+        </ScrollViewer>
 
         <!-- Footer actions -->
         <Grid

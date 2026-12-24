@@ -32,6 +32,7 @@ public sealed class ShortcutBinding
         IsModifierOnly = IsModifierOnly
     };
 
+    [JsonIgnore]
     public bool IsModifierChord => IsModifierOnly && Modifiers != 0;
 
     public string DisplayString()
@@ -160,6 +161,18 @@ public sealed class AppConfig
     [JsonPropertyName("has_completed_onboarding")]
     public bool HasCompletedOnboarding { get; set; } = false;
 
+    [JsonPropertyName("transcription_model")]
+    public string TranscriptionModel { get; set; } = IpcModel.CloudId;
+
+    [JsonPropertyName("offline_fallback_enabled")]
+    public bool OfflineFallbackEnabled { get; set; } = true;
+
+    [JsonPropertyName("fallback_model")]
+    public string? FallbackModel { get; set; }
+
+    [JsonIgnore]
+    public bool UsesCloud => TranscriptionModel == IpcModel.CloudId;
+
     public AppConfig Clone() => new()
     {
         PushToTalk = PushToTalk?.Clone(),
@@ -171,7 +184,10 @@ public sealed class AppConfig
         MuteMediaWhileDictating = MuteMediaWhileDictating,
         CleanupEnabled = CleanupEnabled,
         SmartContextFormatting = SmartContextFormatting,
-        HasCompletedOnboarding = HasCompletedOnboarding
+        HasCompletedOnboarding = HasCompletedOnboarding,
+        TranscriptionModel = TranscriptionModel,
+        OfflineFallbackEnabled = OfflineFallbackEnabled,
+        FallbackModel = FallbackModel
     };
 }
 
@@ -211,6 +227,76 @@ public sealed class IpcHistoryEntry
     public string DayName { get; set; } = "";
 }
 
+/// Download states shared by transcription models and the cleanup model.
+public static class ModelStatus
+{
+    public const string NotDownloaded = "not_downloaded";
+    public const string Downloading = "downloading";
+    public const string Preparing = "preparing";
+    public const string Downloaded = "downloaded";
+    public const string Failed = "failed";
+}
+
+/// An on-device transcription model. Yap Cloud isn't in the list yap.exe sends.
+public sealed class IpcModel
+{
+    public const string CloudId = "cloud";
+
+    [JsonPropertyName("id")]
+    public string Id { get; set; } = "";
+
+    [JsonPropertyName("name")]
+    public string Name { get; set; } = "";
+
+    [JsonPropertyName("tagline")]
+    public string Tagline { get; set; } = "";
+
+    [JsonPropertyName("description")]
+    public string Description { get; set; } = "";
+
+    [JsonPropertyName("size_label")]
+    public string SizeLabel { get; set; } = "";
+
+    [JsonPropertyName("languages")]
+    public string Languages { get; set; } = "";
+
+    [JsonPropertyName("license")]
+    public string License { get; set; } = "";
+
+    [JsonPropertyName("repo_url")]
+    public string RepoUrl { get; set; } = "";
+
+    [JsonPropertyName("recommended")]
+    public bool Recommended { get; set; }
+
+    [JsonPropertyName("status")]
+    public string Status { get; set; } = ModelStatus.NotDownloaded;
+
+    [JsonPropertyName("progress")]
+    public double Progress { get; set; }
+
+    [JsonPropertyName("error")]
+    public string? Error { get; set; }
+
+    [JsonPropertyName("installed_bytes")]
+    public ulong InstalledBytes { get; set; }
+
+    [JsonPropertyName("folder_path")]
+    public string FolderPath { get; set; } = "";
+
+    [JsonIgnore]
+    public bool IsDownloaded => Status == ModelStatus.Downloaded;
+
+    /// Space on disk, or the download size if yap.exe didn't measure it.
+    [JsonIgnore]
+    public string InstalledSizeLabel => InstalledBytes switch
+    {
+        0 => SizeLabel,
+        >= 1_000_000_000 => $"{InstalledBytes / 1e9:0.0} GB",
+        _ => $"{InstalledBytes / 1e6:0} MB"
+    };
+}
+
 public sealed class IpcUpdateState
 {
     [JsonPropertyName("kind")]
@@ -234,6 +320,21 @@ public class StateSnapshot
     [JsonPropertyName("cleanup_status")]
     public string CleanupStatus { get; set; } = "";
 
+    [JsonPropertyName("cleanup_state")]
+    public string CleanupState { get; set; } = ModelStatus.NotDownloaded;
+
+    [JsonPropertyName("cleanup_progress")]
+    public double CleanupProgress { get; set; }
+
+    [JsonPropertyName("cleanup_error")]
+    public string? CleanupError { get; set; }
+
+    [JsonPropertyName("cleanup_folder_path")]
+    public string CleanupFolderPath { get; set; } = "";
+
+    [JsonPropertyName("models")]
+    public List<IpcModel> Models { get; set; } = new();
+
     [JsonPropertyName("config")]
     public AppConfig Config { get; set; } = new();
 
@@ -241,7 +342,7 @@ public class StateSnapshot
     public bool LaunchAtLogin { get; set; }
 
     [JsonPropertyName("version")]
-    public string Version { get; set; } = "0.4.0";
+    public string Version { get; set; } = "";
 
     [JsonPropertyName("devices")]
     public List<IpcDevice> Devices { get; set; } = new();
@@ -277,6 +378,7 @@ public sealed class HistoryRowItem : INotifyPropertyChanged
     private static readonly PropertyChangedEventArgs IsPlayingArgs = new(nameof(IsPlaying));
     private static readonly PropertyChangedEventArgs PlayGlyphArgs = new(nameof(PlayGlyph));
     private static readonly PropertyChangedEventArgs PlayTooltipArgs = new(nameof(PlayTooltip));
+    private static readonly PropertyChangedEventArgs MatchArgs = new(nameof(Match));
 
     public bool IsHeader { get; init; }
     public string DayTitle { get; init; } = "";
@@ -302,7 +404,7 @@ public sealed class HistoryRowItem : INotifyPropertyChanged
     }
 
     public string CopyGlyph => _isCopied ? "\uE73E" : "\uE8C8";
-    public string CopyTooltip => _isCopied ? "Copied" : "Copy";
+    public string CopyTooltip => _isCopied ? "Copied" : "Copy (Ctrl+C)";
 
     private bool _isPlaying;
     public bool IsPlaying
@@ -319,7 +421,24 @@ public sealed class HistoryRowItem : INotifyPropertyChanged
     }
 
     public string PlayGlyph => _isPlaying ? "\uE71A" : "\uE768";
-    public string PlayTooltip => _isPlaying ? "Stop" : "Play clip";
+    public string PlayTooltip => _isPlaying ? "Stop (Space)" : "Play recording (Space)";
+
+    private FuzzyMatch? _match;
+
+    /// Where the current search matched the transcript, or null when nothing should be highlighted.
+    public FuzzyMatch? Match
+    {
+        get => _match;
+        set
+        {
+            if (ReferenceEquals(_match, value)) return;
+            _match = value;
+            PropertyChanged?.Invoke(this, MatchArgs);
+        }
+    }
+
+    /// Screen readers announce a list item by this.
+    public override string ToString() => IsHeader ? DayTitle : $"{TimeString} {Text}";
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -330,13 +449,85 @@ public sealed class HistoryRowItem : INotifyPropertyChanged
         HeaderMargin = new Thickness(4, isFirst ? 2 : 12, 0, 2)
     };
 
-    public static HistoryRowItem FromEntry(IpcHistoryEntry entry, bool isCopied, bool isPlaying) => new()
+    public static HistoryRowItem FromEntry(IpcHistoryEntry entry, bool isCopied, bool isPlaying, FuzzyMatch? match) => new()
     {
         IsHeader = false,
         Entry = entry,
         _isCopied = isCopied,
-        _isPlaying = isPlaying
+        _isPlaying = isPlaying,
+        _match = match
     };
+}
+
+/// A row of the Models tab: Yap Cloud (`Model` is null) or an on-device model. Updated in place so
+/// download progress never rebuilds the list or steals focus.
+public sealed class ModelRowItem(string id) : INotifyPropertyChanged
+{
+    private static readonly PropertyChangedEventArgs[] AllArgs =
+    [
+        new(nameof(Name)), new(nameof(Tagline)), new(nameof(Details)), new(nameof(ErrorText)),
+        new(nameof(ProgressText)), new(nameof(ProgressPercent)), new(nameof(IsPreparing)),
+        new(nameof(AccessibleName)), new(nameof(DownloadLabel)),
+        new(nameof(RecommendedVisibility)), new(nameof(DetailsVisibility)), new(nameof(ErrorVisibility)),
+        new(nameof(ProgressVisibility)), new(nameof(DownloadVisibility)), new(nameof(MenuVisibility)),
+        new(nameof(ActiveVisibility)), new(nameof(InactiveVisibility)),
+        new(nameof(CancelLabel)), new(nameof(MenuLabel))
+    ];
+
+    public string Id { get; } = id;
+    public IpcModel? Model { get; private set; }
+    public bool IsSelected { get; private set; }
+
+    public string Name => Model?.Name ?? "Yap Cloud";
+    public string Tagline => Model?.Tagline ?? "Fast · Free · Needs internet";
+
+    public string Details => Model is null
+        ? ""
+        : string.Join(" · ", new[] { Model.SizeLabel, Model.Languages, Model.License }.Where(s => s.Length > 0));
+
+    public bool IsPreparing => Model?.Status == ModelStatus.Preparing;
+    public bool IsBusy => IsPreparing || Model?.Status == ModelStatus.Downloading;
+    public bool IsReady => Model is null || Model.IsDownloaded;
+    private bool HasFailed => Model?.Status == ModelStatus.Failed;
+
+    public double ProgressPercent => Math.Clamp(Model?.Progress ?? 0, 0, 1) * 100;
+    public string ProgressText => IsPreparing ? "Preparing…" : $"Downloading… {Math.Floor(ProgressPercent):0}%";
+    public string ErrorText => string.IsNullOrEmpty(Model?.Error) ? "Download failed." : Model.Error;
+    public string DownloadLabel => HasFailed ? "Retry" : "Download";
+
+    public string AccessibleName => IsSelected ? $"{Name}, in use" : IsReady ? $"Use {Name}" : $"Download and use {Name}";
+    public string CancelLabel => $"Cancel {Name} download";
+    public string MenuLabel => $"Manage {Name}";
+
+    public Visibility ActiveVisibility => VisibleIf(IsSelected);
+    public Visibility InactiveVisibility => VisibleIf(!IsSelected);
+    public Visibility RecommendedVisibility => VisibleIf(Model?.Recommended == true);
+    public Visibility DetailsVisibility => VisibleIf(Model is not null);
+    /// A downloaded model can have an error too: its files couldn't be deleted.
+    public Visibility ErrorVisibility => VisibleIf(HasFailed || (!IsBusy && !string.IsNullOrEmpty(Model?.Error)));
+    public Visibility ProgressVisibility => VisibleIf(IsBusy);
+    public Visibility DownloadVisibility => VisibleIf(!IsBusy && !IsReady);
+    public Visibility MenuVisibility => VisibleIf(Model?.IsDownloaded == true);
+
+    private static Visibility VisibleIf(bool condition) => condition ? Visibility.Visible : Visibility.Collapsed;
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    public void Update(IpcModel? model, bool isSelected)
+    {
+        bool unchanged = isSelected == IsSelected
+            && model?.Status == Model?.Status
+            && model?.Progress == Model?.Progress
+            && model?.Error == Model?.Error
+            && model?.Name == Model?.Name;
+        Model = model;
+        IsSelected = isSelected;
+        if (unchanged) return;
+        foreach (var args in AllArgs)
+            PropertyChanged?.Invoke(this, args);
+    }
+
+    public override string ToString() => Name;
 }
 
 public sealed class HistoryItemTemplateSelector : DataTemplateSelector

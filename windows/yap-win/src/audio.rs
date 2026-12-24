@@ -13,9 +13,10 @@ use std::sync::{
 };
 #[cfg(windows)]
 use std::thread::{self, JoinHandle};
-#[cfg(windows)]
 use std::time::Duration;
 
+#[cfg(windows)]
+use crate::recordings::{pcm_file_duration, pcm_wav_duration};
 #[cfg(windows)]
 use windows::core::{GUID, PCWSTR, PWSTR};
 #[cfg(windows)]
@@ -339,7 +340,8 @@ impl SoundEffects {
 
     /// Plays a history recording, replacing whatever is playing. Older PCM files stream from
     /// disk; IMA-ADPCM ones are decoded into memory until playback is stopped or replaced.
-    pub fn play_wav_file(&self, path: &Path) {
+    /// Returns how long it plays, or `None` if it can't be played.
+    pub fn play_history_file(&self, path: &Path) -> Option<Duration> {
         #[cfg(windows)]
         {
             self.stop_playback();
@@ -348,25 +350,29 @@ impl SoundEffects {
                     .playback_wav
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner);
-                play_wav_memory(slot.insert(bytes_to_aligned_u16(wav)));
-                return;
+                let duration = pcm_wav_duration(&wav, wav.len() as u64)?;
+                return play_wav_memory(slot.insert(bytes_to_aligned_u16(wav)))
+                    .then_some(duration);
             }
+            let duration = pcm_file_duration(path)?;
             let wide: Vec<u16> = path
                 .as_os_str()
                 .encode_wide()
                 .chain(std::iter::once(0))
                 .collect();
-            unsafe {
-                let _ = PlaySoundW(
+            let started = unsafe {
+                PlaySoundW(
                     PCWSTR(wide.as_ptr()),
                     None,
                     SND_FILENAME | SND_ASYNC | SND_NODEFAULT,
-                );
-            }
+                )
+            };
+            started.as_bool().then_some(duration)
         }
         #[cfg(not(windows))]
         {
             let _ = path;
+            None
         }
     }
 
@@ -695,18 +701,18 @@ fn to_wide_null(s: &str) -> Vec<u16> {
 }
 
 /// Plays a complete WAV image. The caller keeps `wav` alive until playback is purged or replaced.
+/// Returns whether playback started.
 #[cfg(windows)]
-fn play_wav_memory(wav: &[u16]) {
-    if wav.is_empty() {
-        return;
-    }
-    unsafe {
-        let _ = PlaySoundW(
-            PCWSTR(wav.as_ptr()),
-            None,
-            SND_MEMORY | SND_ASYNC | SND_NODEFAULT,
-        );
-    }
+fn play_wav_memory(wav: &[u16]) -> bool {
+    !wav.is_empty()
+        && unsafe {
+            PlaySoundW(
+                PCWSTR(wav.as_ptr()),
+                None,
+                SND_MEMORY | SND_ASYNC | SND_NODEFAULT,
+            )
+        }
+        .as_bool()
 }
 
 /// Auto-reset event that wakes the capture thread: WASAPI signals it when a buffer is ready, and

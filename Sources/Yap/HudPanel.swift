@@ -21,7 +21,7 @@ final class HudController {
     private var lastReportedVisible = false
 
     init(
-        logo: NSImage?,
+        logoProvider: @escaping @MainActor () -> NSImage?,
         onEvent: @escaping (YapEvent) -> Void,
         onVisibilityChanged: @escaping (Bool) -> Void
     ) {
@@ -32,7 +32,7 @@ final class HudController {
             contentRect: NSRect(x: 0, y: 0, width: 420, height: 220),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
-            defer: false
+            defer: true
         )
         panel.level = .statusBar
         panel.isOpaque = false
@@ -43,7 +43,7 @@ final class HudController {
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         panel.isMovable = false
 
-        let view = HudCanvasView(logo: logo)
+        let view = HudCanvasView(logoProvider: logoProvider)
         panel.contentView = view
 
         self.panel = panel
@@ -299,7 +299,8 @@ private final class HudCanvasView: NSView {
 
     var targetLevel: CGFloat = 0
 
-    private let logo: NSImage?
+    private let logoProvider: @MainActor () -> NSImage?
+    private var logo: NSImage? { logoProvider() }
     private var mode: Mode = .recording
     private var isToggleRecording = false
     private var phase: Phase = .hidden
@@ -332,8 +333,8 @@ private final class HudCanvasView: NSView {
 
     override var isFlipped: Bool { true }
 
-    init(logo: NSImage?) {
-        self.logo = logo
+    init(logoProvider: @escaping @MainActor () -> NSImage?) {
+        self.logoProvider = logoProvider
         super.init(frame: .zero)
         wantsLayer = true
     }
@@ -496,6 +497,12 @@ private final class HudCanvasView: NSView {
             beginHide()
         }
 
+        let prevPopo = popoMix
+        let prevBusy = busyMix
+        let prevFailed = failedMix
+        let prevLabelled = labelledMix
+        let prevGrow = growMix
+
         let effTarget = (mode == .recording) ? targetLevel : 0
         let rate = (effTarget > level) ? Self.meterAttack : Self.meterRelease
         level += (effTarget - level) * min(1, rate * dt)
@@ -513,7 +520,21 @@ private final class HudCanvasView: NSView {
             onHideFinished?()
             return
         }
-        needsDisplay = true
+
+        // Skip redundant 60 FPS CoreGraphics redraws once a static notice (or hovered offer card) has settled.
+        let isStaticMode = phase == .shown && (mode == .notice || (mode == .offer && hovered))
+        if isStaticMode {
+            let morphed = abs(popoMix - prevPopo) > 0.001
+                || abs(busyMix - prevBusy) > 0.001
+                || abs(failedMix - prevFailed) > 0.001
+                || abs(labelledMix - prevLabelled) > 0.001
+                || abs(growMix - prevGrow) > 0.001
+            if morphed {
+                needsDisplay = true
+            }
+        } else {
+            needsDisplay = true
+        }
     }
 
     // MARK: - Pointer Handling

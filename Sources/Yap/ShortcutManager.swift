@@ -3,14 +3,14 @@ import ApplicationServices
 import Carbon
 import YapCore
 import Foundation
+import os
 
 /// Global keyboard shortcut monitor using `CGEventTap`.
 /// Supports simultaneous Push-to-Talk (hold) and Hands-Free (toggle) shortcuts,
 /// solo modifiers (Fn/Globe, Right ⌥, etc.), seamless hold → hands-free lock-in when
 /// shortcuts share a modifier (e.g. `Fn` + `Fn+Space`), paste-last, and conditional Esc.
 final class ShortcutManager: @unchecked Sendable {
-    private let lock = NSLock()
-    private var engine: ShortcutEngine
+    private let engine: OSAllocatedUnfairLock<ShortcutEngine>
 
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
@@ -20,7 +20,7 @@ final class ShortcutManager: @unchecked Sendable {
         config: AppConfig,
         onEvent: @escaping @Sendable (YapEvent) -> Void
     ) {
-        self.engine = ShortcutEngine(config: config)
+        self.engine = OSAllocatedUnfairLock(initialState: ShortcutEngine(config: config))
         self.onEvent = onEvent
     }
 
@@ -84,22 +84,16 @@ final class ShortcutManager: @unchecked Sendable {
     }
 
     func update(config: AppConfig) {
-        lock.lock()
-        engine.update(config: config)
-        lock.unlock()
+        engine.withLock { $0.update(config: config) }
     }
 
     func setHudVisible(_ visible: Bool) {
-        lock.lock()
-        engine.setHudVisible(visible)
-        lock.unlock()
+        engine.withLock { $0.setHudVisible(visible) }
     }
 
     /// Pauses global shortcut interception while the user is recording a new shortcut in the window.
     func setPaused(_ isPaused: Bool) {
-        lock.lock()
-        engine.setPaused(isPaused)
-        lock.unlock()
+        engine.withLock { $0.setPaused(isPaused) }
     }
 
     // MARK: - CGEventTap Callback
@@ -120,18 +114,23 @@ final class ShortcutManager: @unchecked Sendable {
         default: return Unmanaged.passUnretained(event)
         }
 
+        // Runs for every keystroke on the Mac: ordinary typing leaves here without decoding the rest.
+        let keyCode = UInt16(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode))
+        if engine.withLock({ $0.passesThrough(kind: kind, keyCode: keyCode) }) {
+            return Unmanaged.passUnretained(event)
+        }
+
+        let flags = event.flags
         let input = ShortcutKeyEvent(
             kind: kind,
-            keyCode: UInt16(event.getIntegerValueField(.keyboardEventKeycode)),
-            modifiers: Self.modifiers(from: event.flags),
-            rawFlags: event.flags.rawValue,
+            keyCode: keyCode,
+            modifiers: Self.modifiers(from: flags),
+            rawFlags: flags.rawValue,
             isRepeat: event.getIntegerValueField(.keyboardEventAutorepeat) != 0,
             timestamp: CFAbsoluteTimeGetCurrent()
         )
 
-        lock.lock()
-        let decision = engine.handle(input)
-        lock.unlock()
+        let decision = engine.withLock { $0.handle(input) }
 
         if let emitEvent = decision.event {
             onEvent(emitEvent)

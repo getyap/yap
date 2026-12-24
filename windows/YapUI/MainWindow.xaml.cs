@@ -21,8 +21,10 @@ public sealed partial class MainWindow : Window
     private string? _copiedId;
     private string? _lastPlayingId;
     private string _searchQuery = "";
-    private string? _lastHistorySignature;
-    private string? _lastDevicesSignature;
+    private ulong _lastHistoryHash;
+    private bool _hasHistoryHash;
+    private ulong _lastDevicesHash;
+    private bool _hasDevicesHash;
     private readonly ObservableCollection<HistoryRowItem> _historyRows = [];
     private readonly Dictionary<string, HistoryRowItem> _entryRowsById = [];
 
@@ -115,9 +117,11 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    public void PrepareForHide()
+    public void PrepareForClose()
     {
         StopShortcutCapture();
+        // Stops the delayed "Copied" reset from touching rows of a closed window.
+        _copiedId = null;
     }
 
     public void SelectTab(string tab)
@@ -150,10 +154,11 @@ public sealed partial class MainWindow : Window
 
             // Microphones — only repopulate when device list or selection actually changed
             // so an open ComboBox dropdown isn't collapsed by unrelated IPC snapshots.
-            var devSig = $"{state.Config.SelectedMicId ?? ""}|{string.Join("|", state.Devices.Select(d => $"{d.Id}:{d.Name}:{d.IsDefault}"))}";
-            if (devSig != _lastDevicesSignature)
+            ulong devicesHash = ComputeDevicesSignature(state);
+            if (!_hasDevicesHash || devicesHash != _lastDevicesHash)
             {
-                _lastDevicesSignature = devSig;
+                _lastDevicesHash = devicesHash;
+                _hasDevicesHash = true;
                 MicComboBox.Items.Clear();
                 MicComboBox.Items.Add(new ComboBoxItem { Content = "System Default (Auto)", Tag = "" });
                 int selectedIndex = 0;
@@ -196,9 +201,10 @@ public sealed partial class MainWindow : Window
 
         // Only rebuild virtualized History list when entries or search query actually changed.
         // Playback state changes update only the 1-2 affected rows in O(1) without rebuilding.
-        if (ComputeHistoryDataSignature() != _lastHistorySignature)
+        ulong historyHash = ComputeHistorySignature(state, _searchQuery);
+        if (!_hasHistoryHash || historyHash != _lastHistoryHash)
         {
-            RebuildHistoryList();
+            RebuildHistoryList(historyHash);
         }
         else if (_lastPlayingId != state.PlayingId)
         {
@@ -230,18 +236,57 @@ public sealed partial class MainWindow : Window
     private void SearchBox_TextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
     {
         _searchQuery = sender.Text.Trim();
-        RebuildHistoryList();
+        RebuildHistoryList(ComputeHistorySignature(_state, _searchQuery));
     }
 
-    private string ComputeHistoryDataSignature() =>
-        $"{_searchQuery}|{string.Join("|", _state.History.Select(e => $"{e.Id}:{e.Text.Length}:{(e.HasAudio ? 1 : 0)}"))}";
+    // 64-bit FNV-1a, fed one UTF-16 code unit at a time.
+    private const ulong FnvOffsetBasis = 14695981039346656037UL;
+    private const ulong FnvPrime = 1099511628211UL;
 
-    private static string RowKey(HistoryRowItem item) =>
-        item.IsHeader ? $"H:{item.DayTitle}" : $"E:{item.Entry?.Id ?? ""}";
+    private static ulong HashValue(ulong hash, uint value) => unchecked((hash ^ value) * FnvPrime);
 
-    private void RebuildHistoryList()
+    private static ulong HashString(ulong hash, string? value)
     {
-        _lastHistorySignature = ComputeHistoryDataSignature();
+        // Length prefix keeps adjacent fields from running together ("ab"+"c" vs "a"+"bc").
+        hash = HashValue(hash, (uint)(value?.Length ?? 0));
+        foreach (char c in value.AsSpan())
+            hash = HashValue(hash, c);
+        return hash;
+    }
+
+    private static ulong ComputeHistorySignature(StateSnapshot state, string query)
+    {
+        ulong hash = HashString(FnvOffsetBasis, query);
+        foreach (var entry in state.History)
+        {
+            hash = HashString(hash, entry.Id);
+            hash = HashValue(hash, (uint)entry.Text.Length);
+            hash = HashValue(hash, entry.HasAudio ? 1u : 0u);
+        }
+        return hash;
+    }
+
+    private static ulong ComputeDevicesSignature(StateSnapshot state)
+    {
+        ulong hash = HashString(FnvOffsetBasis, state.Config.SelectedMicId);
+        foreach (var device in state.Devices)
+        {
+            hash = HashString(hash, device.Id);
+            hash = HashString(hash, device.Name);
+            hash = HashValue(hash, device.IsDefault ? 1u : 0u);
+        }
+        return hash;
+    }
+
+    private readonly record struct RowKey(bool IsHeader, string Value);
+
+    private static RowKey KeyOf(HistoryRowItem item) =>
+        new(item.IsHeader, item.IsHeader ? item.DayTitle : item.Entry?.Id ?? "");
+
+    private void RebuildHistoryList(ulong historyHash)
+    {
+        _lastHistoryHash = historyHash;
+        _hasHistoryHash = true;
 
         var filtered = string.IsNullOrEmpty(_searchQuery)
             ? _state.History
@@ -290,10 +335,12 @@ public sealed partial class MainWindow : Window
 
         // Apply minimal in-place diff for small updates (e.g. single prepend or delete)
         // so WinUI's virtualized ListView preserves scroll anchor instead of resetting to top.
-        var desiredKeys = new HashSet<string>(desired.Select(RowKey));
+        var desiredKeys = new HashSet<RowKey>(desired.Count);
+        foreach (var item in desired)
+            desiredKeys.Add(KeyOf(item));
         for (int i = _historyRows.Count - 1; i >= 0; i--)
         {
-            if (!desiredKeys.Contains(RowKey(_historyRows[i])))
+            if (!desiredKeys.Contains(KeyOf(_historyRows[i])))
             {
                 _historyRows.RemoveAt(i);
             }
@@ -308,8 +355,7 @@ public sealed partial class MainWindow : Window
         {
             for (int i = 0; i < desired.Count; i++)
             {
-                string key = RowKey(desired[i]);
-                if (i < _historyRows.Count && RowKey(_historyRows[i]) == key)
+                if (i < _historyRows.Count && KeyOf(_historyRows[i]) == KeyOf(desired[i]))
                 {
                     if (!ReferenceEquals(_historyRows[i], desired[i]))
                         _historyRows[i] = desired[i];

@@ -3,14 +3,17 @@
 //! - `Settings`: shortcut mode, live KGlobalAccel labels, microphone picker, audio toggles, autostart
 //! - `About`: app version, live GitHub Releases update checker, external links
 
+use std::borrow::Cow;
 use std::pin::Pin;
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use cxx_qt::CxxQtType;
 use cxx_qt_lib::{QString, QUrl};
-use yap_core::history::{DayNameCache, HistoryStore};
+use serde::Serialize;
+use yap_core::history::{DayNameCache, HistoryEntry, HistoryStore};
 
 use crate::backend::{DesktopEnv, audio, desktop};
 use crate::config::{self, ShortcutMode, VERSION};
@@ -161,6 +164,9 @@ pub struct HistoryRust {
     playing: QString,
     confirm_delete: bool,
     player: Option<Child>,
+    /// What `entries` was built from, newest first.
+    entries_cache: Vec<HistoryEntry>,
+    /// Modification time of the history directory that `entries_cache` reflects.
     read: Option<SystemTime>,
     config_read: Option<SystemTime>,
 }
@@ -173,10 +179,56 @@ impl Default for HistoryRust {
             playing: QString::default(),
             confirm_delete: cfg.confirm_delete,
             player: None,
+            entries_cache: Vec::new(),
             read: None,
             config_read: None,
         }
     }
+}
+
+impl HistoryRust {
+    /// Looks in memory first. An entry saved since the last refresh is read from disk.
+    fn find(&self, id: &QString) -> Option<Cow<'_, HistoryEntry>> {
+        let id = id.to_string();
+        if let Some(entry) = self.entries_cache.iter().find(|e| e.id == id) {
+            return Some(Cow::Borrowed(entry));
+        }
+        HistoryStore::get_in(&id, &config::history_dir().ok()?).map(Cow::Owned)
+    }
+}
+
+/// One row of the JSON list parsed by `HistoryPage.qml`.
+#[derive(Serialize)]
+struct HistoryJsonRow<'a> {
+    id: &'a str,
+    date: &'a str,
+    day: &'a str,
+    time: String,
+    text: &'a str,
+}
+
+fn history_json(entries: &[HistoryEntry], days: &mut DayNameCache) -> String {
+    let mut json = String::from("[");
+    for (i, entry) in entries.iter().enumerate() {
+        if i > 0 {
+            json.push(',');
+        }
+        let date = entry.date_key();
+        let row = HistoryJsonRow {
+            id: &entry.id,
+            date,
+            day: days.get(date),
+            time: entry.time_string(),
+            text: &entry.text,
+        };
+        json.push_str(&serde_json::to_string(&row).expect("strings always serialize"));
+    }
+    json.push(']');
+    json
+}
+
+fn modified(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
 impl qobject::History {
@@ -188,9 +240,7 @@ impl qobject::History {
             }
         }
         if let Ok(cfg_path) = config::config_path() {
-            let cfg_mtime = std::fs::metadata(&cfg_path)
-                .and_then(|m| m.modified())
-                .ok();
+            let cfg_mtime = modified(&cfg_path);
             if self.config_read.is_none() || cfg_mtime != self.config_read {
                 self.as_mut().rust_mut().config_read = cfg_mtime;
                 let cfg = config::load();
@@ -204,34 +254,22 @@ impl qobject::History {
             Ok(d) => d,
             Err(_) => return,
         };
-        let changed = std::fs::metadata(&hist_dir)
-            .and_then(|m| m.modified())
-            .ok();
+        let changed = modified(&hist_dir);
         if self.read.is_some() && changed == self.read {
             return;
         }
         self.as_mut().rust_mut().read = changed;
+        self.as_mut().rust_mut().entries_cache = HistoryStore::list_in(&hist_dir);
+        self.publish_entries();
+    }
 
-        let mut day_cache = DayNameCache::new();
-        let list: Vec<_> = HistoryStore::list_in(&hist_dir)
-            .iter()
-            .map(|e| {
-                let date = e.date_key();
-                serde_json::json!({
-                    "id": e.id,
-                    "date": date,
-                    "day": day_cache.get(date),
-                    "time": e.time_string(),
-                    "text": e.text,
-                })
-            })
-            .collect();
-        self.as_mut()
-            .set_entries(QString::from(&serde_json::Value::from(list).to_string()));
+    fn publish_entries(self: Pin<&mut Self>) {
+        let json = history_json(&self.entries_cache, &mut DayNameCache::new());
+        self.set_entries(QString::from(&json));
     }
 
     fn copy(&self, id: &QString) -> bool {
-        let Some(entry) = find_history_entry(id) else {
+        let Some(entry) = self.find(id) else {
             return false;
         };
         desktop::copy_to_clipboard_sync(&entry.text)
@@ -247,14 +285,14 @@ impl qobject::History {
             self.as_mut().set_playing(QString::default());
             return;
         }
-        let Some(entry) = find_history_entry(id) else {
+        let Some(audio_path) = self.find(id).map(|e| e.audio_path.clone()) else {
             return;
         };
-        if !entry.audio_path.exists() {
+        if !audio_path.exists() {
             return;
         }
         match Command::new("pw-play")
-            .arg(&entry.audio_path)
+            .arg(&audio_path)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -268,7 +306,7 @@ impl qobject::History {
     }
 
     fn show_in_folder(&self, id: &QString) {
-        let Some(entry) = find_history_entry(id) else {
+        let Some(entry) = self.find(id) else {
             return;
         };
         let url = format!("file://{}", entry.audio_path.display());
@@ -297,7 +335,7 @@ impl qobject::History {
     }
 
     fn save_audio(&self, id: &QString, to: &QUrl) -> bool {
-        let Some(entry) = find_history_entry(id) else {
+        let Some(entry) = self.find(id) else {
             return false;
         };
         let dest = to.to_local_file_or_default().to_string();
@@ -311,9 +349,18 @@ impl qobject::History {
         let Ok(hist_dir) = config::history_dir() else {
             return false;
         };
-        let removed = HistoryStore::delete_in(&id.to_string(), &hist_dir).is_ok();
-        self.as_mut().rust_mut().read = None;
-        self.refresh();
+        let id = id.to_string();
+        // Something else, such as a new dictation, may have changed the directory already.
+        let current = self.read.is_some() && modified(&hist_dir) == self.read;
+        let removed = HistoryStore::delete_in(&id, &hist_dir).is_ok();
+        if current && removed {
+            self.as_mut().rust_mut().read = modified(&hist_dir);
+            self.as_mut().rust_mut().entries_cache.retain(|e| e.id != id);
+            self.publish_entries();
+        } else {
+            self.as_mut().rust_mut().read = None;
+            self.refresh();
+        }
         removed
     }
 
@@ -325,12 +372,6 @@ impl qobject::History {
             notify_daemon_reload();
         }
     }
-}
-
-fn find_history_entry(id: &QString) -> Option<yap_core::history::HistoryEntry> {
-    let id = id.to_string();
-    let dir = config::history_dir().ok()?;
-    HistoryStore::get_in(&id, &dir)
 }
 
 impl Drop for HistoryRust {
@@ -644,5 +685,52 @@ impl qobject::About {
         if !u.is_empty() {
             desktop::open_url(&u);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(id: &str, text: &str) -> HistoryEntry {
+        HistoryEntry {
+            id: id.into(),
+            text: text.into(),
+            audio_path: format!("/nowhere/{id}.wav").into(),
+            has_audio: true,
+        }
+    }
+
+    #[test]
+    fn history_rows_serialize_for_qml() {
+        let mut days = DayNameCache::new();
+        assert_eq!(history_json(&[], &mut days), "[]");
+
+        let text = "He said \"hi\"\n\\ नमस्ते 👋";
+        let entries = [
+            entry("2020-10-06_14-03-22-2", text),
+            entry("2020-10-05_09-00-00", ""),
+        ];
+        let rows: serde_json::Value =
+            serde_json::from_str(&history_json(&entries, &mut days)).unwrap();
+        assert_eq!(
+            rows,
+            serde_json::json!([
+                {
+                    "id": "2020-10-06_14-03-22-2",
+                    "date": "2020-10-06",
+                    "day": "Tuesday, 6 October 2020",
+                    "time": "14:03",
+                    "text": text,
+                },
+                {
+                    "id": "2020-10-05_09-00-00",
+                    "date": "2020-10-05",
+                    "day": "Monday, 5 October 2020",
+                    "time": "09:00",
+                    "text": "",
+                },
+            ])
+        );
     }
 }

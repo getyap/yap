@@ -42,7 +42,15 @@ actor TranscriptCleanup {
 
     func install() async throws {
         let url = URL(string: "https://github.com/anomalyco/hex/releases/download/model-cleanup-tagger-3/HexCleanupTagger-3-macos.zip")!
-        let (archive, response) = try await URLSession.shared.download(from: url)
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        config.urlCredentialStorage = nil
+        let session = URLSession(configuration: config)
+        defer { session.finishTasksAndInvalidate() }
+        let (archive, response) = try await session.download(from: url)
         defer { try? FileManager.default.removeItem(at: archive) }
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
         let digest = SHA256.hash(data: try Data(contentsOf: archive, options: .mappedIfSafe))

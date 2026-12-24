@@ -10,7 +10,7 @@ use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use std::sync::OnceLock;
 use tiny_skia::{
     BlendMode, Color, FillRule, FilterQuality, LineCap, LineJoin, Paint, Path, PathBuilder,
-    Pixmap, PixmapPaint, Stroke, Transform,
+    Pixmap, PixmapMut, PixmapPaint, Stroke, Transform,
 };
 
 // ---------------------------------------------------------------------------
@@ -76,7 +76,7 @@ pub struct TextDrawOp {
     pub align_center: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct HudFrame {
     pub width: u32,
     pub height: u32,
@@ -90,6 +90,43 @@ pub struct HudFrame {
     pub interactive: bool,
     /// True while the HUD is visible or animating out.
     pub visible: bool,
+}
+
+/// Buffers reused by [`HudModel::render_cached`], so a 60 fps loop allocates no pixel memory
+/// while the surface size is stable. Keep one per window. Replace it with
+/// `HudRenderCache::default()` once the HUD hides to give the memory back.
+#[derive(Debug, Default)]
+pub struct HudRenderCache {
+    frame: HudFrame,
+    body: BodyLayer,
+}
+
+/// The last pill or card body (shadow, fill and border). It is the costliest part to draw and
+/// rarely changes between frames, so an identical one is copied instead of redrawn.
+#[derive(Debug, Default)]
+struct BodyLayer {
+    drawn: Option<BodyKey>,
+    pixels_rgba: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct BodyKey {
+    surface: (u32, u32),
+    ts: Transform,
+    body: PillBody,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct PillBody {
+    w: f32,
+    h: f32,
+    r: f32,
+    fill_rgb: [u8; 3],
+    border_rgb: [u8; 3],
+    shadow_blur: f32,
+    shadow_y: f32,
+    shadow_alpha: f32,
+    opacity: f32,
 }
 
 // ---------------------------------------------------------------------------
@@ -273,6 +310,56 @@ impl HudModel {
                 || (self.mode == Mode::Recording && self.hands_free))
     }
 
+    /// True when every further frame would look the same until the next state change, so the
+    /// caller can skip rendering and presenting.
+    ///
+    /// Keep calling [`tick`](Self::tick): the notice countdown and the copied-card dismissal
+    /// still run on it. Render once after any `set_*`, `show_*` or `mark_copied` call, since
+    /// those change the picture without unsettling it. An offer card that isn't hovered is never
+    /// static because its countdown ring moves every frame.
+    pub fn is_settled_static(&self) -> bool {
+        let still = match self.mode {
+            Mode::Notice => true,
+            Mode::Offer => self.hovered,
+            Mode::Recording | Mode::Busy | Mode::Failed => false,
+        };
+        self.phase == Phase::Shown
+            && still
+            && self
+                .mix_targets()
+                .iter()
+                .zip([
+                    self.popo_mix,
+                    self.busy_mix,
+                    self.failed_mix,
+                    self.labelled_mix,
+                    self.grow_mix,
+                ])
+                .all(|(target, mix)| (target - mix).abs() <= 0.001)
+    }
+
+    /// Resting values for the popo, busy, failed, labelled and grow mixes in the current mode.
+    fn mix_targets(&self) -> [f32; 5] {
+        [
+            self.mode == Mode::Recording && self.hands_free,
+            self.mode == Mode::Busy,
+            self.mode == Mode::Failed,
+            self.showing_label(),
+            self.mode == Mode::Offer,
+        ]
+        .map(|on| if on { 1.0 } else { 0.0 })
+    }
+
+    fn snap_mixes(&mut self) {
+        [
+            self.popo_mix,
+            self.busy_mix,
+            self.failed_mix,
+            self.labelled_mix,
+            self.grow_mix,
+        ] = self.mix_targets();
+    }
+
     pub fn is_copied(&self) -> bool {
         self.copied_at.is_some()
     }
@@ -389,21 +476,12 @@ impl HudModel {
         self.level += (eff_target - self.level) * (rate * dt).min(1.0);
 
         let morph = (MORPH_RATE * dt).min(1.0);
-        let target_popo = if self.mode == Mode::Recording && self.hands_free {
-            1.0
-        } else {
-            0.0
-        };
-        let target_busy = if self.mode == Mode::Busy { 1.0 } else { 0.0 };
-        let target_failed = if self.mode == Mode::Failed { 1.0 } else { 0.0 };
-        let target_labelled = if self.showing_label() { 1.0 } else { 0.0 };
-        let target_grow = if self.mode == Mode::Offer { 1.0 } else { 0.0 };
-
-        self.popo_mix += (target_popo - self.popo_mix) * morph;
-        self.busy_mix += (target_busy - self.busy_mix) * morph;
-        self.failed_mix += (target_failed - self.failed_mix) * morph;
-        self.labelled_mix += (target_labelled - self.labelled_mix) * morph;
-        self.grow_mix += (target_grow - self.grow_mix) * morph;
+        let [popo, busy, failed, labelled, grow] = self.mix_targets();
+        self.popo_mix += (popo - self.popo_mix) * morph;
+        self.busy_mix += (busy - self.busy_mix) * morph;
+        self.failed_mix += (failed - self.failed_mix) * morph;
+        self.labelled_mix += (labelled - self.labelled_mix) * morph;
+        self.grow_mix += (grow - self.grow_mix) * morph;
 
         if self.phase == Phase::Leaving && self.phase_elapsed >= LEAVE_SECS {
             self.phase = Phase::Hidden;
@@ -421,15 +499,7 @@ impl HudModel {
             self.elapsed_total = 0.35;
         }
         self.level = self.target_level;
-        self.popo_mix = if self.mode == Mode::Recording && self.hands_free {
-            1.0
-        } else {
-            0.0
-        };
-        self.busy_mix = if self.mode == Mode::Busy { 1.0 } else { 0.0 };
-        self.failed_mix = if self.mode == Mode::Failed { 1.0 } else { 0.0 };
-        self.labelled_mix = if self.showing_label() { 1.0 } else { 0.0 };
-        self.grow_mix = if self.mode == Mode::Offer { 1.0 } else { 0.0 };
+        self.snap_mixes();
         if self.mode == Mode::Busy && self.frozen_bar_heights.is_none() {
             let mut frozen = [BAR_MIN_H; BARS_COUNT];
             for (i, slot) in frozen.iter_mut().enumerate() {
@@ -541,48 +611,95 @@ impl HudModel {
 
     /// Renders the current HUD frame at `dpi_scale` into premultiplied BGRA8 pixels.
     pub fn render(&self, dpi_scale: f32) -> HudFrame {
+        let mut frame = HudFrame::default();
+        self.render_frame(dpi_scale, &mut frame, None);
+        frame
+    }
+
+    /// Same output as [`render`](Self::render), reusing the buffers in `cache`.
+    ///
+    /// The frame is mutable so callers can draw text straight onto its pixels. The next call
+    /// overwrites them.
+    pub fn render_cached<'a>(
+        &self,
+        dpi_scale: f32,
+        cache: &'a mut HudRenderCache,
+    ) -> &'a mut HudFrame {
+        self.render_frame(dpi_scale, &mut cache.frame, Some(&mut cache.body));
+        &mut cache.frame
+    }
+
+    fn render_frame(
+        &self,
+        dpi_scale: f32,
+        frame: &mut HudFrame,
+        mut body_layer: Option<&mut BodyLayer>,
+    ) {
         let scale_dpi = dpi_scale.clamp(0.5, 4.0);
         let (logical_w, logical_h) = self.desired_logical_size();
         let width = (logical_w * scale_dpi).ceil().max(1.0) as u32;
         let height = (logical_h * scale_dpi).ceil().max(1.0) as u32;
 
-        let visible = self.is_visible();
-        let interactive = self.is_interactive();
-
-        if !visible {
-            return HudFrame {
-                width,
-                height,
-                pixels_bgra: vec![0u8; (width * height * 4) as usize],
-                text_ops: Vec::new(),
-                buttons: Vec::new(),
-                interactive: false,
-                visible: false,
-            };
-        }
+        frame.width = width;
+        frame.height = height;
+        frame.visible = self.is_visible();
+        frame.interactive = self.is_interactive();
+        frame.text_ops.clear();
+        frame.buttons.clear();
+        frame
+            .pixels_bgra
+            .resize((width as usize) * (height as usize) * 4, 0);
 
         let (anim_scale, drop, opacity) = self.phase_animation();
-        let mut pixmap = Pixmap::new(width, height).expect("valid hud pixmap dimensions");
-        let mut text_ops = Vec::new();
-        let left_fraction = (self.countdown / self.limit.max(0.01)).clamp(0.0, 1.0);
+        let mut body_drawn = false;
+        if frame.visible && opacity > 0.002 {
+            if let Some((ts, body)) = self.body(logical_w, logical_h, scale_dpi) {
+                let key = BodyKey {
+                    surface: (width, height),
+                    ts,
+                    body,
+                };
+                match body_layer.as_deref_mut() {
+                    Some(layer) if layer.drawn == Some(key) => {
+                        frame.pixels_bgra.copy_from_slice(&layer.pixels_rgba);
+                    }
+                    layer => {
+                        frame.pixels_bgra.fill(0);
+                        let mut canvas =
+                            PixmapMut::from_bytes(&mut frame.pixels_bgra, width, height)
+                                .expect("valid hud pixmap dimensions");
+                        draw_pill_body(&mut canvas, ts, &body);
+                        if let Some(layer) = layer {
+                            layer.pixels_rgba.clear();
+                            layer.pixels_rgba.extend_from_slice(&frame.pixels_bgra);
+                            layer.drawn = Some(key);
+                        }
+                    }
+                }
+                body_drawn = true;
+            }
+        }
+        if !body_drawn {
+            frame.pixels_bgra.fill(0);
+        }
+        if !frame.visible {
+            return;
+        }
 
         if opacity > 0.002 {
+            let pixmap = &mut PixmapMut::from_bytes(&mut frame.pixels_bgra, width, height)
+                .expect("valid hud pixmap dimensions");
+            let text_ops = &mut frame.text_ops;
+            let left_fraction = (self.countdown / self.limit.max(0.01)).clamp(0.0, 1.0);
             if self.mode == Mode::Notice {
                 self.draw_notice(
-                    &mut pixmap,
-                    &mut text_ops,
-                    logical_w,
-                    logical_h,
-                    scale_dpi,
-                    anim_scale,
-                    drop,
-                    opacity,
+                    pixmap, text_ops, logical_w, logical_h, scale_dpi, anim_scale, drop, opacity,
                 );
             } else {
                 if self.grow_mix > 0.001 {
                     self.draw_card(
-                        &mut pixmap,
-                        &mut text_ops,
+                        pixmap,
+                        text_ops,
                         logical_w,
                         logical_h,
                         scale_dpi,
@@ -593,8 +710,8 @@ impl HudModel {
                     );
                 }
                 self.draw_pill(
-                    &mut pixmap,
-                    &mut text_ops,
+                    pixmap,
+                    text_ops,
                     logical_w,
                     logical_h,
                     scale_dpi,
@@ -607,26 +724,89 @@ impl HudModel {
         }
 
         // Convert tiny-skia's premultiplied RGBA8 into Win32's premultiplied BGRA8.
-        let mut pixels_bgra = pixmap.take();
-        for px in pixels_bgra.chunks_exact_mut(4) {
+        for px in frame.pixels_bgra.chunks_exact_mut(4) {
             px.swap(0, 2);
         }
 
-        let buttons = self
-            .logical_buttons(logical_w, logical_h)
-            .into_iter()
-            .map(|(btn, rect)| (btn, rect.scaled(scale_dpi)))
-            .collect();
-
-        HudFrame {
-            width,
-            height,
-            pixels_bgra,
-            text_ops,
-            buttons,
-            interactive,
-            visible,
+        self.push_logical_buttons(logical_w, logical_h, &mut frame.buttons);
+        for (_, rect) in &mut frame.buttons {
+            *rect = rect.scaled(scale_dpi);
         }
+    }
+
+    /// The notice, card or pill body for this frame, which always sits below everything else.
+    fn body(&self, logical_w: f32, logical_h: f32, dpi_scale: f32) -> Option<(Transform, PillBody)> {
+        let (anim_scale, drop, opacity) = self.phase_animation();
+        let body = if self.mode == Mode::Notice {
+            PillBody {
+                w: self.notice_width,
+                h: NOTICE_H,
+                r: NOTICE_RADIUS,
+                fill_rgb: COL_SHADE_BLACK,
+                border_rgb: COL_VAST_900,
+                shadow_blur: 14.0,
+                shadow_y: 3.0,
+                shadow_alpha: 0.44,
+                opacity,
+            }
+        } else if self.grow_mix > 0.001 {
+            let (w, h, r) = self.card_shape();
+            PillBody {
+                w,
+                h,
+                r,
+                fill_rgb: COL_VAST_950,
+                border_rgb: COL_VAST_900,
+                shadow_blur: 15.0,
+                shadow_y: 3.5,
+                shadow_alpha: 0.48,
+                opacity,
+            }
+        } else if self.grow_mix < 0.001 {
+            PillBody {
+                w: self.current_pill_width(),
+                h: PILL_H,
+                r: PILL_H * 0.5,
+                fill_rgb: COL_SHADE_BLACK,
+                border_rgb: if self.failure == HudFailure::Error && self.failed_mix > 0.2 {
+                    COL_DESTRUCTIVE_500
+                } else {
+                    COL_VAST_900
+                },
+                shadow_blur: 12.0,
+                shadow_y: 2.0,
+                shadow_alpha: 0.42,
+                opacity: opacity * self.pill_fade(),
+            }
+        } else {
+            return None;
+        };
+        let center_y = logical_h - SHADOW_PAD - body.h * 0.5 + drop;
+        let ts = surface_transform(
+            logical_w * 0.5,
+            center_y,
+            body.w,
+            body.h,
+            anim_scale,
+            dpi_scale,
+        );
+        Some((ts, body))
+    }
+
+    /// How much of the pill's content shows while it grows into the card.
+    fn pill_fade(&self) -> f32 {
+        (1.0 - 4.0 * self.grow_mix).clamp(0.0, 1.0)
+    }
+
+    /// `(width, height, corner radius)` of the pill as it grows into the card.
+    fn card_shape(&self) -> (f32, f32, f32) {
+        let g = self.grow_mix * self.grow_mix * (3.0 - 2.0 * self.grow_mix);
+        let lerp = |a: f32, b: f32| a + (b - a) * g;
+        (
+            lerp(self.current_pill_width(), CARD_W),
+            lerp(PILL_H, self.card_height),
+            lerp(PILL_H * 0.5, CARD_RADIUS),
+        )
     }
 
     // -----------------------------------------------------------------------
@@ -674,15 +854,7 @@ impl HudModel {
             self.hovered_button = None;
             self.level = 0.0;
             self.target_level = 0.0;
-            self.popo_mix = if new_mode == Mode::Recording && self.hands_free {
-                1.0
-            } else {
-                0.0
-            };
-            self.busy_mix = if new_mode == Mode::Busy { 1.0 } else { 0.0 };
-            self.failed_mix = if new_mode == Mode::Failed { 1.0 } else { 0.0 };
-            self.labelled_mix = if self.showing_label() { 1.0 } else { 0.0 };
-            self.grow_mix = if new_mode == Mode::Offer { 1.0 } else { 0.0 };
+            self.snap_mixes();
         } else if self.phase == Phase::Leaving {
             self.phase = Phase::Entering;
             self.phase_elapsed = 0.0;
@@ -772,9 +944,9 @@ impl HudModel {
         )
     }
 
-    fn logical_buttons(&self, sw: f32, sh: f32) -> Vec<(HudButton, RectF)> {
+    fn push_logical_buttons(&self, sw: f32, sh: f32, out: &mut Vec<(HudButton, RectF)>) {
         if !self.is_interactive() {
-            return Vec::new();
+            return;
         }
         match self.mode {
             Mode::Recording if self.hands_free => {
@@ -783,7 +955,7 @@ impl HudModel {
                 let cy = top + PILL_H * 0.5;
                 let inset = 6.0 + BTN_SIZE * 0.5;
                 let r = BTN_SIZE * 0.5 + 2.0;
-                vec![
+                out.extend([
                     (
                         HudButton::Cancel,
                         RectF::new(left + inset - r, cy - r, r * 2.0, r * 2.0),
@@ -792,15 +964,15 @@ impl HudModel {
                         HudButton::Stop,
                         RectF::new(left + POPO_W - inset - r, cy - r, r * 2.0, r * 2.0),
                     ),
-                ]
+                ]);
             }
             Mode::Failed => {
                 let (_, _, (cx, cy)) = self.failed_layout(sw, sh);
                 let r = BTN_SIZE * 0.5 + 3.0;
-                vec![(
+                out.push((
                     self.failed_action_button(),
                     RectF::new(cx - r, cy - r, r * 2.0, r * 2.0),
-                )]
+                ));
             }
             Mode::Offer => {
                 let (ox, oy) = self.card_origin(sw, sh);
@@ -808,7 +980,7 @@ impl HudModel {
                 let close_cy = oy + 12.0 + CARD_CLOSE_SIZE * 0.5;
                 let close_r = CARD_CLOSE_SIZE * 0.5 + 2.0;
                 let copy_local = self.copy_button_rect_local();
-                vec![
+                out.extend([
                     (
                         HudButton::Close,
                         RectF::new(
@@ -827,9 +999,9 @@ impl HudModel {
                             copy_local.h,
                         ),
                     ),
-                ]
+                ]);
             }
-            _ => Vec::new(),
+            _ => {}
         }
     }
 
@@ -840,7 +1012,7 @@ impl HudModel {
     #[allow(clippy::too_many_arguments)]
     fn draw_pill(
         &self,
-        pixmap: &mut Pixmap,
+        pixmap: &mut PixmapMut,
         text_ops: &mut Vec<TextDrawOp>,
         logical_w: f32,
         logical_h: f32,
@@ -850,7 +1022,7 @@ impl HudModel {
         opacity: f32,
         left_fraction: f32,
     ) {
-        let fade = (1.0 - 4.0 * self.grow_mix).clamp(0.0, 1.0);
+        let fade = self.pill_fade();
         if fade <= 0.01 {
             return;
         }
@@ -861,27 +1033,6 @@ impl HudModel {
         let center_y = logical_h - SHADOW_PAD - cy + drop;
 
         let ts = surface_transform(center_x, center_y, pw, PILL_H, anim_scale, dpi_scale);
-
-        if self.grow_mix < 0.001 {
-            let border = if self.failure == HudFailure::Error && self.failed_mix > 0.2 {
-                COL_DESTRUCTIVE_500
-            } else {
-                COL_VAST_900
-            };
-            draw_pill_body(
-                pixmap,
-                ts,
-                pw,
-                PILL_H,
-                PILL_H * 0.5,
-                COL_SHADE_BLACK,
-                border,
-                12.0,
-                2.0,
-                0.42,
-                opacity * fade,
-            );
-        }
 
         // Hands-free left Cancel (×) and right Stop (■) circular buttons (matching macOS HudPanel.swift)
         let btn_alpha = self.popo_mix * (1.0 - self.busy_mix) * (1.0 - self.failed_mix) * fade * opacity;
@@ -1046,7 +1197,7 @@ impl HudModel {
     #[allow(clippy::too_many_arguments)]
     fn draw_notice(
         &self,
-        pixmap: &mut Pixmap,
+        pixmap: &mut PixmapMut,
         text_ops: &mut Vec<TextDrawOp>,
         logical_w: f32,
         logical_h: f32,
@@ -1060,20 +1211,6 @@ impl HudModel {
         let center_x = logical_w * 0.5;
         let center_y = logical_h - SHADOW_PAD - h * 0.5 + drop;
         let ts = surface_transform(center_x, center_y, w, h, anim_scale, dpi_scale);
-
-        draw_pill_body(
-            pixmap,
-            ts,
-            w,
-            h,
-            NOTICE_RADIUS,
-            COL_SHADE_BLACK,
-            COL_VAST_900,
-            14.0,
-            3.0,
-            0.44,
-            opacity,
-        );
 
         let icon_x = NOTICE_PAD_X;
         let icon_y = (h - NOTICE_ICON_SIZE) * 0.5;
@@ -1101,7 +1238,7 @@ impl HudModel {
     #[allow(clippy::too_many_arguments)]
     fn draw_card(
         &self,
-        pixmap: &mut Pixmap,
+        pixmap: &mut PixmapMut,
         text_ops: &mut Vec<TextDrawOp>,
         logical_w: f32,
         logical_h: f32,
@@ -1111,31 +1248,10 @@ impl HudModel {
         opacity: f32,
         left_fraction: f32,
     ) {
-        let g = self.grow_mix * self.grow_mix * (3.0 - 2.0 * self.grow_mix);
-        let lerp = |a: f32, b: f32| a + (b - a) * g;
-
-        let pw = self.current_pill_width();
-        let w = lerp(pw, CARD_W);
-        let h = lerp(PILL_H, self.card_height);
-        let r = lerp(PILL_H * 0.5, CARD_RADIUS);
-
+        let (w, h, _) = self.card_shape();
         let center_x = logical_w * 0.5;
         let center_y = logical_h - SHADOW_PAD - h * 0.5 + drop;
         let ts = surface_transform(center_x, center_y, w, h, anim_scale, dpi_scale);
-
-        draw_pill_body(
-            pixmap,
-            ts,
-            w,
-            h,
-            r,
-            COL_VAST_950,
-            COL_VAST_900,
-            15.0,
-            3.5,
-            0.48,
-            opacity,
-        );
 
         let content_alpha = ((self.grow_mix - 0.55) / 0.45).clamp(0.0, 1.0) * opacity;
         if content_alpha <= 0.01 {
@@ -1382,20 +1498,18 @@ fn rgba_u8(rgb: [u8; 3], alpha: f32) -> [u8; 4] {
 // Primitive vector helpers (tiny-skia)
 // ---------------------------------------------------------------------------
 
-#[allow(clippy::too_many_arguments)]
-fn draw_pill_body(
-    pixmap: &mut Pixmap,
-    ts: Transform,
-    w: f32,
-    h: f32,
-    r: f32,
-    fill_rgb: [u8; 3],
-    border_rgb: [u8; 3],
-    shadow_blur: f32,
-    shadow_y: f32,
-    shadow_alpha: f32,
-    opacity: f32,
-) {
+fn draw_pill_body(pixmap: &mut PixmapMut, ts: Transform, body: &PillBody) {
+    let PillBody {
+        w,
+        h,
+        r,
+        fill_rgb,
+        border_rgb,
+        shadow_blur,
+        shadow_y,
+        shadow_alpha,
+        opacity,
+    } = *body;
     let clamped_r = r.min(w.min(h) * 0.5);
 
     // Soft layered drop shadow (16 concentric feathered shells clamped inside SHADOW_PAD)
@@ -1477,7 +1591,7 @@ fn rounded_rect_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<Path> {
 
 #[allow(clippy::too_many_arguments)]
 fn fill_rounded_rect(
-    pixmap: &mut Pixmap,
+    pixmap: &mut PixmapMut,
     ts: Transform,
     x: f32,
     y: f32,
@@ -1497,7 +1611,7 @@ fn fill_rounded_rect(
 
 #[allow(clippy::too_many_arguments)]
 fn stroke_rounded_rect(
-    pixmap: &mut Pixmap,
+    pixmap: &mut PixmapMut,
     ts: Transform,
     x: f32,
     y: f32,
@@ -1522,7 +1636,7 @@ fn stroke_rounded_rect(
     pixmap.stroke_path(&path, &paint, &stroke, ts, None);
 }
 
-fn fill_circle(pixmap: &mut Pixmap, ts: Transform, cx: f32, cy: f32, r: f32, color: Color) {
+fn fill_circle(pixmap: &mut PixmapMut, ts: Transform, cx: f32, cy: f32, r: f32, color: Color) {
     if r <= 0.05 {
         return;
     }
@@ -1572,7 +1686,7 @@ fn arc_path(cx: f32, cy: f32, r: f32, start_angle: f32, sweep_angle: f32) -> Opt
 
 #[allow(clippy::too_many_arguments)]
 fn stroke_arc(
-    pixmap: &mut Pixmap,
+    pixmap: &mut PixmapMut,
     ts: Transform,
     cx: f32,
     cy: f32,
@@ -1599,7 +1713,7 @@ fn stroke_arc(
 
 #[allow(clippy::too_many_arguments)]
 fn stroke_x_icon(
-    pixmap: &mut Pixmap,
+    pixmap: &mut PixmapMut,
     ts: Transform,
     cx: f32,
     cy: f32,
@@ -1631,7 +1745,7 @@ fn stroke_x_icon(
 
 #[allow(clippy::too_many_arguments)]
 fn draw_conic_spinner(
-    pixmap: &mut Pixmap,
+    pixmap: &mut PixmapMut,
     ts: Transform,
     cx: f32,
     cy: f32,
@@ -1661,7 +1775,7 @@ fn draw_conic_spinner(
     }
 }
 
-fn draw_retry_arrow(pixmap: &mut Pixmap, ts: Transform, rx: f32, cy: f32, alpha: f32) {
+fn draw_retry_arrow(pixmap: &mut PixmapMut, ts: Transform, rx: f32, cy: f32, alpha: f32) {
     let start = -FRAC_PI_2 + 0.85;
     let sweep = TAU - 1.25;
     let arrow_r = 4.0;
@@ -1803,7 +1917,7 @@ fn yap_logo_pixmap() -> Option<&'static Pixmap> {
 
 /// 16x16 Yap logo shown in the top-left of the Copy Card (matches macOS HudPanel.swift).
 fn draw_yap_wave_badge(
-    pixmap: &mut Pixmap,
+    pixmap: &mut PixmapMut,
     ts: Transform,
     x: f32,
     y: f32,
@@ -1838,7 +1952,7 @@ fn draw_yap_wave_badge(
 }
 
 /// Subtle double-page copy icon for the Copy button.
-fn draw_copy_icon(pixmap: &mut Pixmap, ts: Transform, x: f32, y: f32, size: f32, alpha: f32) {
+fn draw_copy_icon(pixmap: &mut PixmapMut, ts: Transform, x: f32, y: f32, size: f32, alpha: f32) {
     let color = rgba(COL_SAND_600, alpha);
     let s = size / 13.0;
 
@@ -1875,7 +1989,7 @@ fn draw_copy_icon(pixmap: &mut Pixmap, ts: Transform, x: f32, y: f32, size: f32,
 }
 
 /// Vector microphone icon for `NoticeIcon::Mic`.
-fn draw_mic_icon(pixmap: &mut Pixmap, ts: Transform, x: f32, y: f32, size: f32, alpha: f32) {
+fn draw_mic_icon(pixmap: &mut PixmapMut, ts: Transform, x: f32, y: f32, size: f32, alpha: f32) {
     let color = rgba(COL_SAND_50, alpha);
     let s = size / 14.0;
     let cx = x + size * 0.5;
@@ -1925,7 +2039,7 @@ fn draw_mic_icon(pixmap: &mut Pixmap, ts: Transform, x: f32, y: f32, size: f32, 
 }
 
 /// Vector checkmark icon for `NoticeIcon::Check` and "Copied" button state.
-fn draw_check_icon(pixmap: &mut Pixmap, ts: Transform, x: f32, y: f32, size: f32, alpha: f32) {
+fn draw_check_icon(pixmap: &mut PixmapMut, ts: Transform, x: f32, y: f32, size: f32, alpha: f32) {
     let color = rgba(COL_SAND_50, alpha);
     let s = size / 14.0;
 
@@ -2293,5 +2407,89 @@ mod tests {
         let lines = wrap_text(long, CARD_BODY_PT, false, CARD_W - 2.0 * CARD_PAD, CARD_MAX_LINES);
         assert_eq!(lines.len(), 3);
         assert!(lines[2].ends_with('\u{2026}'));
+    }
+
+    fn assert_same_frame(a: &HudFrame, b: &HudFrame, what: &str) {
+        assert_eq!((a.width, a.height), (b.width, b.height), "{what}");
+        assert!(a.pixels_bgra == b.pixels_bgra, "{what}: pixels differ");
+        assert_eq!(format!("{:?}", a.text_ops), format!("{:?}", b.text_ops), "{what}");
+        assert_eq!(a.buttons, b.buttons, "{what}");
+        assert_eq!((a.interactive, a.visible), (b.interactive, b.visible), "{what}");
+    }
+
+    #[test]
+    fn render_cached_matches_render_and_reuses_buffers() {
+        let mut cache = HudRenderCache::default();
+        let mut m = HudModel::new();
+        let steps: [(&str, fn(&mut HudModel)); 7] = [
+            ("recording", |m| m.show_recording(false)),
+            ("hands-free", |m| m.show_recording(true)),
+            ("busy", |m| m.set_busy()),
+            ("failed", |m| m.set_failed(HudFailure::Error)),
+            ("offer", |m| m.set_offer("Copy this dictation text.")),
+            ("notice", |m| m.set_notice("Using a new mic", NoticeIcon::Mic)),
+            ("hiding", |m| m.begin_hide()),
+        ];
+        assert_same_frame(&m.render(1.0), m.render_cached(1.0, &mut cache), "hidden");
+        for (name, step) in steps {
+            step(&mut m);
+            m.set_level(0.6);
+            for i in 0..12 {
+                m.tick(0.03);
+                let frame = m.render_cached(1.0, &mut cache);
+                assert_same_frame(&m.render(1.0), frame, &format!("{name} {i}"));
+                // Callers draw text onto the pixels; it must not leak into the next frame.
+                frame.pixels_bgra.fill(0x7f);
+            }
+        }
+        // Switching DPI redraws at the new size.
+        m.set_notice("Using a new mic", NoticeIcon::Mic);
+        m.settle_for_snapshot();
+        assert_same_frame(&m.render(1.5), m.render_cached(1.5, &mut cache), "dpi");
+
+        let pixels = m.render_cached(1.5, &mut cache).pixels_bgra.as_ptr();
+        let body = cache.body.pixels_rgba.as_ptr();
+        m.tick(0.016);
+        assert_eq!(m.render_cached(1.5, &mut cache).pixels_bgra.as_ptr(), pixels);
+        assert_eq!(cache.body.pixels_rgba.as_ptr(), body);
+    }
+
+    #[test]
+    fn settled_static_only_when_frames_stop_changing() {
+        let mut m = HudModel::new();
+        assert!(!m.is_settled_static(), "hidden");
+
+        m.set_notice("Using a new mic", NoticeIcon::Mic);
+        assert!(!m.is_settled_static(), "entering");
+        while m.phase != Phase::Shown {
+            m.tick(0.016);
+        }
+        assert!(m.is_settled_static(), "shown notice");
+        let before = m.render(1.0);
+        m.tick(0.016);
+        assert_same_frame(&before, &m.render(1.0), "static notice");
+        m.begin_hide();
+        assert!(!m.is_settled_static(), "leaving");
+
+        let mut m = HudModel::new();
+        m.show_recording(false);
+        m.settle_for_snapshot();
+        assert!(!m.is_settled_static(), "recording animates");
+        m.set_offer("Copy this dictation text.");
+        m.set_hovered(true, Some(HudButton::Copy));
+        assert!(!m.is_settled_static(), "card still growing");
+        for _ in 0..60 {
+            m.tick(0.016);
+        }
+        assert!(m.is_settled_static(), "hovered card");
+        m.set_hovered(false, None);
+        assert!(!m.is_settled_static(), "countdown ring moves");
+
+        m.set_busy();
+        m.settle_for_snapshot();
+        assert!(!m.is_settled_static(), "spinner moves");
+        m.set_failed(HudFailure::Cancelled);
+        m.settle_for_snapshot();
+        assert!(!m.is_settled_static(), "failure countdown moves");
     }
 }

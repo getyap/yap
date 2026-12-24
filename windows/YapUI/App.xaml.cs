@@ -11,7 +11,7 @@ public partial class App : Application
     private MainWindow? _mainWindow;
     private OnboardingWindow? _onboardingWindow;
     private DispatcherQueue? _dispatcher;
-    private bool _allowExit;
+    private bool _exiting;
     private bool _mainWarmed;
     private bool _pendingShowAfterWarmup;
     private string _pendingTab = "history";
@@ -58,17 +58,9 @@ public partial class App : Application
 
         Ipc.DaemonDisconnected += () =>
         {
-            _dispatcher?.TryEnqueue(() =>
-            {
-                // If yap.exe exited/crashed while we are running hidden in the background,
-                // exit cleanly instead of leaving an orphaned YapUI.exe behind.
-                bool anyVisible = (_mainWindow is not null && WindowHelpers.GetAppWindow(_mainWindow).IsVisible)
-                    || (_onboardingWindow is not null && WindowHelpers.GetAppWindow(_onboardingWindow).IsVisible);
-                if (!anyVisible)
-                {
-                    ForceExit();
-                }
-            });
+            // If yap.exe exited/crashed while we are running hidden in the background,
+            // exit cleanly instead of leaving an orphaned YapUI.exe behind.
+            _dispatcher?.TryEnqueue(ExitIfNothingVisible);
         };
 
         Ipc.Start();
@@ -89,6 +81,8 @@ public partial class App : Application
 
     public void NavigateTo(string target)
     {
+        if (_exiting) return;
+
         if (target.Equals("onboarding", StringComparison.OrdinalIgnoreCase))
         {
             ShowOnboarding();
@@ -110,21 +104,17 @@ public partial class App : Application
         var appWin = WindowHelpers.GetAppWindow(win);
         appWin.Closing += (sender, e) =>
         {
-            if (_allowExit) return;
-            // Keep the WinUI 3 + Mica surface warm in memory so subsequent opens are instant
-            // (< 30 ms, zero black flash), while trimming unused working set pages.
-            e.Cancel = true;
-            win.PrepareForHide();
-            WindowHelpers.HideAndTrim(win);
+            // Release the keyboard hook and resume global shortcuts while the pipe is still open.
+            win.PrepareForClose();
         };
         win.Closed += (_, _) =>
         {
             _mainWindow = null;
             _mainWarmed = false;
-            if (_allowExit)
-            {
-                ForceExit();
-            }
+            _pendingShowAfterWarmup = false;
+            // Exit rather than hide: a resident CLR + WinUI 3 + Mica process costs ~80-150 MB
+            // while nobody is looking at it. yap.exe relaunches us on demand.
+            ExitIfNothingVisible();
         };
 
         _mainWindow = win;
@@ -148,6 +138,7 @@ public partial class App : Application
         win.Activate();
         WaitForCompositionFrames(5, () =>
         {
+            if (!ReferenceEquals(_mainWindow, win)) return;
             _mainWarmed = true;
             if (_pendingShowAfterWarmup)
             {
@@ -173,7 +164,8 @@ public partial class App : Application
     {
         if (_mainWindow is not null && !_mainWarmed)
         {
-            // Still finishing hidden warmup (~50 ms); reveal immediately once composed.
+            // Still composing its first frames while cloaked (~50 ms); the warmup callback
+            // applies this tab and reveals the window.
             _pendingTab = tab;
             _pendingShowAfterWarmup = true;
             return;
@@ -192,13 +184,19 @@ public partial class App : Application
 
         if (isCold)
         {
-            // Cloak until the first 2 DirectComposition/Mica frames finish painting so even a
+            // Cloak until the first DirectComposition/Mica frames finish painting so even a
             // cold launch never flashes an uncomposed black rectangle.
             WindowHelpers.SetCloaked(win, true);
             win.Activate();
             WaitForCompositionFrames(5, () =>
             {
+                if (!ReferenceEquals(_mainWindow, win)) return;
                 _mainWarmed = true;
+                if (_pendingShowAfterWarmup)
+                {
+                    _pendingShowAfterWarmup = false;
+                    win.SelectTab(_pendingTab);
+                }
                 if (Ipc.HasReceivedState)
                 {
                     win.ApplyState(Ipc.LatestState);
@@ -221,10 +219,8 @@ public partial class App : Application
             _onboardingWindow.Closed += (_, _) =>
             {
                 _onboardingWindow = null;
-                if (_allowExit)
-                {
-                    ForceExit();
-                }
+                // "Open Settings" shows the main window before closing this one, so it stays alive.
+                ExitIfNothingVisible();
             };
         }
         if (Ipc.HasReceivedState)
@@ -271,9 +267,25 @@ public partial class App : Application
         CompositionTarget.Rendering += handler;
     }
 
+    /// Exits once no window is on screen. A cloaked window that is still composing counts as
+    /// visible; a prewarmed (`--hidden`) main window that was never shown does not.
+    private void ExitIfNothingVisible()
+    {
+        if (_exiting) return;
+        if (!IsOnScreen(_mainWindow) && !IsOnScreen(_onboardingWindow))
+        {
+            ForceExit();
+        }
+    }
+
+    private static bool IsOnScreen(Window? window) =>
+        window is not null && WindowHelpers.GetAppWindow(window).IsVisible;
+
     private void ForceExit()
     {
-        _allowExit = true;
+        // Exit() can close remaining windows, whose Closed handlers lead back here.
+        if (_exiting) return;
+        _exiting = true;
         Ipc.Dispose();
         Exit();
     }

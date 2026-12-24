@@ -48,13 +48,20 @@ Kirigami.ScrollablePage {
         copiedTimer.restart();
     }
 
+    // Refreshes at once whenever it starts again. It also runs in the background while a
+    // recording plays, to notice when playback ends.
     Timer {
         interval: 1000
-        running: true
+        running: page.visible
+            && (Qt.application.state === Qt.ApplicationActive || history.playing !== "")
         repeat: true
         triggeredOnStart: true
         onTriggered: history.refresh()
     }
+
+    // The window can open or be uncovered without getting focus.
+    onVisibleChanged: if (visible) history.refresh()
+    Component.onCompleted: history.refresh()
 
     ListModel {
         id: entries

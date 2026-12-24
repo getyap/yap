@@ -11,6 +11,7 @@ public enum GoogleSpeechProtocol {
     public static let language = Data("en-US".utf8)
     public static let replyField: UInt64 = 1_253_625
     public static let endOfAudio = Data([0x18, 0x01])
+    public static let targetUploadBytes = 16_000 // 0.5s of 16kHz s16le (coalesces mic callbacks without delaying release)
     public static let maxUploadBytes = 160_000 // 5s of 16kHz s16le
 
     /// Length-delimited protobuf field.
@@ -57,6 +58,36 @@ public enum GoogleSpeechProtocol {
         return out
     }
 
+    /// `application/x-www-form-urlencoded` body. Audio uploads are ~21 KB of base64 per half second,
+    /// so this writes into one preallocated buffer instead of appending to `Data` byte by byte.
+    public static func formEncode(_ pairs: [(String, Data)]) -> Data {
+        let hexDigits: StaticString = "0123456789ABCDEF"
+        let capacity = pairs.reduce(0) { $0 + ($1.0.utf8.count + $1.1.count) * 3 + 2 }
+        let body = [UInt8](unsafeUninitializedCapacity: capacity) { out, count in
+            func append(_ b: UInt8) {
+                out[count] = b
+                count += 1
+            }
+            func appendEncoded(_ b: UInt8) {
+                switch b {
+                case 0x30...0x39, 0x41...0x5A, 0x61...0x7A, 0x2D, 0x2E, 0x5F, 0x2A: // 0-9 A-Z a-z - . _ *
+                    append(b)
+                default:
+                    append(0x25) // %
+                    append(hexDigits.utf8Start[Int(b >> 4)])
+                    append(hexDigits.utf8Start[Int(b & 0x0F)])
+                }
+            }
+            for (index, (key, value)) in pairs.enumerated() {
+                if index > 0 { append(0x26) } // &
+                for b in key.utf8 { appendEncoded(b) }
+                append(0x3D) // =
+                value.withUnsafeBytes { for b in $0 { appendEncoded(b) } }
+            }
+        }
+        return Data(body)
+    }
+
     public enum ProtoValue {
         case int(UInt64)
         case bytes(Data)
@@ -64,82 +95,93 @@ public enum GoogleSpeechProtocol {
     }
 
     public static func parseFields(_ data: Data) -> [(UInt64, ProtoValue)] {
-        let bytes = Array(data)
-        var idx = 0
         var result: [(UInt64, ProtoValue)] = []
+        data.withUnsafeBytes { raw in
+            let count = raw.count
+            var idx = 0
 
-        func readVarint() -> UInt64? {
-            var n: UInt64 = 0
-            var shift: UInt64 = 0
-            while shift < 64 && idx < bytes.count {
-                let b = bytes[idx]
-                idx += 1
-                n |= UInt64(b & 0x7F) << shift
-                if b < 0x80 { return n }
-                shift += 7
-            }
-            return nil
-        }
-
-        while idx < bytes.count {
-            guard let key = readVarint() else { break }
-            let wireType = key & 7
-            let number = key >> 3
-            switch wireType {
-            case 0:
-                guard let v = readVarint() else { return result }
-                result.append((number, .int(v)))
-            case 1:
-                guard idx + 8 <= bytes.count else { return result }
-                idx += 8
-                result.append((number, .fixed))
-            case 2:
-                guard let len = readVarint(), let n = Int(exactly: len), idx + n <= bytes.count else {
-                    return result
+            @inline(__always)
+            func readVarint() -> UInt64? {
+                var n: UInt64 = 0
+                var shift: UInt64 = 0
+                while shift < 64 && idx < count {
+                    let b = raw[idx]
+                    idx += 1
+                    n |= UInt64(b & 0x7F) << shift
+                    if b < 0x80 { return n }
+                    shift += 7
                 }
-                let slice = Data(bytes[idx..<(idx + n)])
-                idx += n
-                result.append((number, .bytes(slice)))
-            case 5:
-                guard idx + 4 <= bytes.count else { return result }
-                idx += 4
-                result.append((number, .fixed))
-            default:
-                return result
+                return nil
+            }
+
+            while idx < count {
+                guard let key = readVarint() else { break }
+                let wireType = key & 7
+                let number = key >> 3
+                switch wireType {
+                case 0:
+                    guard let v = readVarint() else { return }
+                    result.append((number, .int(v)))
+                case 1:
+                    guard idx + 8 <= count else { return }
+                    idx += 8
+                    result.append((number, .fixed))
+                case 2:
+                    guard let len = readVarint(), let n = Int(exactly: len), idx + n <= count else {
+                        return
+                    }
+                    let slice = Data(bytes: raw.baseAddress!.advanced(by: idx), count: n)
+                    idx += n
+                    result.append((number, .bytes(slice)))
+                case 5:
+                    guard idx + 4 <= count else { return }
+                    idx += 4
+                    result.append((number, .fixed))
+                default:
+                    return
+                }
             }
         }
         return result
     }
 
-    private static func firstInt(_ msg: Data, field number: UInt64) -> UInt64? {
-        for (n, v) in parseFields(msg) {
-            if n == number, case let .int(i) = v { return i }
-        }
-        return nil
-    }
-
-    private static func bytesFields(_ msg: Data, field number: UInt64) -> [Data] {
-        parseFields(msg).compactMap { n, v in
-            if n == number, case let .bytes(b) = v { return b }
-            return nil
-        }
-    }
-
-    /// Extracts transcript text from one protobuf reply message. Throws on service error.
+    /// Extracts transcript text from one protobuf reply message in a single parse pass.
+    /// Throws on service error.
     public static func parseReply(_ msg: Data) throws -> String? {
-        if firstInt(msg, field: 1) == 2 {
-            let code = firstInt(msg, field: 2) ?? 0
-            throw SpeechServiceError.serviceError(code)
+        var status: UInt64?
+        var errorCode: UInt64 = 0
+        var wrapped: Data?
+
+        for (n, v) in parseFields(msg) {
+            if n == 1, case let .int(i) = v, status == nil {
+                status = i
+            } else if n == 2, case let .int(i) = v {
+                errorCode = i
+            } else if n == replyField, case let .bytes(b) = v, wrapped == nil {
+                wrapped = b
+            }
         }
-        guard let wrapped = bytesFields(msg, field: replyField).first,
-              let result = bytesFields(wrapped, field: 1).first
-        else {
-            return nil
+        if status == 2 {
+            throw SpeechServiceError.serviceError(errorCode)
         }
+        guard let wrapped else { return nil }
+
+        var result: Data?
+        for (n, v) in parseFields(wrapped) where n == 1 {
+            if case let .bytes(b) = v {
+                result = b
+                break
+            }
+        }
+        guard let result else { return nil }
+
         var text = ""
-        for hypothesis in bytesFields(result, field: 3) {
-            for token in bytesFields(hypothesis, field: 3) {
-                for wordBytes in bytesFields(token, field: 1) {
+        for (n, v) in parseFields(result) where n == 3 {
+            guard case let .bytes(hypothesis) = v else { continue }
+            for (hn, hv) in parseFields(hypothesis) where hn == 3 {
+                guard case let .bytes(token) = hv else { continue }
+                for (tn, tv) in parseFields(token) where tn == 1 {
+                    guard case let .bytes(wordBytes) = tv else { continue }
                     guard let s = String(data: wordBytes, encoding: .utf8) else {
                         throw SpeechServiceError.invalidUTF8
                     }
@@ -177,37 +219,70 @@ public enum SpeechServiceError: LocalizedError, Equatable, Sendable {
 /// Splits a Google WebChannel response stream into `<length>\n<json>` frames.
 public struct WebChannelFrames: Sendable {
     private var buffer = Data()
+    private var readOffset = 0
 
     public init() {}
 
     public mutating func push(_ data: Data) {
+        guard !data.isEmpty else { return }
+        if readOffset > 0 && readOffset == buffer.count {
+            buffer.removeAll(keepingCapacity: true)
+            readOffset = 0
+        }
         buffer.append(data)
     }
 
     public mutating func next() throws -> Any? {
-        guard let nlIdx = buffer.firstIndex(of: UInt8(ascii: "\n")) else { return nil }
-        let lenData = buffer[buffer.startIndex..<nlIdx]
+        let start = buffer.startIndex + readOffset
+        guard start < buffer.endIndex,
+              let nlIdx = buffer[start..<buffer.endIndex].firstIndex(of: UInt8(ascii: "\n"))
+        else { return nil }
+
+        let lenData = buffer[start..<nlIdx]
         guard let lenStr = String(data: lenData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
               let len = Int(lenStr), len >= 0
         else {
             throw SpeechServiceError.badFrame("invalid length")
         }
         let bodyStart = buffer.index(after: nlIdx)
-        let bodyEnd = buffer.index(bodyStart, offsetBy: len, limitedBy: buffer.endIndex)
-        guard let bodyEnd else { return nil }
-        let slice = Data(buffer[bodyStart..<bodyEnd])
+        guard let bodyEnd = buffer.index(bodyStart, offsetBy: len, limitedBy: buffer.endIndex) else {
+            return nil
+        }
+        let slice = buffer.subdata(in: bodyStart..<bodyEnd)
         let json = try JSONSerialization.jsonObject(with: slice)
-        buffer.removeSubrange(buffer.startIndex..<bodyEnd)
+        readOffset = bodyEnd - buffer.startIndex
+        if readOffset == buffer.count {
+            buffer.removeAll(keepingCapacity: true)
+            readOffset = 0
+        } else if readOffset >= 4096 && readOffset * 2 >= buffer.count {
+            buffer.removeFirst(readOffset)
+            readOffset = 0
+        }
         return json
     }
 }
 
 /// Streaming session for Google's WebChannel speech recognizer.
 public final class GoogleSpeechSession: @unchecked Sendable {
+    /// Dedicated ephemeral `URLSession` shared across dictations:
+    /// - `urlCache = nil` prevents CFNetwork from retaining thousands of streaming POST responses in RAM.
+    /// - `httpCookieStorage = nil` / `urlCredentialStorage = nil` avoids disk writes to `HTTPStorages`.
+    /// - Reusing one session preserves HTTP/2 and HTTP/3 (QUIC) connection pooling between dictations.
+    public static let defaultSession: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        config.urlCredentialStorage = nil
+        config.waitsForConnectivity = false
+        return URLSession(configuration: config)
+    }()
+
     private let continuation: AsyncStream<Data>.Continuation
     private let task: Task<String, Error>
 
-    public init(session: URLSession = .shared) {
+    public init(session: URLSession = GoogleSpeechSession.defaultSession) {
         var cont: AsyncStream<Data>.Continuation!
         let audioStream = AsyncStream<Data> { c in
             cont = c
@@ -238,14 +313,14 @@ public final class GoogleSpeechSession: @unchecked Sendable {
     }
 
     /// Replays a finished 16 kHz mono s16le recording (used for Retry).
-    public static func replay(samples: [Int16], session: URLSession = .shared) -> GoogleSpeechSession {
+    public static func replay(samples: [Int16], session: URLSession = GoogleSpeechSession.defaultSession) -> GoogleSpeechSession {
         let s = GoogleSpeechSession(session: session)
         let maxSamples = GoogleSpeechProtocol.maxUploadBytes / 2
-        var offset = 0
-        while offset < samples.count {
-            let end = min(offset + maxSamples, samples.count)
-            s.sendAudio(AudioUtils.toLittleEndianBytes(Array(samples[offset..<end])))
-            offset = end
+        samples.withUnsafeBufferPointer { all in
+            for offset in stride(from: 0, to: all.count, by: maxSamples) {
+                let end = min(offset + maxSamples, all.count)
+                s.sendAudio(AudioUtils.toLittleEndianBytes(UnsafeBufferPointer(rebasing: all[offset..<end])))
+            }
         }
         s.finishAudio()
         return s
@@ -286,21 +361,11 @@ public final class GoogleSpeechSession: @unchecked Sendable {
         return comps.url!
     }
 
-    private static func formEncode(_ pairs: [(String, String)]) -> Data {
-        var allowed = CharacterSet.alphanumerics
-        allowed.insert(charactersIn: "-._*")
-        let encoded = pairs.map { k, v in
-            let ek = k.addingPercentEncoding(withAllowedCharacters: allowed) ?? k
-            let ev = v.addingPercentEncoding(withAllowedCharacters: allowed) ?? v
-            return "\(ek)=\(ev)"
-        }.joined(separator: "&")
-        return Data(encoded.utf8)
-    }
-
     private static func applyCommonHeaders(_ req: inout URLRequest) {
+        req.cachePolicy = .reloadIgnoringLocalCacheData
         req.setValue(GoogleSpeechProtocol.origin, forHTTPHeaderField: "Origin")
         req.setValue(GoogleSpeechProtocol.referer, forHTTPHeaderField: "Referer")
-        req.setValue("yap/0.5.3", forHTTPHeaderField: "User-Agent")
+        req.setValue("yap/0.8.0", forHTTPHeaderField: "User-Agent")
     }
 
     private static func checkHTTP(_ response: URLResponse, data: Data = Data()) throws -> HTTPURLResponse {
@@ -326,9 +391,9 @@ public final class GoogleSpeechSession: @unchecked Sendable {
         openReq.setValue(GoogleSpeechProtocol.apiKey, forHTTPHeaderField: "x-goog-api-key")
         openReq.setValue("application/x-protobuf", forHTTPHeaderField: "x-webchannel-content-type")
         openReq.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-        openReq.httpBody = formEncode([("count", "0")])
+        openReq.httpBody = GoogleSpeechProtocol.formEncode([("count", Data("0".utf8))])
 
-        let (openData, openResp) = try await session.data(for: openReq)
+        let (openData, openResp) = try await session.data(for: openReq, delegate: NoCacheTaskDelegate.shared)
         let http = try checkHTTP(openResp, data: openData)
         guard let gsessionid = http.value(forHTTPHeaderField: "x-http-session-id") else {
             throw SpeechServiceError.missingSessionID
@@ -391,7 +456,8 @@ public final class GoogleSpeechSession: @unchecked Sendable {
         var ofs = 0
         var messages: [Data] = [GoogleSpeechProtocol.configMessage()]
 
-        // Buffer incoming chunks on a dedicated collector so we batch whatever arrived during the last POST.
+        // Buffer incoming chunks on a dedicated collector so we coalesce small mic callbacks
+        // into ~0.5s uploads while still flushing immediately when recording stops.
         let buffer = AudioChunkQueue()
         let feeder = Task {
             for await chunk in audio {
@@ -404,22 +470,18 @@ public final class GoogleSpeechSession: @unchecked Sendable {
         var ended = false
         while !ended {
             try Task.checkCancellation()
-            var pcm = Data()
+            let pcm: Data
             if messages.isEmpty {
-                if let first = await buffer.popWaiting() {
-                    pcm.append(first)
-                } else {
-                    ended = true
-                }
-            }
-            while pcm.count < GoogleSpeechProtocol.maxUploadBytes {
-                switch buffer.tryPop() {
-                case .chunk(let c): pcm.append(c)
-                case .empty: break
-                case .finished:
-                    ended = true
-                }
-                if ended || buffer.isEmpty { break }
+                let batch = try await buffer.popBatch(
+                    targetBytes: GoogleSpeechProtocol.targetUploadBytes,
+                    maxBytes: GoogleSpeechProtocol.maxUploadBytes
+                )
+                pcm = batch.data
+                ended = batch.finished
+            } else {
+                let batch = buffer.drainImmediate(maxBytes: GoogleSpeechProtocol.maxUploadBytes)
+                pcm = batch.data
+                ended = batch.finished
             }
             if !pcm.isEmpty {
                 messages.append(GoogleSpeechProtocol.field(293_101, GoogleSpeechProtocol.field(1, pcm)))
@@ -434,12 +496,13 @@ public final class GoogleSpeechSession: @unchecked Sendable {
     }
 
     private static func post(channel: ChannelState, ofs: Int, messages: [Data]) async throws {
-        var form: [(String, String)] = [
-            ("count", String(messages.count)),
-            ("ofs", String(ofs))
+        var form: [(String, Data)] = [
+            ("count", Data(String(messages.count).utf8)),
+            ("ofs", Data(String(ofs).utf8))
         ]
+        form.reserveCapacity(messages.count + 2)
         for (i, msg) in messages.enumerated() {
-            form.append(("req\(i)___data__", msg.base64EncodedString()))
+            form.append(("req\(i)___data__", msg.base64EncodedData()))
         }
         let rid = String(channel.nextRID())
         let aid = String(channel.aid)
@@ -451,9 +514,9 @@ public final class GoogleSpeechSession: @unchecked Sendable {
         req.timeoutInterval = 20
         applyCommonHeaders(&req)
         req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-        req.httpBody = formEncode(form)
+        req.httpBody = GoogleSpeechProtocol.formEncode(form)
 
-        let (data, resp) = try await channel.session.data(for: req)
+        let (data, resp) = try await channel.session.data(for: req, delegate: NoCacheTaskDelegate.shared)
         _ = try checkHTTP(resp, data: data)
     }
 
@@ -470,36 +533,30 @@ public final class GoogleSpeechSession: @unchecked Sendable {
             req.timeoutInterval = 90
             applyCommonHeaders(&req)
 
-            let (bytes, resp) = try await channel.session.bytes(for: req)
+            let (resp, chunks, task) = try await openChunkStream(session: channel.session, request: req)
+            defer { task.cancel() }
             _ = try checkHTTP(resp)
 
             var frames = WebChannelFrames()
-            var chunk = Data()
-            chunk.reserveCapacity(4096)
-
-            for try await byte in bytes {
-                chunk.append(byte)
-                if byte == UInt8(ascii: "\n") || byte == UInt8(ascii: "]") || chunk.count >= 1024 {
-                    frames.push(chunk)
-                    chunk.removeAll(keepingCapacity: true)
-                    while let frameObj = try frames.next() {
-                        if let list = frameObj as? [Any] {
-                            for entryObj in list {
-                                guard let entry = entryObj as? [Any], entry.count >= 2 else { continue }
-                                if let idNum = entry[0] as? UInt64 {
-                                    channel.aid = idNum
-                                } else if let idInt = entry[0] as? Int, idInt >= 0 {
-                                    channel.aid = UInt64(idInt)
-                                }
-                                guard let inner = entry[1] as? [Any], let first = inner.first as? String else { continue }
-                                if first == "close" {
-                                    return segments.joined(separator: " ")
-                                } else if first == "noop" {
-                                    continue
-                                } else if let decoded = Data(base64Encoded: first),
-                                          let piece = try GoogleSpeechProtocol.parseReply(decoded) {
-                                    segments.append(piece)
-                                }
+            for try await chunk in chunks {
+                frames.push(chunk)
+                while let frameObj = try frames.next() {
+                    if let list = frameObj as? [Any] {
+                        for entryObj in list {
+                            guard let entry = entryObj as? [Any], entry.count >= 2 else { continue }
+                            if let idNum = entry[0] as? UInt64 {
+                                channel.aid = idNum
+                            } else if let idInt = entry[0] as? Int, idInt >= 0 {
+                                channel.aid = UInt64(idInt)
+                            }
+                            guard let inner = entry[1] as? [Any], let first = inner.first as? String else { continue }
+                            if first == "close" {
+                                return segments.joined(separator: " ")
+                            } else if first == "noop" {
+                                continue
+                            } else if let decoded = Data(base64Encoded: first),
+                                      let piece = try GoogleSpeechProtocol.parseReply(decoded) {
+                                segments.append(piece)
                             }
                         }
                     }
@@ -507,34 +564,158 @@ public final class GoogleSpeechSession: @unchecked Sendable {
             }
         }
     }
+
+    private static func openChunkStream(
+        session: URLSession,
+        request: URLRequest
+    ) async throws -> (URLResponse, AsyncThrowingStream<Data, Error>, URLSessionDataTask) {
+        let delegate = ChunkStreamDelegate()
+        let task = session.dataTask(with: request)
+        task.delegate = delegate
+
+        let stream = AsyncThrowingStream<Data, Error> { continuation in
+            delegate.setStreamContinuation(continuation)
+            continuation.onTermination = { @Sendable [weak task] _ in
+                task?.cancel()
+            }
+        }
+
+        let response = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<URLResponse, Error>) in
+                delegate.setResponseContinuation(cont)
+                task.resume()
+            }
+        } onCancel: {
+            task.cancel()
+        }
+        return (response, stream, task)
+    }
 }
 
-private enum PopResult {
-    case chunk(Data)
-    case empty
-    case finished
+/// Belt-and-suspenders delegate ensuring streaming requests are never stored in any `URLCache`,
+/// even if a caller passes a custom `URLSession` with caching enabled.
+private final class NoCacheTaskDelegate: NSObject, URLSessionDataDelegate, Sendable {
+    static let shared = NoCacheTaskDelegate()
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        willCacheResponse proposedResponse: CachedURLResponse,
+        completionHandler: @escaping (CachedURLResponse?) -> Void
+    ) {
+        completionHandler(nil)
+    }
+}
+
+/// Streams raw network `Data` chunks from a `URLSessionDataTask` without per-byte `AsyncBytes` overhead
+/// and suppresses response caching.
+private final class ChunkStreamDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private var responseCont: CheckedContinuation<URLResponse, Error>?
+    private var streamCont: AsyncThrowingStream<Data, Error>.Continuation?
+    private var pendingChunks: [Data] = []
+    private var completionError: Error?
+    private var isCompleted = false
+
+    func setResponseContinuation(_ cont: CheckedContinuation<URLResponse, Error>) {
+        lock.lock()
+        if isCompleted {
+            let err = completionError ?? URLError(.cancelled)
+            lock.unlock()
+            cont.resume(throwing: err)
+            return
+        }
+        responseCont = cont
+        lock.unlock()
+    }
+
+    func setStreamContinuation(_ cont: AsyncThrowingStream<Data, Error>.Continuation) {
+        lock.lock()
+        streamCont = cont
+        let buffered = pendingChunks
+        pendingChunks.removeAll(keepingCapacity: false)
+        let done = isCompleted
+        let err = completionError
+        lock.unlock()
+
+        for chunk in buffered {
+            cont.yield(chunk)
+        }
+        if done {
+            cont.finish(throwing: err)
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        lock.lock()
+        let cont = responseCont
+        responseCont = nil
+        lock.unlock()
+        cont?.resume(returning: response)
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        lock.lock()
+        if let cont = streamCont {
+            lock.unlock()
+            cont.yield(data)
+        } else {
+            pendingChunks.append(data)
+            lock.unlock()
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        willCacheResponse proposedResponse: CachedURLResponse,
+        completionHandler: @escaping (CachedURLResponse?) -> Void
+    ) {
+        completionHandler(nil)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        lock.lock()
+        isCompleted = true
+        completionError = error
+        let rCont = responseCont
+        responseCont = nil
+        let sCont = streamCont
+        streamCont = nil
+        lock.unlock()
+
+        rCont?.resume(throwing: error ?? URLError(.cancelled))
+        sCont?.finish(throwing: error)
+    }
 }
 
 private final class AudioChunkQueue: @unchecked Sendable {
     private let lock = NSLock()
     private var chunks: [Data] = []
+    private var head = 0
+    private var bufferedBytes = 0
     private var isFinished = false
-    private var waiter: CheckedContinuation<Data?, Never>?
-
-    var isEmpty: Bool {
-        lock.lock(); defer { lock.unlock() }
-        return chunks.isEmpty
-    }
+    private var isCancelled = false
+    private var waiter: (minBytes: Int, maxBytes: Int, cont: CheckedContinuation<(data: Data, finished: Bool), Error>)?
 
     func push(_ data: Data) {
+        guard !data.isEmpty else { return }
         lock.lock()
-        if let w = waiter {
+        chunks.append(data)
+        bufferedBytes += data.count
+        if let w = waiter, bufferedBytes >= w.minBytes {
             waiter = nil
+            let batch = drainLocked(maxBytes: w.maxBytes)
             lock.unlock()
-            w.resume(returning: data)
+            w.cont.resume(returning: batch)
             return
         }
-        chunks.append(data)
         lock.unlock()
     }
 
@@ -543,36 +724,74 @@ private final class AudioChunkQueue: @unchecked Sendable {
         isFinished = true
         if let w = waiter {
             waiter = nil
+            let batch = drainLocked(maxBytes: w.maxBytes)
             lock.unlock()
-            w.resume(returning: nil)
+            w.cont.resume(returning: batch)
             return
         }
         lock.unlock()
     }
 
-    func tryPop() -> PopResult {
-        lock.lock(); defer { lock.unlock() }
-        if !chunks.isEmpty {
-            return .chunk(chunks.removeFirst())
-        }
-        return isFinished ? .finished : .empty
+    func cancelWaiter() {
+        lock.lock()
+        isCancelled = true
+        let w = waiter
+        waiter = nil
+        lock.unlock()
+        w?.cont.resume(throwing: CancellationError())
     }
 
-    func popWaiting() async -> Data? {
-        await withCheckedContinuation { cont in
-            lock.lock()
-            if !chunks.isEmpty {
-                let first = chunks.removeFirst()
-                lock.unlock()
-                cont.resume(returning: first)
-            } else if isFinished {
-                lock.unlock()
-                cont.resume(returning: nil)
-            } else {
-                waiter = cont
-                lock.unlock()
+    func drainImmediate(maxBytes: Int) -> (data: Data, finished: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        return drainLocked(maxBytes: maxBytes)
+    }
+
+    func popBatch(targetBytes: Int, maxBytes: Int) async throws -> (data: Data, finished: Bool) {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { cont in
+                lock.lock()
+                if isCancelled || Task.isCancelled {
+                    lock.unlock()
+                    cont.resume(throwing: CancellationError())
+                } else if bufferedBytes >= targetBytes || isFinished {
+                    let batch = drainLocked(maxBytes: maxBytes)
+                    lock.unlock()
+                    cont.resume(returning: batch)
+                } else {
+                    waiter = (targetBytes, maxBytes, cont)
+                    lock.unlock()
+                }
             }
+        } onCancel: {
+            cancelWaiter()
         }
+    }
+
+    private func drainLocked(maxBytes: Int) -> (data: Data, finished: Bool) {
+        guard head < chunks.count else {
+            return (Data(), isFinished)
+        }
+        let targetCap = min(bufferedBytes, maxBytes)
+        var out = Data(capacity: targetCap)
+        while head < chunks.count {
+            let chunk = chunks[head]
+            if !out.isEmpty && out.count + chunk.count > maxBytes {
+                break
+            }
+            out.append(chunk)
+            bufferedBytes -= chunk.count
+            head += 1
+        }
+        if head == chunks.count {
+            chunks.removeAll(keepingCapacity: true)
+            head = 0
+        } else if head >= 64 {
+            chunks.removeFirst(head)
+            head = 0
+        }
+        let done = isFinished && head == chunks.count
+        return (out, done)
     }
 }
 

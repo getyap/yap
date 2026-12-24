@@ -1,4 +1,5 @@
 import AppKit
+import CoreText
 import SwiftUI
 import YapCore
 
@@ -99,9 +100,16 @@ struct HistoryTableView: NSViewRepresentable {
         /// Row under the cursor, tracked once for the whole table so scrolling can't leave stale highlights.
         private var hoveredRow: Int = -1
 
-        /// Reusable off-screen SwiftUI host: row heights are measured from the same views the cells draw.
+        /// Reusable off-screen SwiftUI host used once per width to calibrate exact 1–4 line row heights.
         private let measuringHost = NSHostingController(rootView: AnyView(EmptyView()))
         private var headerHeight: CGFloat = 0
+        /// Calibrated heights for 1, 2, 3, and 4 text lines without a divider at `calibratedWidth`.
+        private var calibratedWidth: CGFloat = 0
+        private var lineHeightsNoDivider: [CGFloat] = [34, 51, 68, 85]
+        private var dividerDelta: CGFloat = 1
+        /// Cached line count (1...4) per entry ID for `calibratedWidth` so search/inserts/deletes are O(1).
+        private var lineCountCache: [String: Int] = [:]
+        private static let lineCounter = WrappedLineCounter(font: NSFont.systemFont(ofSize: NSFont.systemFontSize) as CTFont)
 
         init(parent: HistoryTableView) {
             self.parent = parent
@@ -196,18 +204,52 @@ struct HistoryTableView: NSViewRepresentable {
             return ceil(measuringHost.sizeThatFits(in: CGSize(width: contentWidth, height: .infinity)).height)
         }
 
+        /// Calibrates exact SwiftUI heights for 1–4 lines + header once per width (6 host calls total
+        /// instead of O(N) SwiftUI layouts across hundreds of history rows).
+        private func calibrateHeightsIfNeeded(forWidth width: CGFloat) {
+            guard abs(calibratedWidth - width) >= 1 else { return }
+            calibratedWidth = width
+            lineCountCache.removeAll(keepingCapacity: true)
+            headerHeight = measure(HistoryHeaderContent(day: "Today"), width: width)
+
+            let dummyURL = URL(fileURLWithPath: "/dev/null")
+            let sampleID = "2026-01-01_12-00-00"
+            let h1 = measure(HistoryRowContent.measuring(entry: HistoryEntry(id: sampleID, text: "Ag", audioURL: dummyURL), hasDivider: false), width: width)
+            let h1Div = measure(HistoryRowContent.measuring(entry: HistoryEntry(id: sampleID, text: "Ag", audioURL: dummyURL), hasDivider: true), width: width)
+            let h2 = measure(HistoryRowContent.measuring(entry: HistoryEntry(id: sampleID, text: "Ag\nAg", audioURL: dummyURL), hasDivider: false), width: width)
+            let h3 = measure(HistoryRowContent.measuring(entry: HistoryEntry(id: sampleID, text: "Ag\nAg\nAg", audioURL: dummyURL), hasDivider: false), width: width)
+            let h4 = measure(HistoryRowContent.measuring(entry: HistoryEntry(id: sampleID, text: "Ag\nAg\nAg\nAg", audioURL: dummyURL), hasDivider: false), width: width)
+            lineHeightsNoDivider = [h1, h2, h3, h4]
+            dividerDelta = max(0, h1Div - h1)
+        }
+
+        private func lineCount(for entry: HistoryEntry, textWidth: CGFloat) -> Int {
+            if let cached = lineCountCache[entry.id] {
+                return cached
+            }
+            let count = Self.lineCounter.count(entry.text, maxWidth: Double(textWidth), limit: 4)
+            lineCountCache[entry.id] = count
+            return count
+        }
+
         private func recomputeHeights(forWidth width: CGFloat) {
             measuredWidth = width
+            calibrateHeightsIfNeeded(forWidth: width)
             cachedHeights.removeAll(keepingCapacity: true)
             cachedHeights.reserveCapacity(items.count)
-            headerHeight = measure(HistoryHeaderContent(day: "Today"), width: width)
+
+            let contentWidth = width - HistoryRowContent.listHorizontalInsets
+            // outerPadding*2 (16) + cardPadding*2 (20) + time (48) + 2*spacing (24) + actions (68) = 176
+            let textWidth = max(40, contentWidth - (2 * HistoryRowContent.outerPadding + 2 * HistoryRowContent.cardPadding + 48 + 24 + HistoryRowContent.actionsWidth))
 
             for item in items {
                 switch item {
                 case .header:
                     cachedHeights.append(headerHeight)
                 case .entry(let entry, let showDivider, _):
-                    cachedHeights.append(measure(HistoryRowContent.measuring(entry: entry, hasDivider: showDivider), width: width))
+                    let lines = lineCount(for: entry, textWidth: textWidth)
+                    let base = lineHeightsNoDivider[lines - 1]
+                    cachedHeights.append(showDivider ? base + dividerDelta : base)
                 }
             }
         }

@@ -487,8 +487,15 @@ fn drain(events: &mut mpsc::UnboundedReceiver<Event>) -> bool {
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
-        None => tokio::runtime::Runtime::new()?.block_on(run_daemon()),
-        Some("--toggle") => tokio::runtime::Runtime::new()?.block_on(control::toggle()),
+        None => tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()?
+            .block_on(run_daemon()),
+        Some("--toggle") => tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(control::toggle()),
         Some("--window") => {
             let tab = args.next().unwrap_or_else(|| "history".to_string());
             window::run(&tab)
@@ -614,7 +621,7 @@ async fn run_daemon() -> Result<()> {
 
     let mut last: Option<String> = config::history_dir()
         .ok()
-        .and_then(|dir| HistoryStore::list_in(&dir).into_iter().next())
+        .and_then(|dir| HistoryStore::latest_in(&dir))
         .map(|entry| entry.text);
     ui.tray.update(|t| t.has_last = last.is_some()).await;
 

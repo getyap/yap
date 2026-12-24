@@ -1,5 +1,6 @@
 #![cfg(windows)]
 
+use std::cell::RefCell;
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -20,8 +21,12 @@ use yap_core::shortcut::{normalize_windows_vk, ShortcutCore, YapEvent};
 /// Lower-IL injected flag bit (0x02) alongside `LLKHF_INJECTED` (0x10).
 const LLKHF_LOWER_IL_INJECTED_BIT: u32 = 0x0000_0002;
 
-/// Global slot pointing to the active hook context so the Win32 `WH_KEYBOARD_LL` callback can reach it.
-static ACTIVE_HOOK: Mutex<Option<Arc<HookShared>>> = Mutex::new(None);
+thread_local! {
+    /// Hook context for `low_level_keyboard_proc`. Windows runs `WH_KEYBOARD_LL` callbacks on the
+    /// thread that installed the hook, so no other thread needs it and every keystroke
+    /// system-wide skips a global lock.
+    static LOCAL_HOOK: RefCell<Option<Arc<HookShared>>> = const { RefCell::new(None) };
+}
 
 struct HookShared {
     core: Mutex<ShortcutCore>,
@@ -62,19 +67,21 @@ unsafe extern "system" fn low_level_keyboard_proc(
         return CallNextHookEx(HHOOK::default(), n_code, w_param, l_param);
     };
 
-    // Clone the Arc out quickly without holding the global mutex during processing.
-    let shared = {
-        let guard = match ACTIVE_HOOK.lock() {
-            Ok(g) => g,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        guard.clone()
-    };
+    let swallow = LOCAL_HOOK.with(|hook| {
+        hook.borrow()
+            .as_ref()
+            .is_some_and(|shared| handle_key(shared, vk, is_down))
+    });
 
-    let Some(shared) = shared else {
-        return CallNextHookEx(HHOOK::default(), n_code, w_param, l_param);
-    };
+    if swallow {
+        LRESULT(1)
+    } else {
+        CallNextHookEx(HHOOK::default(), n_code, w_param, l_param)
+    }
+}
 
+/// Feeds one key to the shortcut core. Returns `true` if the key must not reach other apps.
+fn handle_key(shared: &HookShared, vk: u16, is_down: bool) -> bool {
     let (emit_event, swallow) = {
         let mut core = match shared.core.lock() {
             Ok(g) => g,
@@ -95,11 +102,7 @@ unsafe extern "system" fn low_level_keyboard_proc(
         }
     }
 
-    if swallow {
-        LRESULT(1)
-    } else {
-        CallNextHookEx(HHOOK::default(), n_code, w_param, l_param)
-    }
+    swallow
 }
 
 /// Global Windows keyboard shortcut monitor backed by `SetWindowsHookExW(WH_KEYBOARD_LL)`.
@@ -131,14 +134,6 @@ impl ShortcutManager {
             })
             .map_err(|e| format!("failed to spawn shortcut dispatch thread: {e}"))?;
 
-        {
-            let mut active = match ACTIVE_HOOK.lock() {
-                Ok(g) => g,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            *active = Some(Arc::clone(&shared));
-        }
-
         let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<u32, String>>(1);
         let shared_for_hook = Arc::clone(&shared);
 
@@ -150,6 +145,7 @@ impl ShortcutManager {
                     let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
 
                     let tid = GetCurrentThreadId();
+                    LOCAL_HOOK.with(|hook| *hook.borrow_mut() = Some(shared_for_hook));
                     let hook = match SetWindowsHookExW(
                         WH_KEYBOARD_LL,
                         Some(low_level_keyboard_proc),
@@ -173,18 +169,7 @@ impl ShortcutManager {
                     }
 
                     let _ = UnhookWindowsHookEx(hook);
-                }
-
-                let mut active = match ACTIVE_HOOK.lock() {
-                    Ok(g) => g,
-                    Err(poisoned) => poisoned.into_inner(),
-                };
-                if active
-                    .as_ref()
-                    .map(|curr| Arc::ptr_eq(curr, &shared_for_hook))
-                    .unwrap_or(false)
-                {
-                    *active = None;
+                    LOCAL_HOOK.with(|hook| hook.borrow_mut().take());
                 }
             })
             .map_err(|e| format!("failed to spawn shortcut hook thread: {e}"))?;
@@ -197,19 +182,6 @@ impl ShortcutManager {
                 dispatch_thread: Some(dispatch_thread),
             }),
             Ok(Err(err)) => {
-                {
-                    let mut active = match ACTIVE_HOOK.lock() {
-                        Ok(g) => g,
-                        Err(poisoned) => poisoned.into_inner(),
-                    };
-                    if active
-                        .as_ref()
-                        .map(|curr| Arc::ptr_eq(curr, &shared))
-                        .unwrap_or(false)
-                    {
-                        *active = None;
-                    }
-                }
                 let _ = hook_thread.join();
                 {
                     let mut tx_guard = match shared.event_tx.lock() {
@@ -257,19 +229,6 @@ impl ShortcutManager {
         }
         if let Some(handle) = self.hook_thread.take() {
             let _ = handle.join();
-        }
-        {
-            let mut active = match ACTIVE_HOOK.lock() {
-                Ok(g) => g,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            if active
-                .as_ref()
-                .map(|curr| Arc::ptr_eq(curr, &self.shared))
-                .unwrap_or(false)
-            {
-                *active = None;
-            }
         }
         {
             let mut tx_guard = match self.shared.event_tx.lock() {

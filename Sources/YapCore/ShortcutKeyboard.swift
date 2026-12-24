@@ -153,15 +153,56 @@ public struct ShortcutDecision: Equatable, Sendable {
     }
 }
 
+/// Set of virtual key codes. macOS key codes are 0...127, so membership is a bit test with no
+/// hashing or allocation; anything else falls back to a regular set.
+struct KeyCodeSet: Sendable {
+    private var low: UInt64 = 0
+    private var high: UInt64 = 0
+    private var other: Set<UInt16> = []
+
+    var isEmpty: Bool { low == 0 && high == 0 && other.isEmpty }
+
+    func contains(_ code: UInt16) -> Bool {
+        switch code {
+        case 0..<64: return low & (1 << UInt64(code)) != 0
+        case 64..<128: return high & (1 << UInt64(code - 64)) != 0
+        default: return other.contains(code)
+        }
+    }
+
+    mutating func insert(_ code: UInt16) {
+        switch code {
+        case 0..<64: low |= 1 << UInt64(code)
+        case 64..<128: high |= 1 << UInt64(code - 64)
+        default: other.insert(code)
+        }
+    }
+
+    @discardableResult
+    mutating func remove(_ code: UInt16) -> Bool {
+        guard contains(code) else { return false }
+        switch code {
+        case 0..<64: low &= ~(1 << UInt64(code))
+        case 64..<128: high &= ~(1 << UInt64(code - 64))
+        default: other.remove(code)
+        }
+        return true
+    }
+
+    mutating func removeAll() {
+        self = KeyCodeSet()
+    }
+}
+
 /// Pure global shortcut dispatcher for macOS supporting solo modifiers, multi-modifier chords,
 /// regular combos, seamless Hold → Hands-Free lock-in, paired keyDown/keyUp consumption,
 /// and side-specific modifier release tracking.
 public struct ShortcutEngine: Sendable {
     public static let chordAbortWindow: Double = 0.8
 
-    public var pushToTalk: ShortcutBinding?
-    public var handsFree: ShortcutBinding?
-    public var pasteLast: ShortcutBinding
+    public var pushToTalk: ShortcutBinding? { didSet { updateTriggerKeys() } }
+    public var handsFree: ShortcutBinding? { didSet { updateTriggerKeys() } }
+    public var pasteLast: ShortcutBinding { didSet { updateTriggerKeys() } }
     public var hudVisible: Bool = false
     public var paused: Bool = false
 
@@ -172,14 +213,44 @@ public struct ShortcutEngine: Sendable {
     private var handsFreeModifierPending = false
     private var pasteLastDown = false
 
-    private var heldKeyCodes: Set<UInt16> = []
-    private var pressedModifierKeyCodes: Set<UInt16> = []
-    private var swallowedKeyCodes: Set<UInt16> = []
+    private var heldKeyCodes = KeyCodeSet()
+    private var pressedModifierKeyCodes = KeyCodeSet()
+    private var swallowedKeyCodes = KeyCodeSet()
+    /// Non-modifier keys that can trigger something: Esc plus the main key of each combo.
+    private var triggerKeyCodes = KeyCodeSet()
 
     public init(config: AppConfig) {
         self.pushToTalk = config.pushToTalk?.normalized
         self.handsFree = config.handsFree?.normalized
         self.pasteLast = config.pasteLast.normalized
+        updateTriggerKeys()
+    }
+
+    private mutating func updateTriggerKeys() {
+        triggerKeyCodes.removeAll()
+        triggerKeyCodes.insert(53)
+        for case let binding? in [pushToTalk, handsFree, pasteLast] where !binding.isModifierOnly {
+            triggerKeyCodes.insert(binding.keyCode)
+        }
+    }
+
+    /// Fast path for ordinary typing, which is nearly every event the global tap sees. Returns true
+    /// when `handle` would pass the event through with no effect beyond tracking the held key, so
+    /// the caller can skip decoding flags, autorepeat, and time. Must stay equivalent to `handle`.
+    public mutating func passesThrough(kind: ShortcutKeyEvent.Kind, keyCode: UInt16) -> Bool {
+        if paused { return true }
+        guard kind != .flagsChanged,
+              !pttActive, !handsFreeModifierPending,
+              !triggerKeyCodes.contains(keyCode),
+              !swallowedKeyCodes.contains(keyCode),
+              !ShortcutBinding.isModifierKeyCode(keyCode)
+        else { return false }
+        if kind == .keyDown {
+            heldKeyCodes.insert(keyCode)
+        } else {
+            heldKeyCodes.remove(keyCode)
+        }
+        return true
     }
 
     public mutating func update(config: AppConfig) {
@@ -446,7 +517,7 @@ public struct ShortcutEngine: Sendable {
                 swallow = true
             }
         case .keyUp:
-            if swallowedKeyCodes.remove(keyCode) != nil {
+            if swallowedKeyCodes.remove(keyCode) {
                 swallow = true
             }
         case .flagsChanged:
@@ -457,9 +528,11 @@ public struct ShortcutEngine: Sendable {
     }
 
     private mutating func reconcileModifiers(changedKeyCode: UInt16, modifiers: ModifierFlags, rawFlags: UInt64) {
-        pressedModifierKeyCodes = pressedModifierKeyCodes.filter { tracked in
-            guard let flag = ShortcutBinding.modifierFlag(forModifierKeyCode: tracked) else { return false }
-            return modifiers.contains(flag)
+        for tracked: UInt16 in 54...63 where pressedModifierKeyCodes.contains(tracked) {
+            guard let flag = ShortcutBinding.modifierFlag(forModifierKeyCode: tracked), modifiers.contains(flag) else {
+                pressedModifierKeyCodes.remove(tracked)
+                continue
+            }
         }
         if ShortcutBinding.isModifierKeyCode(changedKeyCode) {
             if ShortcutBinding.isModifierKeyDown(keyCode: changedKeyCode, rawFlags: rawFlags, modifiers: modifiers) {
@@ -474,6 +547,8 @@ public struct ShortcutEngine: Sendable {
         if !modifiers.subtracting(flag).isEmpty {
             return true
         }
-        return pressedModifierKeyCodes.contains { $0 != keyCode }
+        var others = pressedModifierKeyCodes
+        others.remove(keyCode)
+        return !others.isEmpty
     }
 }

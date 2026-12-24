@@ -84,7 +84,6 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
             }
         }
     }
-    @Published private(set) var filteredEntries: [HistoryEntry] = []
     @Published private(set) var historyItems: [HistoryListItem] = []
     /// Matched character ranges per entry ID for the current fuzzy search (empty when not searching).
     @Published private(set) var searchHighlights: [String: [Range<Int>]] = [:]
@@ -115,17 +114,21 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     private var shortcutMonitor: Any?
     private var shortcutRecorder: ShortcutRecorder?
     private var lastHistoryMtime: Date?
+    private var hasLoadedHistory = false
     private var historyLoadTask: Task<Void, Never>?
+    private var pendingSavedEntries: [HistoryEntry] = []
+    private var lastPermissionRefresh: ContinuousClock.Instant?
     private let onConfigChanged: (AppConfig) -> Void
     private let onShortcutCaptureChanged: (Bool) -> Void
     private let onTabChanged: (MainTab) -> Void
     private let onRefreshDevices: () -> Void
-    let appIcon: NSImage?
+    private let appIconProvider: () -> NSImage?
+    var appIcon: NSImage? { appIconProvider() }
     let localModels: LocalModelManager
 
     init(
         config: AppConfig,
-        appIcon: NSImage? = nil,
+        appIconProvider: @escaping () -> NSImage? = { nil },
         localModels: LocalModelManager,
         onConfigChanged: @escaping (AppConfig) -> Void,
         onShortcutCaptureChanged: @escaping (Bool) -> Void,
@@ -133,29 +136,40 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
         onRefreshDevices: @escaping () -> Void = {}
     ) {
         self.config = config
-        self.appIcon = appIcon
+        self.appIconProvider = appIconProvider
         self.localModels = localModels
         self.onConfigChanged = onConfigChanged
         self.onShortcutCaptureChanged = onShortcutCaptureChanged
         self.onTabChanged = onTabChanged
         self.onRefreshDevices = onRefreshDevices
         super.init()
-        reloadHistory()
     }
 
     func reloadHistory(force: Bool = false) {
         let dir = AppPaths.historyDir()
         let mtime = HistoryStore.directoryModificationDate(in: dir)
-        if !force, lastHistoryMtime != nil, mtime == lastHistoryMtime {
+        // Opening the window asks twice (window + view appearing): an identical scan in flight counts.
+        if !force, hasLoadedHistory || historyLoadTask != nil, lastHistoryMtime != nil, mtime == lastHistoryMtime {
             return
         }
         lastHistoryMtime = mtime
         historyLoadTask?.cancel()
         historyLoadTask = Task.detached(priority: .userInitiated) { [weak self] in
-            let fresh = HistoryStore.list(in: dir)
+            var fresh = HistoryStore.list(in: dir)
             guard !Task.isCancelled else { return }
             await MainActor.run { [weak self] in
-                guard let self else { return }
+                // A cancelled scan must not repopulate the list after the window closed.
+                guard let self, !Task.isCancelled else { return }
+                self.historyLoadTask = nil
+                self.hasLoadedHistory = true
+                if !self.pendingSavedEntries.isEmpty {
+                    let pending = self.pendingSavedEntries
+                    self.pendingSavedEntries.removeAll(keepingCapacity: false)
+                    for entry in pending {
+                        Self.insertOrdered(entry, into: &fresh)
+                    }
+                    self.lastHistoryMtime = HistoryStore.directoryModificationDate(in: dir)
+                }
                 if self.entries != fresh {
                     self.entries = fresh
                 }
@@ -166,7 +180,47 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
         }
     }
 
-    func refreshPermissions() {
+    private static func insertOrdered(_ entry: HistoryEntry, into list: inout [HistoryEntry]) {
+        guard !list.contains(where: { $0.id == entry.id }) else { return }
+        let idx = list.firstIndex(where: { $0.id < entry.id }) ?? list.endIndex
+        list.insert(entry, at: idx)
+    }
+
+    /// Inserts a freshly saved entry in descending `id` order without rescanning the history
+    /// directory. Queues behind an in-flight scan, and does nothing while the History window is closed.
+    func insertSavedEntry(_ entry: HistoryEntry) {
+        if hasLoadedHistory {
+            lastHistoryMtime = HistoryStore.directoryModificationDate()
+            Self.insertOrdered(entry, into: &entries)
+        } else if historyLoadTask != nil {
+            pendingSavedEntries.append(entry)
+        }
+    }
+
+    /// Drops loaded history arrays and search caches when the main window closes.
+    func releaseHistoryCache() {
+        historyLoadTask?.cancel()
+        historyLoadTask = nil
+        pendingSavedEntries.removeAll(keepingCapacity: false)
+        player?.stop()
+        player = nil
+        playingID = nil
+        hasLoadedHistory = false
+        lastHistoryMtime = nil
+        searchCandidates.removeAll(keepingCapacity: false)
+        if !entries.isEmpty {
+            entries = []
+        }
+        selectedID = nil
+    }
+
+    /// Reads permission and login-item status (several milliseconds of system IPC) and refreshes the
+    /// mic list. Opening or focusing a window asks repeatedly; `coalesced` calls reuse a result
+    /// from the last quarter second.
+    func refreshPermissions(coalesced: Bool = false) {
+        let now = ContinuousClock.now
+        if coalesced, let last = lastPermissionRefresh, now - last < .milliseconds(250) { return }
+        lastPermissionRefresh = now
         let ax = ShortcutManager.hasAccessibilityPermission(prompt: false)
         let mic = (AVCaptureDevice.authorizationStatus(for: .audio) == .authorized)
         let login = (SMAppService.mainApp.status == .enabled)
@@ -174,21 +228,39 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
         if hasMicrophone != mic { hasMicrophone = mic }
         if launchAtLogin != login { launchAtLogin = login }
         onRefreshDevices()
+        if hasMicrophone && hasAccessibility {
+            stopPermissionTimer()
+        }
     }
 
+    /// Polls ONLY while Microphone or Accessibility permission is still missing, and stops
+    /// automatically the instant both are granted. Never polls `SMAppService` or CoreAudio
+    /// on a timer (those refresh on window focus / CoreAudio notifications).
     func startPermissionPolling() {
-        refreshPermissions()
+        refreshPermissions(coalesced: true)
+        guard !hasMicrophone || !hasAccessibility else { return }
         guard permissionTimer == nil else { return }
         permissionTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.refreshPermissions()
+                guard let self else { return }
+                let ax = ShortcutManager.hasAccessibilityPermission(prompt: false)
+                let mic = (AVCaptureDevice.authorizationStatus(for: .audio) == .authorized)
+                if self.hasAccessibility != ax { self.hasAccessibility = ax }
+                if self.hasMicrophone != mic { self.hasMicrophone = mic }
+                if self.hasMicrophone && self.hasAccessibility {
+                    self.stopPermissionTimer()
+                }
             }
         }
     }
 
-    func stopPermissionPolling() {
+    private func stopPermissionTimer() {
         permissionTimer?.invalidate()
         permissionTimer = nil
+    }
+
+    func stopPermissionPolling() {
+        stopPermissionTimer()
         stopShortcutRecording()
     }
 
@@ -427,10 +499,12 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
 
     func saveAudio(_ entry: HistoryEntry) {
         guard FileManager.default.fileExists(atPath: entry.audioURL.path) else { return }
+        let ext = entry.audioURL.pathExtension.lowercased()
+        let isM4A = (ext == "m4a")
         let panel = NSSavePanel()
         panel.title = "Save Recording"
-        panel.allowedContentTypes = [.wav]
-        panel.nameFieldStringValue = "Yap \(entry.id).wav"
+        panel.allowedContentTypes = [isM4A ? .mpeg4Audio : .wav]
+        panel.nameFieldStringValue = "Yap \(entry.id).\(isM4A ? "m4a" : "wav")"
         panel.directoryURL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
         if panel.runModal() == .OK, let dest = panel.url {
             try? FileManager.default.removeItem(at: dest)
@@ -445,7 +519,12 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
             playingID = nil
         }
         try? HistoryStore.delete(id: entry.id)
-        reloadHistory(force: true)
+        lastHistoryMtime = HistoryStore.directoryModificationDate()
+        searchCandidates.removeValue(forKey: entry.id)
+        entries.removeAll { $0.id == entry.id }
+        if selectedID == entry.id {
+            selectedID = nil
+        }
     }
 
     private func rebuildHistoryItems() {
@@ -456,9 +535,9 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
             filtered = entries
         } else {
             let prepared = FuzzySearch.prepare(q)
-            var liveIDs = Set<String>()
+            // Times are always `HH:MM`, so only digit-and-colon queries can match one.
+            let mayMatchTime = q.utf8.allSatisfy { ($0 >= 0x30 && $0 <= 0x39) || $0 == 0x3A }
             filtered = entries.filter { entry in
-                liveIDs.insert(entry.id)
                 let candidate = searchCandidates[entry.id] ?? {
                     let c = FuzzySearch.Candidate(entry.text)
                     searchCandidates[entry.id] = c
@@ -468,13 +547,14 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
                     highlights[entry.id] = match.ranges
                     return true
                 }
-                return entry.timeString.localizedCaseInsensitiveContains(q)
+                return mayMatchTime && entry.timeString.contains(q)
             }
-            if searchCandidates.count > liveIDs.count {
+            // Every live entry has a candidate by now, so any surplus belongs to removed entries.
+            if searchCandidates.count > entries.count {
+                let liveIDs = Set(entries.lazy.map(\.id))
                 searchCandidates = searchCandidates.filter { liveIDs.contains($0.key) }
             }
         }
-        filteredEntries = filtered
         if searchHighlights != highlights {
             searchHighlights = highlights
         }

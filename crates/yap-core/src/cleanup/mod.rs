@@ -21,7 +21,10 @@ use std::{
     fs,
     io::{Cursor, Read, Write},
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex, TryLockError,
+    },
     time::{Duration, Instant},
 };
 use tokenizers::Tokenizer;
@@ -116,6 +119,10 @@ impl Model {
         };
         let session = Session::builder()?
             .with_intra_threads(4)
+            .map_err(ort::Error::<()>::from)?
+            // Without this, int8 math overflows on x86-64 CPUs that lack VNNI and cleanup
+            // silently returns the raw text. CPUs with VNNI ignore the setting.
+            .with_precise_qmm()
             .map_err(ort::Error::<()>::from)?
             .commit_from_memory(&read("cleanup_tagger_v3.int8.onnx")?)?;
         Ok(Self {
@@ -246,7 +253,58 @@ impl Model {
     }
 }
 
-static CACHE: Mutex<Option<(PathBuf, Model, Instant)>> = Mutex::new(None);
+/// A loaded model with its data directory and last use.
+type Cache<M> = Mutex<Option<(PathBuf, M, Instant)>>;
+
+static CACHE: Cache<Model> = Mutex::new(None);
+static REAPER_RUNNING: AtomicBool = AtomicBool::new(false);
+const IDLE_UNLOAD: Duration = Duration::from_secs(600);
+
+/// Clears the running flag even if the runtime drops the task before it finishes.
+struct ReaperGuard(&'static AtomicBool);
+
+impl Drop for ReaperGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+/// Starts the idle-unload task unless one is already running. Returns whether it started one.
+fn ensure_reaper<M: Send>(
+    cache: &'static Cache<M>,
+    running: &'static AtomicBool,
+    idle: Duration,
+) -> bool {
+    if running.swap(true, Ordering::AcqRel) {
+        return false;
+    }
+    tokio::spawn(reap_when_idle(cache, ReaperGuard(running), idle));
+    true
+}
+
+async fn reap_when_idle<M: Send>(cache: &'static Cache<M>, guard: ReaperGuard, idle: Duration) {
+    loop {
+        let wait = match cache.try_lock() {
+            Ok(mut slot) => {
+                let left = slot
+                    .as_ref()
+                    .and_then(|(_, _, last)| idle.checked_sub(last.elapsed()))
+                    .filter(|left| !left.is_zero());
+                let Some(left) = left else {
+                    *slot = None;
+                    // Clear the flag before unlocking, so a model loaded next gets its own reaper.
+                    drop(guard);
+                    return;
+                };
+                left
+            }
+            // Loading or cleaning right now, so it can't be idle before another full period.
+            Err(TryLockError::WouldBlock) => idle,
+            Err(TryLockError::Poisoned(_)) => return,
+        };
+        tokio::time::sleep(wait).await;
+    }
+}
 
 pub fn unload() {
     if let Ok(mut cache) = CACHE.try_lock() {
@@ -270,15 +328,7 @@ pub async fn clean(dir: PathBuf, raw: String) -> String {
         model.clean(&input, Asr::Qwen3)
     });
     let result = tokio::time::timeout(Duration::from_secs(10), work).await;
-    tokio::spawn(async {
-        let idle = Duration::from_secs(600);
-        tokio::time::sleep(idle).await;
-        if let Ok(mut cache) = CACHE.lock() {
-            if cache.as_ref().is_some_and(|(_, _, t)| t.elapsed() >= idle) {
-                *cache = None;
-            }
-        }
-    });
+    ensure_reaper(&CACHE, &REAPER_RUNNING, IDLE_UNLOAD);
     match result {
         Ok(Ok(Ok(text))) if !text.trim().is_empty() => text,
         _ => raw,
@@ -305,6 +355,15 @@ mod tests {
         };
         fs::create_dir_all(path.join("models"))?;
         fs::copy(&file, archive(&path))?;
+        // `clean()` hides failures by returning the raw text, so run the model directly first to
+        // put the real error in the test output.
+        let mut model = Model::load(&fs::read(&file)?).context("loading the cleanup model")?;
+        assert_eq!(
+            model
+                .clean(input, Asr::Qwen3)
+                .context("running the cleanup model")?,
+            "Let's meet on Wednesday.\nWe can ship."
+        );
         assert_eq!(
             clean(path.clone(), input.into()).await,
             "Let's meet on Wednesday.\nWe can ship."
@@ -314,7 +373,6 @@ mod tests {
             assert_eq!(clean(path.clone(), src.into()).await, expected, "{src}");
         }
         // Also verify Parakeet and Apple ASR policies directly on the real ONNX model.
-        let mut model = Model::load(&fs::read(&file)?)?;
         assert_eq!(
             model.clean(
                 "Hey, could you please give me a microphone no, I mean uh microphone stand.",
@@ -359,5 +417,47 @@ mod tests {
             .await
             .ends_with("Let's meet on Wednesday."));
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn only_one_reaper_runs_and_it_unloads_an_idle_model() {
+        static CACHE: Cache<()> = Mutex::new(None);
+        static RUNNING: AtomicBool = AtomicBool::new(false);
+        let idle = Duration::from_millis(80);
+        let touch = || *CACHE.lock().unwrap() = Some((PathBuf::new(), (), Instant::now()));
+
+        touch();
+        assert!(ensure_reaper(&CACHE, &RUNNING, idle));
+        for _ in 0..50 {
+            assert!(!ensure_reaper(&CACHE, &RUNNING, idle), "second reaper");
+        }
+        // Use halfway through the idle period postpones the unload.
+        tokio::time::sleep(idle / 2).await;
+        touch();
+        let last_use = Instant::now();
+        while RUNNING.load(Ordering::Acquire) {
+            assert!(last_use.elapsed() < Duration::from_secs(5), "never unloaded");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(last_use.elapsed() >= idle);
+        assert!(CACHE.lock().unwrap().is_none());
+
+        // The next model gets a new reaper.
+        touch();
+        assert!(ensure_reaper(&CACHE, &RUNNING, idle));
+    }
+
+    #[test]
+    fn reaper_flag_clears_when_its_runtime_shuts_down() {
+        static CACHE: Cache<()> = Mutex::new(None);
+        static RUNNING: AtomicBool = AtomicBool::new(false);
+        *CACHE.lock().unwrap() = Some((PathBuf::new(), (), Instant::now()));
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        runtime.block_on(async { assert!(ensure_reaper(&CACHE, &RUNNING, IDLE_UNLOAD)) });
+        drop(runtime);
+        assert!(!RUNNING.load(Ordering::Acquire));
     }
 }

@@ -6,6 +6,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -52,13 +53,25 @@ struct GhRelease {
     assets: Vec<GhAsset>,
 }
 
-pub async fn check_for_updates() -> UpdateState {
-    let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
-    let client = match reqwest::Client::builder()
+/// Client for update checks, kept so repeated checks reuse its TLS setup. The idle connection
+/// closes after 30 s, so nothing stays open between checks.
+fn api_client() -> reqwest::Result<reqwest::Client> {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    if let Some(client) = CLIENT.get() {
+        return Ok(client.clone());
+    }
+    let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
         .user_agent(format!("yap/{CURRENT_VERSION}"))
-        .build()
-    {
+        .pool_max_idle_per_host(1)
+        .pool_idle_timeout(Duration::from_secs(30))
+        .build()?;
+    Ok(CLIENT.get_or_init(|| client).clone())
+}
+
+pub async fn check_for_updates() -> UpdateState {
+    let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
+    let client = match api_client() {
         Ok(c) => c,
         Err(e) => return UpdateState::Failed(format!("HTTP client error: {e}")),
     };

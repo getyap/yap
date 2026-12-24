@@ -2,17 +2,12 @@ import AVFoundation
 import Foundation
 
 /// Subtle in-memory synthesized start/stop dictation chimes (zero bundled audio files).
+/// Tones are synthesized lazily on first playback and the player is released after playback ends.
 @MainActor
-final class SoundEffects {
-    private let startWav: Data
-    private let stopWav: Data
+final class SoundEffects: NSObject, AVAudioPlayerDelegate {
+    private lazy var startWav: Data = Self.synthesizeTone(f0: 520, f1: 720, duration: 0.068, gain: 0.16)
+    private lazy var stopWav: Data = Self.synthesizeTone(f0: 620, f1: 430, duration: 0.064, gain: 0.15)
     private var activePlayer: AVAudioPlayer?
-
-    init() {
-        // Warm soft rising pop for start (~68 ms) and falling pop for stop (~64 ms).
-        self.startWav = Self.synthesizeTone(f0: 520, f1: 720, duration: 0.068, gain: 0.16)
-        self.stopWav = Self.synthesizeTone(f0: 620, f1: 430, duration: 0.064, gain: 0.15)
-    }
 
     func playStart() {
         play(data: startWav)
@@ -25,12 +20,22 @@ final class SoundEffects {
     private func play(data: Data) {
         do {
             let player = try AVAudioPlayer(data: data)
+            player.delegate = self
             player.volume = 1.0
             player.prepareToPlay()
             player.play()
             activePlayer = player
         } catch {
             // Non-fatal; never interrupt dictation for a sound cue.
+        }
+    }
+
+    nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        let finishedId = ObjectIdentifier(player)
+        Task { @MainActor [weak self] in
+            if let current = self?.activePlayer, ObjectIdentifier(current) == finishedId {
+                self?.activePlayer = nil
+            }
         }
     }
 

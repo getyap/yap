@@ -1,11 +1,11 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use chrono::{Datelike, Local, NaiveDate};
 
-use crate::audio_utils::encode_wav;
+use crate::audio_utils::encode_ima_adpcm_wav;
 use crate::config::AppPaths;
 
 /// One saved dictation entry (`<id>.txt` + `<id>.wav`).
@@ -138,7 +138,7 @@ impl HistoryStore {
         Self::save_in(text, samples, &AppPaths::history_dir())
     }
 
-    /// Saves `<id>.wav` and `<id>.txt` atomically. Returns the created entry.
+    /// Saves `<id>.wav` (IMA-ADPCM) and `<id>.txt` atomically. Returns the created entry.
     pub fn save_in(text: &str, samples: &[i16], directory: &Path) -> io::Result<HistoryEntry> {
         fs::create_dir_all(directory)?;
         let base = Self::make_id();
@@ -154,7 +154,7 @@ impl HistoryStore {
         let tmp_txt = directory.join(format!(".{id}.txt"));
 
         // Write audio first so an entry is only listed once its text exists.
-        fs::write(&wav_path, encode_wav(samples, Self::SAMPLE_RATE))?;
+        fs::write(&wav_path, encode_ima_adpcm_wav(samples, Self::SAMPLE_RATE))?;
         fs::write(&tmp_txt, text.as_bytes())?;
         fs::rename(&tmp_txt, &txt_path)?;
 
@@ -195,41 +195,60 @@ impl HistoryStore {
         let Ok(read_dir) = fs::read_dir(directory) else {
             return Vec::new();
         };
-        let mut txt_entries: Vec<(String, PathBuf)> = Vec::new();
-        let mut wav_ids: HashSet<String> = HashSet::new();
+        let mut txt_ids: Vec<String> = Vec::with_capacity(256);
+        let mut wav_ids: Vec<String> = Vec::with_capacity(256);
         for item in read_dir.flatten() {
-            let path = item.path();
-            let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+            let name = item.file_name();
+            let Some((id, ext)) = name.to_str().and_then(|n| n.rsplit_once('.')) else {
                 continue;
             };
-            let Some(id) = path.file_stem().and_then(|s| s.to_str()) else {
-                continue;
+            let ids = match ext {
+                "txt" => &mut txt_ids,
+                "wav" => &mut wav_ids,
+                _ => continue,
             };
-            if !Self::is_valid_id(id) {
-                continue;
-            }
-            if ext == "txt" {
-                txt_entries.push((id.to_string(), path));
-            } else if ext == "wav" {
-                wav_ids.insert(id.to_string());
+            if Self::is_valid_id(id) {
+                ids.push(id.to_string());
             }
         }
-        let mut entries = Vec::with_capacity(txt_entries.len());
-        for (id, path) in txt_entries {
-            let Ok(text) = fs::read_to_string(&path) else {
+        txt_ids.sort_unstable_by(|a, b| b.cmp(a));
+        wav_ids.sort_unstable();
+
+        let mut entries = Vec::with_capacity(txt_ids.len());
+        for id in txt_ids {
+            let Ok(text) = fs::read_to_string(directory.join(format!("{id}.txt"))) else {
                 continue;
             };
-            let has_audio = wav_ids.contains(&id);
-            let audio_path = directory.join(format!("{id}.wav"));
             entries.push(HistoryEntry {
+                has_audio: wav_ids.binary_search(&id).is_ok(),
+                audio_path: directory.join(format!("{id}.wav")),
                 id,
                 text,
-                audio_path,
-                has_audio,
             });
         }
-        entries.sort_by(|a, b| b.id.cmp(&a.id));
         entries
+    }
+
+    /// Newest entry in the default history directory.
+    pub fn latest() -> Option<HistoryEntry> {
+        Self::latest_in(&AppPaths::history_dir())
+    }
+
+    /// Newest entry in `directory`, the same one `list_in` puts first. Reads only that entry's
+    /// text, so the cost doesn't grow with the amount of saved text.
+    pub fn latest_in(directory: &Path) -> Option<HistoryEntry> {
+        let mut newest: Option<String> = None;
+        for item in fs::read_dir(directory).ok()?.flatten() {
+            let name = item.file_name();
+            let Some(id) = name.to_str().and_then(|n| n.strip_suffix(".txt")) else {
+                continue;
+            };
+            if newest.as_deref().map_or(true, |best| id > best) && Self::is_valid_id(id) {
+                newest = Some(id.to_string());
+            }
+        }
+        // An unreadable newest file is rare; fall back so older entries still count.
+        Self::get_in(&newest?, directory).or_else(|| Self::list_in(directory).into_iter().next())
     }
 
     pub fn delete(id: &str) -> io::Result<()> {
@@ -304,5 +323,50 @@ mod tests {
         assert_eq!(fetched.text, "Single lookup");
         assert!(fetched.has_audio);
         assert!(HistoryStore::get_in("../bad", tmp.path()).is_none());
+    }
+
+    #[test]
+    fn saved_audio_is_compressed_and_decodes_to_the_same_length() {
+        let tmp = tempfile::tempdir().unwrap();
+        let samples: Vec<i16> = (0..48_000)
+            .map(|i| ((f64::from(i) * 0.15).sin() * 8_000.0) as i16)
+            .collect();
+        let entry = HistoryStore::save_in("Compressed", &samples, tmp.path()).unwrap();
+        let bytes = fs::read(&entry.audio_path).unwrap();
+        assert!(bytes.len() * 38 < samples.len() * 2 * 10, "{}", bytes.len()); // over 3.8x
+        let (decoded, rate) = crate::audio_utils::decode_ima_adpcm_wav(&bytes).unwrap();
+        assert_eq!((decoded.len(), rate), (samples.len(), 16_000));
+    }
+
+    #[test]
+    fn latest_matches_the_first_listed_entry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        assert!(HistoryStore::latest_in(dir).is_none());
+        assert!(HistoryStore::latest_in(&dir.join("missing")).is_none());
+
+        for (name, text) in [
+            ("2026-10-06_14-03-22.txt", "older"),
+            ("2026-10-06_14-03-22-2.txt", "newest"),
+            ("2025-12-31_23-59-59.txt", "oldest"),
+            (".2027-01-01_00-00-00.txt", "temp file"),
+            ("9999-notes.txt", "not an entry"),
+            ("2027-01-01_00-00-00.wav", "audio without text"),
+        ] {
+            fs::write(dir.join(name), text).unwrap();
+        }
+        let latest = HistoryStore::latest_in(dir).unwrap();
+        assert_eq!(latest.text, "newest");
+        assert!(!latest.has_audio);
+        assert_eq!(latest, HistoryStore::list_in(dir)[0]);
+
+        fs::write(dir.join("2026-10-06_14-03-22-2.wav"), "x").unwrap();
+        let latest = HistoryStore::latest_in(dir).unwrap();
+        assert!(latest.has_audio);
+        assert_eq!(latest, HistoryStore::list_in(dir)[0]);
+
+        // Invalid UTF-8 can't be read as text, so the next entry wins, as in `list_in`.
+        fs::write(dir.join("2026-12-01_00-00-00.txt"), [0xff, 0xfe]).unwrap();
+        assert_eq!(HistoryStore::latest_in(dir).unwrap().text, "newest");
     }
 }

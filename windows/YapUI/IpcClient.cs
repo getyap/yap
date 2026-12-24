@@ -42,7 +42,7 @@ public sealed class IpcClient : IDisposable
                 await pipe.ConnectAsync(2500, ct);
 
                 var utf8NoBom = new UTF8Encoding(false);
-                using var reader = new StreamReader(pipe, utf8NoBom, false, 4096, leaveOpen: true);
+                using var reader = new StreamReader(pipe, utf8NoBom, false, 32768, leaveOpen: true);
                 using var writer = new StreamWriter(pipe, utf8NoBom, 4096, leaveOpen: true)
                 {
                     AutoFlush = true,
@@ -106,31 +106,20 @@ public sealed class IpcClient : IDisposable
     {
         try
         {
-            using var doc = JsonDocument.Parse(json);
-            if (!doc.RootElement.TryGetProperty("type", out var typeProp)) return;
-            var type = typeProp.GetString();
-
-            switch (type)
+            var msg = JsonSerializer.Deserialize<ServerMessage>(json);
+            switch (msg?.Type)
             {
                 case "state":
-                {
-                    var snap = JsonSerializer.Deserialize<StateSnapshot>(json);
-                    if (snap is not null)
-                    {
-                        LatestState = snap;
-                        HasReceivedState = true;
-                        StateReceived?.Invoke(snap);
-                    }
+                    LatestState = msg;
+                    HasReceivedState = true;
+                    StateReceived?.Invoke(msg);
                     break;
-                }
                 case "navigate":
-                {
-                    if (doc.RootElement.TryGetProperty("target", out var t) && t.GetString() is string target)
+                    if (msg.Target is { } target)
                     {
                         NavigateReceived?.Invoke(target);
                     }
                     break;
-                }
                 case "close":
                     CloseReceived?.Invoke();
                     break;
@@ -208,6 +197,7 @@ public sealed class IpcClient : IDisposable
         _disposed = true;
         _cts.Cancel();
         _cts.Dispose();
-        _writeLock.Dispose();
+        // _writeLock is deliberately not disposed: a send still in flight when the window closes
+        // would throw ObjectDisposedException from Release() into an async void click handler.
     }
 }

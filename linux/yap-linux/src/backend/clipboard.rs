@@ -48,7 +48,17 @@ const QUIET: Duration = Duration::from_millis(250);
 
 type Contents = Arc<Vec<(String, Vec<u8>)>>;
 
+/// What the last lease put back, so the next one needn't read it all back over Wayland.
+/// Cleared once that clipboard is replaced, since it can hold a large image.
 static RESTORED: Mutex<Option<Contents>> = Mutex::new(None);
+
+/// Drops `contents`, including the copy kept in [`RESTORED`].
+fn forget(contents: Contents) {
+    let mut restored = RESTORED.lock().unwrap();
+    if restored.as_ref().is_some_and(|c| Arc::ptr_eq(c, &contents)) {
+        *restored = None;
+    }
+}
 
 /// Text temporarily lent to the clipboard for a single paste.
 pub struct Lease {
@@ -118,7 +128,8 @@ impl Lease {
     pub fn give_back(mut self) -> bool {
         let start = Instant::now();
         loop {
-            if self.state.sources[&self.lent.id()].cancelled || self.state.finished {
+            // Cancelled sources are removed, so a missing one means something else was copied.
+            if !self.state.sources.contains_key(&self.lent.id()) || self.state.finished {
                 return self.state.fetched.is_some();
             }
             let waited = match self.state.fetched {
@@ -146,26 +157,29 @@ impl Lease {
                 mut state,
                 ..
             } = self;
-            while state.sources.values().any(|s| !s.cancelled) && !state.finished {
+            while !state.sources.is_empty() && !state.finished {
                 if queue.blocking_dispatch(&mut state).is_err() {
                     break;
                 }
+            }
+            // Nothing serves these any more if the compositor went away.
+            state.sources.into_values().for_each(forget);
+            // glibc keeps freed blocks under 32 MB, which is most screenshots.
+            #[cfg(target_env = "gnu")]
+            unsafe {
+                libc::malloc_trim(0);
             }
         });
         pasted
     }
 }
 
-struct Source {
-    contents: Contents,
-    cancelled: bool,
-}
-
 struct State {
     manager: ExtDataControlManagerV1,
     device: ExtDataControlDeviceV1,
     selection: Option<ExtDataControlOfferV1>,
-    sources: HashMap<ObjectId, Source>,
+    /// Sources still offered to the compositor. Cancelled ones are removed to free their data.
+    sources: HashMap<ObjectId, Contents>,
     fetched: Option<Instant>,
     finished: bool,
 }
@@ -177,13 +191,7 @@ impl State {
             source.offer(mime.clone());
         }
         self.device.set_selection(Some(&source));
-        self.sources.insert(
-            source.id(),
-            Source {
-                contents,
-                cancelled: false,
-            },
-        );
+        self.sources.insert(source.id(), contents);
         source
     }
 }
@@ -387,27 +395,22 @@ impl Dispatch<ExtDataControlSourceV1, ()> for State {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        let Some(entry) = state.sources.get_mut(&source.id()) else {
-            return;
-        };
         match event {
             ext_data_control_source_v1::Event::Send { mime_type, fd } => {
+                let Some(contents) = state.sources.get(&source.id()) else {
+                    return;
+                };
                 if mime_type != SECRET_HINT {
                     state.fetched = Some(Instant::now());
                 }
-                let data = entry.contents.clone();
+                let data = contents.clone();
                 std::thread::spawn(move || write_type(fd, &data, &mime_type));
             }
             ext_data_control_source_v1::Event::Cancelled => {
-                entry.cancelled = true;
-                source.destroy();
-                let mut restored = RESTORED.lock().unwrap();
-                if restored
-                    .as_ref()
-                    .is_some_and(|c| Arc::ptr_eq(c, &entry.contents))
-                {
-                    *restored = None;
+                if let Some(contents) = state.sources.remove(&source.id()) {
+                    forget(contents);
                 }
+                source.destroy();
             }
             _ => {}
         }
@@ -426,6 +429,22 @@ mod tests {
 
     fn types(list: &[&str]) -> Vec<String> {
         list.iter().map(|t| t.to_string()).collect()
+    }
+
+    #[test]
+    fn forgetting_the_restored_clipboard_frees_it() {
+        let image = || Arc::new(vec![("image/png".to_string(), vec![0u8; 1 << 20])]);
+        let restored: Contents = image();
+        let freed = Arc::downgrade(&restored);
+        *RESTORED.lock().unwrap() = Some(restored.clone());
+
+        // An equal but separate clipboard, such as the lent text, leaves it alone.
+        forget(image());
+        assert!(RESTORED.lock().unwrap().is_some());
+
+        forget(restored);
+        assert!(RESTORED.lock().unwrap().is_none());
+        assert!(freed.upgrade().is_none());
     }
 
     #[test]

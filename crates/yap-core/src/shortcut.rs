@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign};
 use std::time::{Duration, Instant};
 
@@ -400,6 +399,72 @@ pub fn normalize_windows_vk(raw_vk: u16, scan_code: u32, is_extended: bool) -> O
     })
 }
 
+/// Fixed 256-bit inline bitset for Windows virtual-key codes (`0x00..=0xFF`).
+/// Zero heap allocation, zero hashing, O(1) bit ops inside `WH_KEYBOARD_LL`.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct VkBitSet([u64; 4]);
+
+impl VkBitSet {
+    #[inline]
+    fn clear(&mut self) {
+        self.0 = [0; 4];
+    }
+
+    #[inline]
+    fn is_empty(&self) -> bool {
+        (self.0[0] | self.0[1] | self.0[2] | self.0[3]) == 0
+    }
+
+    #[inline]
+    fn contains(&self, vk: u16) -> bool {
+        let idx = vk as usize;
+        idx < 256 && (self.0[idx >> 6] & (1u64 << (idx & 63))) != 0
+    }
+
+    /// Inserts `vk`, returning `true` if it was not already present (matching `HashSet::insert`).
+    #[inline]
+    fn insert(&mut self, vk: u16) -> bool {
+        let idx = vk as usize;
+        if idx >= 256 {
+            return false;
+        }
+        let word = &mut self.0[idx >> 6];
+        let mask = 1u64 << (idx & 63);
+        let was_absent = (*word & mask) == 0;
+        *word |= mask;
+        was_absent
+    }
+
+    /// Removes `vk`, returning `true` if it was present (matching `HashSet::remove`).
+    #[inline]
+    fn remove(&mut self, vk: u16) -> bool {
+        let idx = vk as usize;
+        if idx >= 256 {
+            return false;
+        }
+        let word = &mut self.0[idx >> 6];
+        let mask = 1u64 << (idx & 63);
+        let was_present = (*word & mask) != 0;
+        *word &= !mask;
+        was_present
+    }
+}
+
+#[inline]
+fn modifier_vk_bit(vk: u16) -> u8 {
+    match vk {
+        VK_LCONTROL => 1 << 0,
+        VK_RCONTROL => 1 << 1,
+        VK_LMENU => 1 << 2,
+        VK_RMENU => 1 << 3,
+        VK_LSHIFT => 1 << 4,
+        VK_RSHIFT => 1 << 5,
+        VK_LWIN => 1 << 6,
+        VK_RWIN => 1 << 7,
+        _ => 0,
+    }
+}
+
 /// Pure keyboard shortcut engine shared by the Windows `WH_KEYBOARD_LL` hook and unit tests.
 pub struct ShortcutCore {
     push_to_talk: Option<ShortcutBinding>,
@@ -415,10 +480,12 @@ pub struct ShortcutCore {
     hands_free_solo_pending: bool,
     paste_last_down: bool,
 
-    pressed_vks: HashSet<u16>,
-    held_non_mod_keys: HashSet<u16>,
+    pressed_vks: VkBitSet,
+    held_non_mod_keys: VkBitSet,
     /// Non-modifier VKs whose keyDown was swallowed, kept paired through repeats and keyUp.
-    swallowed_non_mod_keys: HashSet<u16>,
+    swallowed_non_mod_keys: VkBitSet,
+    /// Bitmask over `ALL_MODIFIER_VKS` (`modifier_vk_bit`) for O(1) modifier queries & idle-typing fast path.
+    pressed_mods_mask: u8,
 }
 
 impl ShortcutCore {
@@ -435,9 +502,10 @@ impl ShortcutCore {
             hands_free_combo_down: false,
             hands_free_solo_pending: false,
             paste_last_down: false,
-            pressed_vks: HashSet::new(),
-            held_non_mod_keys: HashSet::new(),
-            swallowed_non_mod_keys: HashSet::new(),
+            pressed_vks: VkBitSet::default(),
+            held_non_mod_keys: VkBitSet::default(),
+            swallowed_non_mod_keys: VkBitSet::default(),
+            pressed_mods_mask: 0,
         }
     }
 
@@ -470,43 +538,48 @@ impl ShortcutCore {
         self.pressed_vks.clear();
         self.held_non_mod_keys.clear();
         self.swallowed_non_mod_keys.clear();
+        self.pressed_mods_mask = 0;
         self.state_machine = ShortcutStateMachine::new();
     }
 
     /// Discards stale modifier keys whose key-up was missed (e.g. across UAC or lock screen).
     /// Never inserts unseen modifiers so AltGr's synthetic Left Ctrl is never reintroduced.
     fn reconcile_other_modifiers(&mut self, current_vk: u16, is_key_down_fn: impl Fn(u16) -> bool) {
-        for &mod_vk in &ALL_MODIFIER_VKS {
-            if mod_vk == current_vk {
-                continue;
-            }
-            if self.pressed_vks.contains(&mod_vk) && !is_key_down_fn(mod_vk) {
-                self.pressed_vks.remove(&mod_vk);
+        let mut mask = self.pressed_mods_mask & !modifier_vk_bit(current_vk);
+        while mask != 0 {
+            let bit_idx = mask.trailing_zeros() as usize;
+            let bit = 1u8 << bit_idx;
+            mask &= !bit;
+            let mod_vk = ALL_MODIFIER_VKS[bit_idx];
+            if !is_key_down_fn(mod_vk) {
+                self.pressed_vks.remove(mod_vk);
+                self.pressed_mods_mask &= !bit;
             }
         }
     }
 
+    #[inline]
     fn current_modifiers(&self) -> ModifierFlags {
-        let mut flags = ModifierFlags::NONE;
-        if self.pressed_vks.contains(&VK_LCONTROL) || self.pressed_vks.contains(&VK_RCONTROL) {
-            flags.insert(ModifierFlags::CTRL);
+        let m = self.pressed_mods_mask;
+        let mut bits = 0u32;
+        if (m & 0b0000_0011) != 0 {
+            bits |= ModifierFlags::CTRL.0;
         }
-        if self.pressed_vks.contains(&VK_LMENU) || self.pressed_vks.contains(&VK_RMENU) {
-            flags.insert(ModifierFlags::ALT);
+        if (m & 0b0000_1100) != 0 {
+            bits |= ModifierFlags::ALT.0;
         }
-        if self.pressed_vks.contains(&VK_LSHIFT) || self.pressed_vks.contains(&VK_RSHIFT) {
-            flags.insert(ModifierFlags::SHIFT);
+        if (m & 0b0011_0000) != 0 {
+            bits |= ModifierFlags::SHIFT.0;
         }
-        if self.pressed_vks.contains(&VK_LWIN) || self.pressed_vks.contains(&VK_RWIN) {
-            flags.insert(ModifierFlags::WIN);
+        if (m & 0b1100_0000) != 0 {
+            bits |= ModifierFlags::WIN.0;
         }
-        flags
+        ModifierFlags(bits)
     }
 
+    #[inline]
     fn has_other_modifier_vk_down(&self, vk: u16) -> bool {
-        ALL_MODIFIER_VKS
-            .iter()
-            .any(|&m| m != vk && self.pressed_vks.contains(&m))
+        (self.pressed_mods_mask & !modifier_vk_bit(vk)) != 0
     }
 
     /// Processes one low-level key event. Returns `(Option<YapEvent>, should_swallow)`.
@@ -524,10 +597,13 @@ impl ShortcutCore {
         self.reconcile_other_modifiers(vk, is_key_down_fn);
 
         let is_mod = ShortcutBinding::is_modifier_vk(vk);
+        let mod_bit = modifier_vk_bit(vk);
         let is_repeat = if is_down {
+            self.pressed_mods_mask |= mod_bit;
             !self.pressed_vks.insert(vk)
         } else {
-            self.pressed_vks.remove(&vk);
+            self.pressed_mods_mask &= !mod_bit;
+            self.pressed_vks.remove(vk);
             false
         };
 
@@ -535,7 +611,7 @@ impl ShortcutCore {
             if is_down {
                 self.held_non_mod_keys.insert(vk);
             } else {
-                self.held_non_mod_keys.remove(&vk);
+                self.held_non_mod_keys.remove(vk);
             }
         }
 
@@ -564,7 +640,7 @@ impl ShortcutCore {
                     .handle(ShortcutSignal::Pressed, ShortcutAction::Dismiss);
                 swallow = true;
             } else if !is_down
-                && (self.swallowed_non_mod_keys.contains(&VK_ESCAPE)
+                && (self.swallowed_non_mod_keys.contains(VK_ESCAPE)
                     || (self.hud_visible && mods.is_empty()))
             {
                 emit_event = self
@@ -636,7 +712,7 @@ impl ShortcutCore {
                 } else if is_mod
                     && is_down
                     && self.ptt_active
-                    && self.held_non_mod_keys.contains(&hf.vk_code)
+                    && self.held_non_mod_keys.contains(hf.vk_code)
                     && mods == hf.modifiers
                 {
                     if !self.hands_free_combo_down {
@@ -813,10 +889,10 @@ impl ShortcutCore {
             if is_down {
                 if swallow {
                     self.swallowed_non_mod_keys.insert(vk);
-                } else if is_repeat && self.swallowed_non_mod_keys.contains(&vk) {
+                } else if is_repeat && self.swallowed_non_mod_keys.contains(vk) {
                     swallow = true;
                 }
-            } else if self.swallowed_non_mod_keys.remove(&vk) {
+            } else if self.swallowed_non_mod_keys.remove(vk) {
                 swallow = true;
             }
         }
@@ -1013,13 +1089,13 @@ mod tests {
     }
 
     fn press(core: &mut ShortcutCore, vk: u16, now: Instant) -> (Option<YapEvent>, bool) {
-        let held = core.pressed_vks.clone();
-        core.handle_key(vk, true, now, |k| held.contains(&k))
+        let held = core.pressed_vks;
+        core.handle_key(vk, true, now, |k| held.contains(k))
     }
 
     fn release(core: &mut ShortcutCore, vk: u16, now: Instant) -> (Option<YapEvent>, bool) {
-        let held = core.pressed_vks.clone();
-        core.handle_key(vk, false, now, |k| held.contains(&k))
+        let held = core.pressed_vks;
+        core.handle_key(vk, false, now, |k| held.contains(k))
     }
 
     #[test]
@@ -1178,5 +1254,36 @@ mod tests {
         assert_eq!(press(&mut core, VK_LCONTROL, t0), (None, false));
         assert_eq!(release(&mut core, VK_LCONTROL, t0), (None, false));
         assert_eq!(release(&mut core, 0x20, t0), (None, false));
+    }
+
+    #[test]
+    fn vk_bitset_boundaries_and_stale_modifier_reconciliation() {
+        let mut set = VkBitSet::default();
+        assert!(set.is_empty());
+        for vk in [0u16, 1, 63, 64, 127, 128, 191, 192, 255] {
+            assert!(!set.contains(vk));
+            assert!(set.insert(vk));
+            assert!(!set.insert(vk));
+            assert!(set.contains(vk));
+        }
+        assert!(!set.is_empty());
+        assert!(!set.insert(256));
+        assert!(!set.contains(256));
+        for vk in [0u16, 1, 63, 64, 127, 128, 191, 192, 255] {
+            assert!(set.remove(vk));
+            assert!(!set.remove(vk));
+            assert!(!set.contains(vk));
+        }
+        assert!(set.is_empty());
+
+        // Missed key-up on Left Ctrl (e.g. across UAC) must be cleared by reconciliation.
+        let mut core = ShortcutCore::new(&AppConfig::default());
+        let t0 = Instant::now();
+        assert_eq!(press(&mut core, VK_LCONTROL, t0), (None, false));
+        assert_eq!(core.current_modifiers(), ModifierFlags::CTRL);
+        // Next key arrives with OS reporting Left Ctrl is no longer down.
+        let _ = core.handle_key(0x41, true, t0 + Duration::from_millis(50), |_| false);
+        assert_eq!(core.current_modifiers(), ModifierFlags::NONE);
+        assert!(!core.pressed_vks.contains(VK_LCONTROL));
     }
 }

@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::local_asr::{self, TranscriptionModelId};
 use crate::shortcut::ShortcutBinding;
 
 /// Persisted user settings in `config.json`.
@@ -28,6 +29,14 @@ pub struct AppConfig {
     pub smart_context_formatting: bool,
     /// Whether the first-run onboarding flow has been completed.
     pub has_completed_onboarding: bool,
+    /// Speech-to-text model. IDs this version doesn't know load as Yap Cloud.
+    #[serde(deserialize_with = "local_asr::deserialize_model_id")]
+    pub transcription_model: TranscriptionModelId,
+    /// When Yap Cloud can't be reached, transcribe with `fallback_model` instead.
+    pub offline_fallback_enabled: bool,
+    /// Downloaded on-device model to use as the offline fallback. Unknown IDs load as `None`.
+    #[serde(deserialize_with = "local_asr::deserialize_opt_model_id")]
+    pub fallback_model: Option<TranscriptionModelId>,
 }
 
 impl Default for AppConfig {
@@ -43,6 +52,9 @@ impl Default for AppConfig {
             mute_media_while_dictating: true,
             smart_context_formatting: true,
             has_completed_onboarding: false,
+            transcription_model: TranscriptionModelId::Cloud,
+            offline_fallback_enabled: true,
+            fallback_model: None,
         }
     }
 }
@@ -88,6 +100,11 @@ impl AppPaths {
 
     pub fn history_dir() -> PathBuf {
         Self::data_dir().join("history")
+    }
+
+    /// Downloaded models: the cleanup archive and one folder per transcription model.
+    pub fn models_dir() -> PathBuf {
+        local_asr::models_dir(&Self::data_dir())
     }
 
     pub fn config_file() -> PathBuf {
@@ -163,6 +180,9 @@ mod tests {
         cfg.mute_media_while_dictating = false;
         cfg.smart_context_formatting = false;
         cfg.has_completed_onboarding = true;
+        cfg.transcription_model = TranscriptionModelId::ParakeetV3;
+        cfg.offline_fallback_enabled = false;
+        cfg.fallback_model = Some(TranscriptionModelId::CohereTranscribe2Nano);
 
         ConfigStore::save_to(&cfg, &tmp_file).unwrap();
         let loaded = ConfigStore::load_from(&tmp_file);
@@ -178,9 +198,31 @@ mod tests {
         assert!(partial.mute_media_while_dictating);
         assert!(partial.smart_context_formatting);
         assert!(!partial.has_completed_onboarding);
+        assert_eq!(partial.transcription_model, TranscriptionModelId::Cloud);
+        assert!(partial.offline_fallback_enabled);
+        assert_eq!(partial.fallback_model, None);
 
         // Corrupted JSON falls back cleanly to default.
         fs::write(&tmp_file, b"{not valid json").unwrap();
         assert_eq!(ConfigStore::load_from(&tmp_file), AppConfig::default());
+    }
+
+    #[test]
+    fn unknown_model_ids_dont_discard_the_rest_of_the_config() {
+        let load = |primary: &str, fallback: &str| -> AppConfig {
+            serde_json::from_str(&format!(
+                r#"{{"confirm_delete":false,"transcription_model":{primary},"fallback_model":{fallback}}}"#
+            ))
+            .unwrap()
+        };
+        for unknown in [r#""apple-speech""#, r#""bark-3""#, r#""""#, "null", "7", "{}"] {
+            let cfg = load(unknown, unknown);
+            assert_eq!(cfg.transcription_model, TranscriptionModelId::Cloud, "{unknown}");
+            assert_eq!(cfg.fallback_model, None, "{unknown}");
+            assert!(!cfg.confirm_delete, "{unknown}");
+        }
+        let cfg = load(r#""parakeet-ultra""#, r#""parakeet-v2""#);
+        assert_eq!(cfg.transcription_model, TranscriptionModelId::ParakeetUltra);
+        assert_eq!(cfg.fallback_model, Some(TranscriptionModelId::ParakeetV2));
     }
 }

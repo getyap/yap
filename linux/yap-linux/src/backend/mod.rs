@@ -4,6 +4,7 @@
 //! KDE Plasma 6 Wayland works natively out of the box while GNOME, wlroots (Hyprland/Sway),
 //! and X11 desktops can plug in without touching core dictation or UI logic.
 
+pub mod atspi;
 pub mod audio;
 pub mod clipboard;
 pub mod desktop;

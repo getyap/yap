@@ -19,17 +19,23 @@ Kirigami.ScrollablePage {
                 id: searchField
                 Layout.fillWidth: true
                 placeholderText: "Search transcriptions…"
-                onTextChanged: page.applyFilter()
+                onTextChanged: history.search(text)
+                Keys.onDownPressed: {
+                    list.currentIndex = Math.max(list.currentIndex, 0);
+                    list.forceActiveFocus();
+                }
             }
         }
     }
 
     History {
         id: history
-        onEntriesChanged: page.reloadParsed()
+        highlightColor: Kirigami.Theme.linkColor.toString()
+        onEntriesChanged: page.showEntries(JSON.parse(history.entries))
     }
 
-    property var parsedEntries: []
+    // What `entries` holds, as reading a ListModel is slow.
+    property var shown: []
     property string copiedEntryId: ""
     property string copiedStatus: ""
 
@@ -134,86 +140,87 @@ Kirigami.ScrollablePage {
         }
     }
 
-    function reloadParsed() {
-        const raw = JSON.parse(history.entries || "[]");
-        parsedEntries = raw.map(e => {
-            const day = e.day || e.date || "";
-            const time = e.time || "";
-            const text = e.text || "";
-            return {
-                entryId: e.id,
-                day: day,
-                time: time,
-                words: text,
-                haystack: (text + "\n" + day + "\n" + time).toLowerCase()
-            };
-        });
-        applyFilter();
-    }
+    // Changes only the rows that differ, which keeps the scroll position and the selection.
+    function showEntries(fresh) {
+        const old = shown;
+        const same = (a, b) => a.id === b.id && a.day === b.day;
+        const most = Math.min(old.length, fresh.length);
+        let head = 0;
+        while (head < most && same(old[head], fresh[head])) {
+            head++;
+        }
+        let tail = 0;
+        while (tail < most - head && same(old[old.length - 1 - tail], fresh[fresh.length - 1 - tail])) {
+            tail++;
+        }
+        const removed = old.length - head - tail;
+        const added = fresh.length - head - tail;
 
-    function applyFilter() {
-        const q = (searchField.text || "").trim().toLowerCase();
-        const fresh = q.length === 0
-            ? parsedEntries
-            : parsedEntries.filter(e => e.haystack.includes(q));
-
+        const selected = current;
         const atTop = list.atYBeginning;
-
-        // Fast path 1: 1 new entry prepended at top (common case after dictating).
-        if (fresh.length === entries.count + 1
-                && (entries.count === 0 || fresh[1].entryId === entries.get(0).entryId)) {
-            const e = fresh[0];
-            entries.insert(0, { entryId: e.entryId, day: e.day, time: e.time, words: e.words });
-        } else if (fresh.length + 1 === entries.count) {
-            // Fast path 2: 1 entry deleted — remove in-place to preserve scroll position.
-            let diff = -1;
-            for (let i = 0; i < fresh.length; i++) {
-                if (entries.get(i).entryId !== fresh[i].entryId) {
-                    diff = i;
-                    break;
-                }
-            }
-            if (diff === -1) diff = entries.count - 1;
-            let restMatch = true;
-            for (let i = diff; i < fresh.length; i++) {
-                if (entries.get(i + 1).entryId !== fresh[i].entryId) {
-                    restMatch = false;
-                    break;
-                }
-            }
-            if (restMatch) {
-                entries.remove(diff);
+        if (removed > 0) {
+            entries.remove(head, removed);
+        }
+        if (added > 0) {
+            const rows = fresh.slice(head, head + added).map(e => ({
+                entryId: e.id,
+                day: e.day,
+                time: e.time,
+                words: e.text,
+                markup: e.html ?? ""
+            }));
+            if (head === entries.count) {
+                entries.append(rows);
             } else {
-                entries.clear();
-                const batch = fresh.map(e => ({ entryId: e.entryId, day: e.day, time: e.time, words: e.words }));
-                if (batch.length > 0) entries.append(batch);
-            }
-        } else {
-            // Single batch replace avoids O(N) per-item model signals on load or search.
-            entries.clear();
-            const batch = fresh.map(e => ({ entryId: e.entryId, day: e.day, time: e.time, words: e.words }));
-            if (batch.length > 0) {
-                entries.append(batch);
+                entries.insert(head, rows);
             }
         }
+        for (let i = 0; i < head + tail; i++) {
+            const to = i < head ? i : i + added;
+            const from = i < head ? i : i + removed;
+            if (old[from].html !== fresh[to].html) {
+                entries.setProperty(to, "markup", fresh[to].html ?? "");
+            }
+        }
+        shown = fresh;
 
+        if (selected !== "") {
+            const index = fresh.findIndex(e => e.id === selected);
+            // After deleting an entry, select the one that takes its place.
+            const next = removed === 1 && added === 0 ? Math.min(head, fresh.length - 1) : -1;
+            list.currentIndex = index >= 0 ? index : next;
+        } else {
+            list.currentIndex = -1;
+        }
         if (atTop) {
             list.positionViewAtBeginning();
         }
     }
 
-    readonly property string current: list.currentIndex >= 0 && list.currentIndex < entries.count
-        ? entries.get(list.currentIndex).entryId
-        : ""
+    readonly property string current: shown[list.currentIndex]?.id ?? ""
     readonly property bool canAct: current !== "" && !deleteDialog.opened
+    // Keys belong to the search field while typing there.
+    readonly property bool hasKeys: list.activeFocus || menu.visible
 
     QQC2.Action {
         id: copyAction
 
-        text: "Copy Text"
+        text: "Copy"
         icon.name: "edit-copy"
+        shortcut: page.hasKeys ? "Ctrl+C" : ""
         enabled: page.canAct
-        onTriggered: history.copy(page.current)
+        onTriggered: page.copyEntry(page.current)
+    }
+
+    QQC2.Action {
+        id: playAction
+
+        readonly property bool playing: page.current !== "" && history.playing === page.current
+
+        text: playing ? "Stop" : "Play"
+        icon.name: playing ? "media-playback-stop" : "media-playback-start"
+        enabled: page.canAct
+        onTriggered: history.play(page.current)
     }
 
     QQC2.Action {
@@ -221,7 +228,7 @@ Kirigami.ScrollablePage {
 
         text: "Save Recording As…"
         icon.name: "document-save-as"
-        shortcut: "Ctrl+S"
+        shortcut: page.hasKeys ? "Ctrl+S" : ""
         enabled: page.canAct
         onTriggered: {
             const folder = StandardPaths.writableLocation(StandardPaths.DocumentsLocation);
@@ -237,7 +244,7 @@ Kirigami.ScrollablePage {
 
         text: "Show in Folder"
         icon.name: "document-open-folder"
-        shortcut: "Return"
+        shortcut: page.hasKeys ? "Return" : ""
         enabled: page.canAct
         onTriggered: history.showInFolder(page.current)
     }
@@ -247,7 +254,7 @@ Kirigami.ScrollablePage {
 
         text: "Delete"
         icon.name: "edit-delete"
-        shortcut: "Delete"
+        shortcut: page.hasKeys ? "Delete" : ""
         enabled: page.canAct
         onTriggered: page.remove(page.current)
     }
@@ -255,8 +262,13 @@ Kirigami.ScrollablePage {
     QQC2.Menu {
         id: menu
 
+        onClosed: list.forceActiveFocus()
+
         QQC2.MenuItem {
             action: copyAction
+        }
+        QQC2.MenuItem {
+            action: playAction
         }
         QQC2.MenuItem {
             action: saveAction
@@ -294,25 +306,9 @@ Kirigami.ScrollablePage {
         reuseItems: true
         cacheBuffer: 400
 
-        Keys.onPressed: event => {
-            if (currentIndex < 0) {
-                return;
-            }
-            if (event.key === Qt.Key_Space) {
-                history.play(page.current);
-            } else if (event.matches(StandardKey.Copy)) {
-                page.copyEntry(page.current);
-            } else if (event.key === Qt.Key_S && event.modifiers === Qt.ControlModifier) {
-                saveAction.trigger();
-            } else if (event.key === Qt.Key_Delete) {
-                deleteAction.trigger();
-            } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                showAction.trigger();
-            } else {
-                return;
-            }
-            event.accepted = true;
-        }
+        // The actions above handle the other keys.
+        Keys.onSpacePressed: playAction.trigger()
+        Keys.onEnterPressed: showAction.trigger()
 
         section.property: "day"
         section.delegate: Kirigami.ListSectionHeader {
@@ -328,15 +324,40 @@ Kirigami.ScrollablePage {
             required property string entryId
             required property string time
             required property string words
+            required property string markup
             required property int index
+
+            function select() {
+                list.currentIndex = index;
+                list.forceActiveFocus();
+            }
 
             readonly property string copied: page.copiedEntryId === entry.entryId ? page.copiedStatus : ""
 
             width: ListView.view.width
             hoverEnabled: true
-            Keys.onSpacePressed: history.play(entryId)
             highlighted: false
             down: false
+            // Buttons take Space for themselves otherwise.
+            Keys.onSpacePressed: playAction.trigger()
+
+            onClicked: select()
+            onDoubleClicked: page.copyEntry(entryId)
+
+            background: Rectangle {
+                readonly property real strength: entry.ListView.isCurrentItem ? 0.22 : entry.hovered ? 0.08 : 0
+
+                color: Qt.alpha(Kirigami.Theme.highlightColor, strength)
+            }
+
+            TapHandler {
+                acceptedButtons: Qt.RightButton
+                gesturePolicy: TapHandler.WithinBounds
+                onTapped: {
+                    entry.select();
+                    menu.popup();
+                }
+            }
 
             contentItem: RowLayout {
                 spacing: Kirigami.Units.largeSpacing
@@ -351,11 +372,11 @@ Kirigami.ScrollablePage {
                 QQC2.Label {
                     Layout.fillWidth: true
                     Layout.alignment: Qt.AlignTop
-                    text: entry.words
+                    text: entry.markup || entry.words
                     wrapMode: Text.Wrap
                     maximumLineCount: 4
                     elide: Text.ElideRight
-                    textFormat: Text.PlainText
+                    textFormat: entry.markup ? Text.StyledText : Text.PlainText
                 }
 
                 RowLayout {
@@ -400,7 +421,7 @@ Kirigami.ScrollablePage {
                         QQC2.ToolTip.visible: hovered && !menu.visible
                         QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                         onClicked: {
-                            list.currentIndex = entry.index;
+                            entry.select();
                             menu.popup(more, 0, more.height);
                         }
                     }

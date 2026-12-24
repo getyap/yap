@@ -11,11 +11,20 @@ fn main() {
                 "assets/icon.png",
                 "src/window/Main.qml",
                 "src/window/HistoryPage.qml",
+                "src/window/ModelsPage.qml",
+                "src/window/OnboardingPage.qml",
                 "src/window/SettingsPage.qml",
                 "src/window/AboutPage.qml",
+                "src/window/CopyableCommand.qml",
+                "src/window/StatusBadge.qml",
             ])),
         )
-        .files(["src/window/app.rs", "src/window/model.rs"])
+        .files([
+            "src/window/app.rs",
+            "src/window/model.rs",
+            "src/window/models.rs",
+            "src/window/onboarding.rs",
+        ])
         .cpp_file("src/window/app.cpp");
 
     // Qt6 headers trigger hundreds of -Wsfinae-incomplete warnings on GCC 15/16.

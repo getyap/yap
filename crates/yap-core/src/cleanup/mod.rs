@@ -12,9 +12,12 @@ mod render;
 mod safety;
 mod v3;
 
-use anyhow::{anyhow, ensure, Context, Result};
+pub use config::Asr;
+
+use crate::download;
+use anyhow::{anyhow, bail, ensure, Context, Error, Result};
 use atoms::Atoms;
-use config::{Asr, Config, OUTPUTS, WIDTHS};
+use config::{Config, OUTPUTS, WIDTHS};
 use ort::{session::Session, value::Tensor};
 use sha2::{Digest, Sha256};
 use std::{
@@ -23,7 +26,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Mutex, TryLockError,
+        Arc, Mutex, TryLockError,
     },
     time::{Duration, Instant},
 };
@@ -33,6 +36,8 @@ use v3::{Logits, ProtectedTerms};
 const URL: &str = "https://github.com/anomalyco/hex/releases/download/model-cleanup-tagger-3/HexCleanupTagger-3-onnx.zip";
 const HASH: &str = "e8e468e3e36b45a0c62f6aab136a49ecb0de451e43690f02bffe5303140c42ce";
 const SIZE: usize = 26_975_342;
+const PART_PREFIX: &str = "cleanup-v3.";
+const PART_SUFFIX: &str = ".part";
 
 fn archive(dir: &Path) -> PathBuf {
     dir.join("models/cleanup-v3.zip")
@@ -43,32 +48,98 @@ pub fn installed(dir: &Path) -> bool {
 }
 
 pub async fn install(dir: PathBuf) -> Result<()> {
-    let mut response = reqwest::Client::builder()
-        .timeout(Duration::from_secs(180))
-        .build()?
-        .get(URL)
-        .send()
-        .await?
-        .error_for_status()?;
+    download(dir, Arc::default(), |_| {}).await.map(drop)
+}
+
+/// Downloads the cleanup model unless it is already installed, reporting 0.0..=1.0, and returns the
+/// archive's path. Blocks until done, so call it off the UI thread and outside async tasks.
+/// Setting `cancel` makes it fail promptly without leaving files behind.
+pub fn ensure_downloaded_with_progress(
+    data_dir: &Path,
+    cancel: Arc<AtomicBool>,
+    on_progress: impl Fn(f32) + Send + Sync + 'static,
+) -> Result<PathBuf, Error> {
+    if installed(data_dir) {
+        on_progress(1.0);
+        return Ok(archive(data_dir));
+    }
+    download::run_blocking(download(data_dir.to_owned(), cancel, on_progress))?
+}
+
+async fn download(
+    dir: PathBuf,
+    cancel: Arc<AtomicBool>,
+    on_progress: impl Fn(f32) + Send + Sync,
+) -> Result<PathBuf> {
+    // The last few percent are for checking the archive.
+    let fetched = download::unless_cancelled(&cancel, fetch(|done| on_progress(done * 0.97))).await;
+    let Some(bytes) = fetched.transpose()? else {
+        bail!("cleanup download cancelled");
+    };
+    let path = tokio::task::spawn_blocking(move || -> Result<PathBuf> {
+        let mut model = Model::load(&bytes)?;
+        model.clean("We can, uh, ship.", Asr::Qwen3)?;
+        let directory = dir.join("models");
+        fs::create_dir_all(&directory)?;
+        let mut tmp = tempfile::Builder::new()
+            .prefix(PART_PREFIX)
+            .suffix(PART_SUFFIX)
+            .tempfile_in(directory)?;
+        tmp.write_all(&bytes)?;
+        ensure!(!cancel.load(Ordering::Relaxed), "cleanup download cancelled");
+        tmp.persist(archive(&dir))?;
+        Ok(archive(&dir))
+    })
+    .await??;
+    on_progress(1.0);
+    Ok(path)
+}
+
+async fn fetch(on_progress: impl Fn(f32)) -> Result<Vec<u8>> {
+    let mut response = download::client()?.get(URL).send().await?.error_for_status()?;
     let mut bytes = Vec::with_capacity(SIZE);
+    let mut last_tick = Instant::now() - Duration::from_secs(1);
+    let mut last_progress = -1.0f32;
     while let Some(chunk) = response.chunk().await? {
         ensure!(
             bytes.len() + chunk.len() <= SIZE,
             "oversized cleanup archive"
         );
         bytes.extend_from_slice(&chunk);
+        let progress = bytes.len() as f32 / SIZE as f32;
+        if bytes.len() == SIZE
+            || (progress - last_progress >= 0.01 && last_tick.elapsed() >= Duration::from_millis(100))
+        {
+            last_progress = progress;
+            last_tick = Instant::now();
+            on_progress(progress);
+        }
     }
-    tokio::task::spawn_blocking(move || -> Result<()> {
-        let mut model = Model::load(&bytes)?;
-        model.clean("We can, uh, ship.", Asr::Qwen3)?;
-        let directory = dir.join("models");
-        fs::create_dir_all(&directory)?;
-        let mut tmp = tempfile::NamedTempFile::new_in(directory)?;
-        tmp.write_all(&bytes)?;
-        tmp.persist(archive(&dir))?;
-        Ok(())
-    })
-    .await?
+    Ok(bytes)
+}
+
+/// Unloads the model and deletes it from disk, along with any interrupted download.
+pub fn delete(data_dir: &Path) -> std::io::Result<()> {
+    // Waits for a cleanup in progress and keeps the model from being reloaded until it is gone.
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.take().is_some() {
+        release_memory();
+    }
+    let entries = match fs::read_dir(data_dir.join("models")) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    for entry in entries {
+        let path = entry?.path();
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if path == archive(data_dir)
+            || (name.starts_with(PART_PREFIX) && name.ends_with(PART_SUFFIX))
+        {
+            fs::remove_file(path)?;
+        }
+    }
+    Ok(())
 }
 
 struct Model {
@@ -254,11 +325,11 @@ impl Model {
 }
 
 /// A loaded model with its data directory and last use.
-type Cache<M> = Mutex<Option<(PathBuf, M, Instant)>>;
+pub(crate) type Cache<M> = Mutex<Option<(PathBuf, M, Instant)>>;
 
 static CACHE: Cache<Model> = Mutex::new(None);
 static REAPER_RUNNING: AtomicBool = AtomicBool::new(false);
-const IDLE_UNLOAD: Duration = Duration::from_secs(600);
+pub(crate) const IDLE_UNLOAD: Duration = Duration::from_secs(600);
 
 /// Clears the running flag even if the runtime drops the task before it finishes.
 struct ReaperGuard(&'static AtomicBool);
@@ -270,7 +341,8 @@ impl Drop for ReaperGuard {
 }
 
 /// Starts the idle-unload task unless one is already running. Returns whether it started one.
-fn ensure_reaper<M: Send>(
+/// Outside a Tokio runtime the task gets its own thread.
+pub(crate) fn ensure_reaper<M: Send + 'static>(
     cache: &'static Cache<M>,
     running: &'static AtomicBool,
     idle: Duration,
@@ -278,7 +350,18 @@ fn ensure_reaper<M: Send>(
     if running.swap(true, Ordering::AcqRel) {
         return false;
     }
-    tokio::spawn(reap_when_idle(cache, ReaperGuard(running), idle));
+    let reaper = reap_when_idle(cache, ReaperGuard(running), idle);
+    match tokio::runtime::Handle::try_current() {
+        Ok(runtime) => drop(runtime.spawn(reaper)),
+        Err(_) => drop(std::thread::spawn(move || {
+            if let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+            {
+                runtime.block_on(reaper);
+            }
+        })),
+    }
     true
 }
 
@@ -294,6 +377,8 @@ async fn reap_when_idle<M: Send>(cache: &'static Cache<M>, guard: ReaperGuard, i
                     *slot = None;
                     // Clear the flag before unlocking, so a model loaded next gets its own reaper.
                     drop(guard);
+                    drop(slot);
+                    release_memory();
                     return;
                 };
                 left
@@ -306,33 +391,67 @@ async fn reap_when_idle<M: Send>(cache: &'static Cache<M>, guard: ReaperGuard, i
     }
 }
 
-pub fn unload() {
-    if let Ok(mut cache) = CACHE.try_lock() {
-        *cache = None;
+/// Returns freed memory to the system. Call after dropping a model: glibc otherwise keeps up to
+/// hundreds of megabytes of its weights, so unloading would hardly shrink the process.
+pub(crate) fn release_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        extern "C" {
+            fn malloc_trim(pad: usize) -> std::ffi::c_int;
+        }
+        // SAFETY: Declared as in glibc's <malloc.h>, and safe to call from any thread.
+        unsafe { malloc_trim(0) };
     }
 }
 
+pub fn unload() {
+    if let Ok(mut cache) = CACHE.try_lock() {
+        if cache.take().is_some() {
+            release_memory();
+        }
+    }
+}
+
+/// Cleans up a Yap Cloud transcript, returning it unchanged on any failure or after 10 seconds.
 pub async fn clean(dir: PathBuf, raw: String) -> String {
-    if raw.len() > 16000 || raw.trim().is_empty() || !installed(&dir) {
+    if !cleanable(&dir, &raw) {
         return raw;
     }
     let input = raw.clone();
-    let work = tokio::task::spawn_blocking(move || -> Result<String> {
-        let mut cache = CACHE.lock().map_err(|_| anyhow!("cleanup unavailable"))?;
-        if !cache.as_ref().is_some_and(|(path, _, _)| *path == dir) {
-            let model = Model::load(&fs::read(archive(&dir))?)?;
-            *cache = Some((dir, model, Instant::now()));
-        }
-        let (_, model, last) = cache.as_mut().context("cleanup unavailable")?;
-        *last = Instant::now();
-        model.clean(&input, Asr::Qwen3)
-    });
-    let result = tokio::time::timeout(Duration::from_secs(10), work).await;
-    ensure_reaper(&CACHE, &REAPER_RUNNING, IDLE_UNLOAD);
-    match result {
-        Ok(Ok(Ok(text))) if !text.trim().is_empty() => text,
+    let work = tokio::task::spawn_blocking(move || clean_for(&dir, &input, Asr::Qwen3));
+    match tokio::time::timeout(Duration::from_secs(10), work).await {
+        Ok(Ok(text)) => text,
         _ => raw,
     }
+}
+
+/// Cleans up a transcript from the given recognizer, returning it unchanged on any failure. Blocks
+/// while the model loads and runs, so call it from `spawn_blocking` or a worker thread.
+pub fn clean_for(data_dir: &Path, text: &str, asr: Asr) -> String {
+    if !cleanable(data_dir, text) {
+        return text.to_owned();
+    }
+    let result = clean_cached(data_dir, text, asr);
+    ensure_reaper(&CACHE, &REAPER_RUNNING, IDLE_UNLOAD);
+    result
+        .ok()
+        .filter(|cleaned| !cleaned.trim().is_empty())
+        .unwrap_or_else(|| text.to_owned())
+}
+
+fn cleanable(dir: &Path, text: &str) -> bool {
+    text.len() <= 16000 && !text.trim().is_empty() && installed(dir)
+}
+
+fn clean_cached(dir: &Path, text: &str, asr: Asr) -> Result<String> {
+    let mut cache = CACHE.lock().map_err(|_| anyhow!("cleanup unavailable"))?;
+    if !cache.as_ref().is_some_and(|(path, _, _)| path == dir) {
+        let model = Model::load(&fs::read(archive(dir))?)?;
+        *cache = Some((dir.to_owned(), model, Instant::now()));
+    }
+    let (_, model, last) = cache.as_mut().context("cleanup unavailable")?;
+    *last = Instant::now();
+    model.clean(text, asr)
 }
 
 #[cfg(test)]
@@ -403,6 +522,13 @@ mod tests {
             model.clean("Can we meet at five pm? No, six pm tomorrow.", Asr::Qwen3)?,
             "Can we meet at six pm tomorrow."
         );
+        let sync_path = path.clone();
+        let spoken = "Give me five minutes, no, like ten minutes.";
+        let blocking = move || clean_for(&sync_path, spoken, Asr::Parakeet);
+        assert_eq!(
+            tokio::task::spawn_blocking(blocking).await?,
+            "Give me ten minutes."
+        );
         for asr in [Asr::Qwen3, Asr::Parakeet, Asr::Apple] {
             let kept_day = model.clean("Can we meet at five pm tomorrow? Uh no, six pm.", asr)?;
             assert!(kept_day.contains("tomorrow"), "{}: {kept_day}", asr.name());
@@ -417,6 +543,52 @@ mod tests {
             .await
             .ends_with("Let's meet on Wednesday."));
         Ok(())
+    }
+
+    #[test]
+    fn delete_removes_only_cleanup_files() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        delete(dir.path())?;
+        let models = dir.path().join("models");
+        fs::create_dir_all(models.join("parakeet-v3"))?;
+        fs::write(archive(dir.path()), "x")?;
+        fs::write(models.join("cleanup-v3.abc123.part"), "x")?;
+        fs::write(models.join("other.zip"), "x")?;
+        delete(dir.path())?;
+        let mut left: Vec<_> = fs::read_dir(&models)?
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["other.zip", "parakeet-v3"]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_cancelled_download_leaves_nothing_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let cancel = Arc::new(AtomicBool::new(true));
+        assert!(ensure_downloaded_with_progress(dir.path(), cancel, |_| {}).is_err());
+        assert!(!dir.path().join("models").exists());
+    }
+
+    #[test]
+    fn clean_for_returns_the_text_unchanged_without_a_model() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(clean_for(dir.path(), "um, hi", Asr::Parakeet), "um, hi");
+    }
+
+    #[test]
+    fn reaper_works_without_a_runtime() {
+        static CACHE: Cache<()> = Mutex::new(None);
+        static RUNNING: AtomicBool = AtomicBool::new(false);
+        *CACHE.lock().unwrap() = Some((PathBuf::new(), (), Instant::now()));
+        assert!(ensure_reaper(&CACHE, &RUNNING, Duration::from_millis(20)));
+        let start = Instant::now();
+        while RUNNING.load(Ordering::Acquire) {
+            assert!(start.elapsed() < Duration::from_secs(5), "never unloaded");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(CACHE.lock().unwrap().is_none());
     }
 
     #[tokio::test]

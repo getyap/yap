@@ -1,24 +1,28 @@
 //! `cxx-qt` QObjects exposed to QML under `io.github.mohiwalla.yap`:
-//! - `History`: transcription list, copy, play/stop, show in folder, save audio, delete
-//! - `Settings`: shortcut mode, live KGlobalAccel labels, microphone picker, audio toggles, autostart
-//! - `About`: app version, live GitHub Releases update checker, external links
+//! - `History`: transcription list, fuzzy search, copy, play/stop, show in folder, save audio, delete
+//! - `Settings`: shortcuts, microphone picker, audio and paste toggles, autostart
+//! - `About`: app version, live GitHub Releases update checker and installer, external links
+//!
+//! `Models` and `Onboarding` are in files of their own.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
+use std::ops::Range;
 use std::pin::Pin;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
-use cxx_qt::CxxQtType;
+use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QString, QUrl};
 use serde::Serialize;
+use yap_core::fuzzy_search::{self, FuzzyCandidate, FuzzyQuery};
 use yap_core::history::{DayNameCache, HistoryEntry, HistoryStore};
 
-use crate::backend::{DesktopEnv, audio, desktop};
+use crate::backend::{DesktopEnv, atspi, audio, desktop, shortcut};
 use crate::config::{self, ShortcutMode, VERSION};
 use crate::control;
-use crate::updater::{self, UpdateCheckResult};
+use crate::updater::{self, InstallMode, Release, UpdateCheckResult};
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -38,10 +42,16 @@ pub mod qobject {
         #[qproperty(QString, entries)]
         #[qproperty(QString, playing)]
         #[qproperty(bool, confirm_delete, cxx_name = "confirmDelete")]
+        // Marks search matches. Set from the theme.
+        #[qproperty(QString, highlight_color, cxx_name = "highlightColor")]
         type History = super::HistoryRust;
 
         #[qinvokable]
         fn refresh(self: Pin<&mut History>);
+
+        // Limits `entries` to those matching `query`, or shows all of them if it is empty.
+        #[qinvokable]
+        fn search(self: Pin<&mut History>, query: &QString);
 
         #[qinvokable]
         fn copy(self: &History, id: &QString) -> bool;
@@ -73,8 +83,9 @@ pub mod qobject {
         #[qproperty(QString, selected_mic_id, cxx_name = "selectedMicId")]
         #[qproperty(QString, microphones)]
         #[qproperty(bool, mute_media, cxx_name = "muteMedia")]
-        #[qproperty(bool, cleanup_enabled, cxx_name = "cleanupEnabled")]
-        #[qproperty(QString, cleanup_status, cxx_name = "cleanupStatus")]
+        #[qproperty(bool, smart_context, cxx_name = "smartContext")]
+        // Whether apps let Yap read the text around the caret.
+        #[qproperty(bool, context_available, cxx_name = "contextAvailable")]
         #[qproperty(bool, sound_effects, cxx_name = "soundEffects")]
         #[qproperty(bool, confirm_delete, cxx_name = "confirmDelete")]
         #[qproperty(bool, launch_at_login, cxx_name = "launchAtLogin")]
@@ -105,12 +116,36 @@ pub mod qobject {
         fn save_mute_media(self: Pin<&mut Settings>, enabled: bool);
 
         #[qinvokable]
-        #[cxx_name = "saveCleanup"]
-        fn save_cleanup(self: Pin<&mut Settings>, enabled: bool);
+        #[cxx_name = "saveSmartContext"]
+        fn save_smart_context(self: Pin<&mut Settings>, enabled: bool);
+
+        // Binds a Qt key press to an action. Returns what is wrong with it, or nothing.
+        #[qinvokable]
+        #[cxx_name = "bindShortcut"]
+        fn bind_shortcut(
+            self: Pin<&mut Settings>,
+            action: &QString,
+            key: i32,
+            modifiers: i32,
+        ) -> QString;
 
         #[qinvokable]
-        #[cxx_name = "pollCleanup"]
-        fn poll_cleanup(self: Pin<&mut Settings>);
+        #[cxx_name = "refreshShortcuts"]
+        fn refresh_shortcuts(self: Pin<&mut Settings>);
+
+        #[qinvokable]
+        #[cxx_name = "resetShortcut"]
+        fn reset_shortcut(self: Pin<&mut Settings>, action: &QString) -> QString;
+
+        // Lets go of Yap's shortcuts, so that the window receives those keys. Returns what went
+        // wrong, or nothing.
+        #[qinvokable]
+        #[cxx_name = "pauseShortcuts"]
+        fn pause_shortcuts(self: &Settings, paused: bool) -> QString;
+
+        #[qinvokable]
+        #[cxx_name = "copyText"]
+        fn copy_text(self: &Settings, text: &QString) -> bool;
 
         #[qinvokable]
         #[cxx_name = "saveSoundEffects"]
@@ -137,8 +172,10 @@ pub mod qobject {
         #[qproperty(QString, update_status, cxx_name = "updateStatus")]
         #[qproperty(QString, update_message, cxx_name = "updateMessage")]
         #[qproperty(QString, latest_version, cxx_name = "latestVersion")]
-        #[qproperty(QString, download_url, cxx_name = "downloadUrl")]
         #[qproperty(QString, release_url, cxx_name = "releaseUrl")]
+        // "user", "system" or "package", see `InstallMode`.
+        #[qproperty(QString, install_mode, cxx_name = "installMode", READ, CONSTANT)]
+        #[qproperty(bool, can_install, cxx_name = "canInstall", READ, CONSTANT)]
         type About = super::AboutRust;
 
         #[qinvokable]
@@ -146,13 +183,16 @@ pub mod qobject {
         fn check_for_updates(self: Pin<&mut About>);
 
         #[qinvokable]
-        #[cxx_name = "pollUpdate"]
-        fn poll_update(self: Pin<&mut About>);
+        #[cxx_name = "installUpdate"]
+        fn install_update(self: Pin<&mut About>);
 
         #[qinvokable]
         #[cxx_name = "openUrl"]
         fn open_url(self: &About, url: &QString);
     }
+
+    impl cxx_qt::Threading for Settings {}
+    impl cxx_qt::Threading for About {}
 }
 
 // ---------------------------------------------------------------------------
@@ -163,9 +203,11 @@ pub struct HistoryRust {
     entries: QString,
     playing: QString,
     confirm_delete: bool,
+    highlight_color: QString,
     player: Option<Child>,
-    /// What `entries` was built from, newest first.
-    entries_cache: Vec<HistoryEntry>,
+    /// Everything that `entries` can show, newest first.
+    entries_cache: Vec<CachedEntry>,
+    query: String,
     /// Modification time of the history directory that `entries_cache` reflects.
     read: Option<SystemTime>,
     config_read: Option<SystemTime>,
@@ -178,22 +220,46 @@ impl Default for HistoryRust {
             entries: QString::from("[]"),
             playing: QString::default(),
             confirm_delete: cfg.confirm_delete,
+            highlight_color: QString::default(),
             player: None,
             entries_cache: Vec::new(),
+            query: String::new(),
             read: None,
             config_read: None,
         }
     }
 }
 
+struct CachedEntry {
+    entry: HistoryEntry,
+    /// The text prepared for searching, made by the first search. Most windows never search.
+    candidate: Option<FuzzyCandidate>,
+}
+
 impl HistoryRust {
     /// Looks in memory first. An entry saved since the last refresh is read from disk.
     fn find(&self, id: &QString) -> Option<Cow<'_, HistoryEntry>> {
         let id = id.to_string();
-        if let Some(entry) = self.entries_cache.iter().find(|e| e.id == id) {
-            return Some(Cow::Borrowed(entry));
+        if let Some(entry) = self.entries_cache.iter().find(|e| e.entry.id == id) {
+            return Some(Cow::Borrowed(&entry.entry));
         }
         HistoryStore::get_in(&id, &config::history_dir().ok()?).map(Cow::Owned)
+    }
+
+    /// Replaces the entries, keeping what was prepared for searching. Transcripts never change.
+    fn set_entries_cache(&mut self, entries: Vec<HistoryEntry>) {
+        let mut prepared: HashMap<_, _> = self
+            .entries_cache
+            .drain(..)
+            .filter_map(|cached| Some((cached.entry.id, cached.candidate?)))
+            .collect();
+        self.entries_cache = entries
+            .into_iter()
+            .map(|entry| CachedEntry {
+                candidate: prepared.remove(&entry.id),
+                entry,
+            })
+            .collect();
     }
 }
 
@@ -205,11 +271,67 @@ struct HistoryJsonRow<'a> {
     day: &'a str,
     time: String,
     text: &'a str,
+    /// `text` with search matches marked up. Left out without any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    html: Option<String>,
 }
 
-fn history_json(entries: &[HistoryEntry], days: &mut DayNameCache) -> String {
+type Match<'a> = (&'a HistoryEntry, Vec<Range<usize>>);
+
+/// Entries that match `query`, in their original order, with the byte ranges to highlight.
+fn search<'a>(entries: &'a mut [CachedEntry], query: &str) -> Vec<Match<'a>> {
+    if query.is_empty() {
+        return entries.iter().map(|e| (&e.entry, Vec::new())).collect();
+    }
+    let prepared = FuzzyQuery::new(query);
+    let may_match_time = fuzzy_search::is_time_query(query);
+    entries
+        .iter_mut()
+        .filter_map(|CachedEntry { entry, candidate }| {
+            let candidate = candidate.get_or_insert_with(|| FuzzyCandidate::new(&entry.text));
+            match fuzzy_search::match_prepared(&prepared, candidate) {
+                Some(found) => Some((&*entry, found.byte_ranges)),
+                None if may_match_time && entry.time_string().contains(query) => {
+                    Some((&*entry, Vec::new()))
+                }
+                None => None,
+            }
+        })
+        .collect()
+}
+
+/// Escapes `text` for `Text.StyledText` and marks `ranges`. That format has no background colors.
+fn highlighted_html(text: &str, ranges: &[Range<usize>], color: &str) -> String {
+    fn escape(html: &mut String, text: &str) {
+        for c in text.chars() {
+            match c {
+                '&' => html.push_str("&amp;"),
+                '<' => html.push_str("&lt;"),
+                '>' => html.push_str("&gt;"),
+                '"' => html.push_str("&quot;"),
+                '\n' => html.push_str("<br>"),
+                c => html.push(c),
+            }
+        }
+    }
+    let mut html = String::with_capacity(text.len() + ranges.len() * 40);
+    let mut end = 0;
+    for range in ranges {
+        escape(&mut html, &text[end..range.start]);
+        html.push_str("<font color=\"");
+        escape(&mut html, color);
+        html.push_str("\"><b>");
+        escape(&mut html, &text[range.clone()]);
+        html.push_str("</b></font>");
+        end = range.end;
+    }
+    escape(&mut html, &text[end..]);
+    html
+}
+
+fn history_json(matches: &[Match], color: &str, days: &mut DayNameCache) -> String {
     let mut json = String::from("[");
-    for (i, entry) in entries.iter().enumerate() {
+    for (i, (entry, ranges)) in matches.iter().enumerate() {
         if i > 0 {
             json.push(',');
         }
@@ -220,6 +342,7 @@ fn history_json(entries: &[HistoryEntry], days: &mut DayNameCache) -> String {
             day: days.get(date),
             time: entry.time_string(),
             text: &entry.text,
+            html: (!ranges.is_empty()).then(|| highlighted_html(&entry.text, ranges, color)),
         };
         json.push_str(&serde_json::to_string(&row).expect("strings always serialize"));
     }
@@ -259,13 +382,28 @@ impl qobject::History {
             return;
         }
         self.as_mut().rust_mut().read = changed;
-        self.as_mut().rust_mut().entries_cache = HistoryStore::list_in(&hist_dir);
+        let entries = HistoryStore::list_in(&hist_dir);
+        self.as_mut().rust_mut().set_entries_cache(entries);
         self.publish_entries();
     }
 
-    fn publish_entries(self: Pin<&mut Self>) {
-        let json = history_json(&self.entries_cache, &mut DayNameCache::new());
+    fn publish_entries(mut self: Pin<&mut Self>) {
+        let json = {
+            let mut this = self.as_mut().rust_mut();
+            let this = &mut *this;
+            let color = this.highlight_color.to_string();
+            let matches = search(&mut this.entries_cache, &this.query);
+            history_json(&matches, &color, &mut DayNameCache::new())
+        };
         self.set_entries(QString::from(&json));
+    }
+
+    fn search(mut self: Pin<&mut Self>, query: &QString) {
+        let query = query.to_string().trim().to_owned();
+        if query != self.query {
+            self.as_mut().rust_mut().query = query;
+            self.publish_entries();
+        }
     }
 
     fn copy(&self, id: &QString) -> bool {
@@ -355,7 +493,7 @@ impl qobject::History {
         let removed = HistoryStore::delete_in(&id, &hist_dir).is_ok();
         if current && removed {
             self.as_mut().rust_mut().read = modified(&hist_dir);
-            self.as_mut().rust_mut().entries_cache.retain(|e| e.id != id);
+            self.as_mut().rust_mut().entries_cache.retain(|e| e.entry.id != id);
             self.publish_entries();
         } else {
             self.as_mut().rust_mut().read = None;
@@ -365,9 +503,7 @@ impl qobject::History {
     }
 
     fn set_confirm_delete_pref(mut self: Pin<&mut Self>, value: bool) {
-        let mut cfg = config::load();
-        cfg.confirm_delete = value;
-        if config::save(&cfg).is_ok() {
+        if config::update(|cfg| cfg.confirm_delete = value).is_ok() {
             self.as_mut().set_confirm_delete(value);
             notify_daemon_reload();
         }
@@ -391,9 +527,8 @@ pub struct SettingsRust {
     selected_mic_id: QString,
     microphones: QString,
     mute_media: bool,
-    cleanup_enabled: bool,
-    cleanup_status: QString,
-    cleanup_result: Arc<Mutex<Option<bool>>>,
+    smart_context: bool,
+    context_available: bool,
     sound_effects: bool,
     confirm_delete: bool,
     launch_at_login: bool,
@@ -413,9 +548,8 @@ impl Default for SettingsRust {
             selected_mic_id: QString::from(cfg.selected_mic_id.as_deref().unwrap_or("")),
             microphones: QString::from("[]"),
             mute_media: cfg.mute_media_while_dictating,
-            cleanup_enabled: cfg.cleanup_enabled && cleanup_installed(),
-            cleanup_status: QString::default(),
-            cleanup_result: Arc::new(Mutex::new(None)),
+            smart_context: cfg.smart_context_formatting,
+            context_available: true,
             sound_effects: cfg.sound_effects_enabled,
             confirm_delete: cfg.confirm_delete,
             launch_at_login: config::is_autostart_enabled(),
@@ -428,10 +562,6 @@ impl Default for SettingsRust {
     }
 }
 
-fn cleanup_installed() -> bool {
-    config::data_dir().is_ok_and(|dir| yap_core::cleanup::installed(&dir))
-}
-
 impl qobject::Settings {
     fn load(mut self: Pin<&mut Self>) {
         let cfg = config::load();
@@ -442,33 +572,60 @@ impl qobject::Settings {
         self.as_mut()
             .set_mute_media(cfg.mute_media_while_dictating);
         self.as_mut().set_sound_effects(cfg.sound_effects_enabled);
-        self.as_mut().set_cleanup_enabled(cfg.cleanup_enabled && cleanup_installed());
+        self.as_mut().set_smart_context(cfg.smart_context_formatting);
         self.as_mut().set_confirm_delete(cfg.confirm_delete);
         self.as_mut()
             .set_launch_at_login(config::is_autostart_enabled());
 
         self.as_mut().refresh_microphones();
 
-        // Read live KGlobalAccel shortcut bindings from running daemon if available.
-        if let Some(json) = super::runtime().block_on(control::get_shortcut_bindings()) {
-            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&json) {
-                if let Some(s) = val.get("push_to_talk").and_then(|v| v.as_str()) {
-                    if !s.is_empty() {
-                        self.as_mut().set_push_to_talk_label(QString::from(s));
-                    }
-                }
-                if let Some(s) = val.get("hands_free").and_then(|v| v.as_str()) {
-                    if !s.is_empty() {
-                        self.as_mut().set_hands_free_label(QString::from(s));
-                    }
-                }
-                if let Some(s) = val.get("paste_last").and_then(|v| v.as_str()) {
-                    if !s.is_empty() {
-                        self.as_mut().set_paste_last_label(QString::from(s));
-                    }
-                }
-            }
+        self.as_mut().refresh_shortcuts();
+
+        let thread = self.qt_thread();
+        super::runtime().spawn(async move {
+            let available = atspi::is_enabled().await;
+            let _ = thread.queue(move |settings| settings.set_context_available(available));
+        });
+    }
+
+    /// Reads live KGlobalAccel shortcut bindings from the running daemon, if there is one.
+    fn refresh_shortcuts(mut self: Pin<&mut Self>) {
+        let Some(bindings) = super::runtime()
+            .block_on(control::get_shortcut_bindings())
+            .and_then(|json| serde_json::from_str::<serde_json::Value>(&json).ok())
+        else {
+            return;
+        };
+        let label = |action: &str| QString::from(bindings[action].as_str().unwrap_or_default());
+        self.as_mut().set_push_to_talk_label(label("push_to_talk"));
+        self.as_mut().set_hands_free_label(label("hands_free"));
+        self.as_mut().set_paste_last_label(label("paste_last"));
+    }
+
+    fn bind_shortcut(self: Pin<&mut Self>, action: &QString, key: i32, modifiers: i32) -> QString {
+        match shortcut::key_code(key, modifiers) {
+            Ok(key) => self.change_shortcut(action, Some(key)),
+            Err(problem) => QString::from(problem),
         }
+    }
+
+    fn reset_shortcut(self: Pin<&mut Self>, action: &QString) -> QString {
+        self.change_shortcut(action, None)
+    }
+
+    fn change_shortcut(self: Pin<&mut Self>, action: &QString, key: Option<i32>) -> QString {
+        let action = action.to_string();
+        let changed = super::runtime().block_on(control::bind_shortcut(&action, key));
+        self.refresh_shortcuts();
+        problem(changed.map(drop))
+    }
+
+    fn pause_shortcuts(&self, paused: bool) -> QString {
+        problem(super::runtime().block_on(control::pause_shortcuts(paused)))
+    }
+
+    fn copy_text(&self, text: &QString) -> bool {
+        desktop::copy_to_clipboard_sync(&text.to_string())
     }
 
     fn refresh_microphones(mut self: Pin<&mut Self>) {
@@ -495,9 +652,7 @@ impl qobject::Settings {
 
     fn save_shortcut_mode(mut self: Pin<&mut Self>, mode: &QString) {
         let parsed = ShortcutMode::from_str_lossy(&mode.to_string());
-        let mut cfg = config::load();
-        cfg.shortcut_mode = parsed;
-        if config::save(&cfg).is_ok() {
+        if config::update(|cfg| cfg.shortcut_mode = parsed).is_ok() {
             self.as_mut()
                 .set_shortcut_mode(QString::from(parsed.as_str()));
             notify_daemon_reload();
@@ -507,71 +662,35 @@ impl qobject::Settings {
     fn save_selected_mic(mut self: Pin<&mut Self>, mic_id: &QString) {
         let raw = mic_id.to_string();
         let opt = (!raw.trim().is_empty()).then_some(raw.clone());
-        let mut cfg = config::load();
-        cfg.selected_mic_id = opt;
-        if config::save(&cfg).is_ok() {
+        if config::update(|cfg| cfg.selected_mic_id = opt).is_ok() {
             self.as_mut().set_selected_mic_id(QString::from(&raw));
             notify_daemon_reload();
         }
     }
 
     fn save_mute_media(mut self: Pin<&mut Self>, enabled: bool) {
-        let mut cfg = config::load();
-        cfg.mute_media_while_dictating = enabled;
-        if config::save(&cfg).is_ok() {
+        if config::update(|cfg| cfg.mute_media_while_dictating = enabled).is_ok() {
             self.as_mut().set_mute_media(enabled);
             notify_daemon_reload();
         }
     }
 
-    fn save_cleanup(mut self: Pin<&mut Self>, enabled: bool) {
-        if enabled && !cleanup_installed() {
-            self.as_mut().set_cleanup_status(QString::from("downloading"));
-            let slot = Arc::clone(&self.cleanup_result);
-            super::runtime().spawn(async move {
-                let ok = match config::data_dir() {
-                    Ok(dir) => yap_core::cleanup::install(dir).await.is_ok(),
-                    Err(_) => false,
-                };
-                if let Ok(mut result) = slot.lock() {
-                    *result = Some(ok);
-                }
-            });
-            return;
-        }
-        let mut cfg = config::load();
-        cfg.cleanup_enabled = enabled;
-        if config::save(&cfg).is_ok() {
-            self.as_mut().set_cleanup_enabled(enabled);
-            self.as_mut().set_cleanup_status(QString::default());
+    fn save_smart_context(mut self: Pin<&mut Self>, enabled: bool) {
+        if config::update(|cfg| cfg.smart_context_formatting = enabled).is_ok() {
+            self.as_mut().set_smart_context(enabled);
             notify_daemon_reload();
-        } else {
-            self.as_mut().set_cleanup_status(QString::from("Could not save settings."));
-        }
-    }
-
-    fn poll_cleanup(mut self: Pin<&mut Self>) {
-        let result = self.cleanup_result.lock().ok().and_then(|mut g| g.take());
-        match result {
-            Some(true) => self.save_cleanup(true),
-            Some(false) => self.as_mut().set_cleanup_status(QString::from("Download failed. Try again.")),
-            None => {}
         }
     }
 
     fn save_sound_effects(mut self: Pin<&mut Self>, enabled: bool) {
-        let mut cfg = config::load();
-        cfg.sound_effects_enabled = enabled;
-        if config::save(&cfg).is_ok() {
+        if config::update(|cfg| cfg.sound_effects_enabled = enabled).is_ok() {
             self.as_mut().set_sound_effects(enabled);
             notify_daemon_reload();
         }
     }
 
     fn save_confirm_delete(mut self: Pin<&mut Self>, enabled: bool) {
-        let mut cfg = config::load();
-        cfg.confirm_delete = enabled;
-        if config::save(&cfg).is_ok() {
+        if config::update(|cfg| cfg.confirm_delete = enabled).is_ok() {
             self.as_mut().set_confirm_delete(enabled);
             notify_daemon_reload();
         }
@@ -589,7 +708,12 @@ impl qobject::Settings {
     }
 }
 
-fn notify_daemon_reload() {
+/// What QML shows for a result: the error, or nothing.
+fn problem(result: anyhow::Result<()>) -> QString {
+    result.map_or_else(|e| QString::from(&format!("{e:#}")), |()| QString::default())
+}
+
+pub(super) fn notify_daemon_reload() {
     super::runtime().spawn(async {
         control::reload_config().await;
     });
@@ -599,85 +723,101 @@ fn notify_daemon_reload() {
 // About implementation
 // ---------------------------------------------------------------------------
 
-enum PendingUpdate {
-    Done(Result<UpdateCheckResult, String>),
-}
-
 pub struct AboutRust {
     version: QString,
+    /// "idle", "checking", "up_to_date", "available", "installing", "failed" (to install),
+    /// "restarting" or "error" (while checking).
     update_status: QString,
     update_message: QString,
     latest_version: QString,
-    download_url: QString,
     release_url: QString,
-    pending: Arc<Mutex<Option<PendingUpdate>>>,
+    install_mode: QString,
+    can_install: bool,
+    release: Option<Release>,
 }
 
 impl Default for AboutRust {
     fn default() -> Self {
+        let mode: InstallMode = updater::install_mode();
         Self {
             version: QString::from(VERSION),
             update_status: QString::from("idle"),
             update_message: QString::default(),
             latest_version: QString::default(),
-            download_url: QString::default(),
             release_url: QString::from(updater::RELEASES_PAGE_URL),
-            pending: Arc::new(Mutex::new(None)),
+            install_mode: QString::from(mode.as_str()),
+            can_install: updater::can_install(&mode),
+            release: None,
         }
     }
 }
 
 impl qobject::About {
+    fn show(mut self: Pin<&mut Self>, status: &str, message: &str) {
+        self.as_mut().set_update_message(QString::from(message));
+        self.set_update_status(QString::from(status));
+    }
+
+    fn is_busy(&self) -> bool {
+        ["checking", "installing", "restarting"]
+            .into_iter()
+            .any(|status| self.update_status == QString::from(status))
+    }
+
     fn check_for_updates(mut self: Pin<&mut Self>) {
-        if self.update_status == QString::from("checking") {
+        if self.is_busy() {
             return;
         }
-        self.as_mut().set_update_status(QString::from("checking"));
-        self.as_mut()
-            .set_update_message(QString::from("Checking for updates…"));
-
-        let slot = Arc::clone(&self.pending);
-        if let Ok(mut guard) = slot.lock() {
-            *guard = None;
-        }
+        self.as_mut().show("checking", "Checking for updates…");
+        let thread = self.qt_thread();
         super::runtime().spawn(async move {
-            let res = updater::check_for_updates().await.map_err(|e| format!("{e:#}"));
-            if let Ok(mut guard) = slot.lock() {
-                *guard = Some(PendingUpdate::Done(res));
-            }
+            let result = updater::check_for_updates().await;
+            let _ = thread.queue(move |about| about.finish_check(result));
         });
     }
 
-    fn poll_update(mut self: Pin<&mut Self>) {
-        let taken = self.pending.lock().ok().and_then(|mut g| g.take());
-        let Some(PendingUpdate::Done(result)) = taken else {
+    fn finish_check(mut self: Pin<&mut Self>, result: anyhow::Result<UpdateCheckResult>) {
+        match result {
+            Ok(UpdateCheckResult::UpToDate { .. }) => self.show("up_to_date", "You're up to date"),
+            Ok(UpdateCheckResult::Available(release)) => {
+                self.as_mut()
+                    .set_latest_version(QString::from(&release.version));
+                self.as_mut()
+                    .set_release_url(QString::from(&release.release_url));
+                let message = format!("Version {} is available", release.version);
+                self.as_mut().rust_mut().release = Some(release);
+                self.show("available", &message);
+            }
+            Err(e) => self.show("error", &format!("Update check failed: {e:#}")),
+        }
+    }
+
+    fn install_update(mut self: Pin<&mut Self>) {
+        let Some(release) = self.release.clone().filter(|_| !self.is_busy()) else {
             return;
         };
-        match result {
-            Ok(UpdateCheckResult::UpToDate { .. }) => {
-                self.as_mut().set_update_status(QString::from("up_to_date"));
-                self.as_mut()
-                    .set_update_message(QString::from("You're up to date"));
-            }
-            Ok(UpdateCheckResult::Available {
-                version,
-                download_url,
-                release_url,
-            }) => {
-                self.as_mut().set_latest_version(QString::from(&version));
-                self.as_mut()
-                    .set_download_url(QString::from(&download_url));
-                self.as_mut().set_release_url(QString::from(&release_url));
-                self.as_mut().set_update_status(QString::from("available"));
-                self.as_mut()
-                    .set_update_message(QString::from(&format!("Version {version} is available")));
-            }
-            Err(err) => {
-                self.as_mut().set_update_status(QString::from("error"));
-                self.as_mut()
-                    .set_update_message(QString::from(&format!("Update check failed: {err}")));
-            }
-        }
+        self.as_mut().show("installing", "Starting…");
+        let thread = self.qt_thread();
+        super::runtime().spawn(async move {
+            let on_status = {
+                let thread = thread.clone();
+                move |status: String| {
+                    let _ = thread.queue(move |about| about.show("installing", &status));
+                }
+            };
+            let result = match updater::install(release, on_status).await {
+                Ok(()) => updater::relaunch().await,
+                Err(e) => Err(e),
+            };
+            let _ = thread.queue(move |about| match result {
+                // `Main.qml` closes the window, and the new version opens another.
+                Ok(()) => about.show("restarting", "Restarting…"),
+                Err(e) => {
+                    config::log_line(&format!("update failed: {e:#}"));
+                    about.show("failed", &format!("Update failed: {e:#}"));
+                }
+            });
+        });
     }
 
     fn open_url(&self, url: &QString) {
@@ -701,18 +841,31 @@ mod tests {
         }
     }
 
+    fn cached(entries: impl IntoIterator<Item = HistoryEntry>) -> Vec<CachedEntry> {
+        let cached = |entry| CachedEntry {
+            entry,
+            candidate: None,
+        };
+        entries.into_iter().map(cached).collect()
+    }
+
+    fn found(entries: &mut [CachedEntry], query: &str) -> Vec<String> {
+        let matches = search(entries, query);
+        matches.iter().map(|(entry, _)| entry.id.clone()).collect()
+    }
+
     #[test]
     fn history_rows_serialize_for_qml() {
         let mut days = DayNameCache::new();
-        assert_eq!(history_json(&[], &mut days), "[]");
+        assert_eq!(history_json(&[], "", &mut days), "[]");
 
         let text = "He said \"hi\"\n\\ नमस्ते 👋";
-        let entries = [
+        let mut entries = cached([
             entry("2020-10-06_14-03-22-2", text),
             entry("2020-10-05_09-00-00", ""),
-        ];
-        let rows: serde_json::Value =
-            serde_json::from_str(&history_json(&entries, &mut days)).unwrap();
+        ]);
+        let json = history_json(&search(&mut entries, ""), "", &mut days);
+        let rows: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(
             rows,
             serde_json::json!([
@@ -732,5 +885,60 @@ mod tests {
                 },
             ])
         );
+        // Nothing is prepared for searching until someone does.
+        assert!(entries.iter().all(|e| e.candidate.is_none()));
+    }
+
+    #[test]
+    fn search_is_fuzzy_and_keeps_the_newest_first() {
+        let mut entries = cached([
+            entry("2020-10-07_14-30-00", "Open the pull request"),
+            entry("2020-10-06_09-15-00", "Review the GitHub PR, it matters"),
+            entry("2020-10-05_18-14-00", "GitHub PR"),
+        ]);
+        // The best match is the oldest, but dates still come first.
+        assert_eq!(
+            found(&mut entries, "gh pr"),
+            ["2020-10-06_09-15-00", "2020-10-05_18-14-00"]
+        );
+        assert_eq!(found(&mut entries, "14:30"), ["2020-10-07_14-30-00"]);
+        assert_eq!(
+            found(&mut entries, "14"),
+            ["2020-10-07_14-30-00", "2020-10-05_18-14-00"]
+        );
+        assert!(found(&mut entries, "zebra").is_empty());
+        assert_eq!(found(&mut entries, "").len(), 3);
+    }
+
+    #[test]
+    fn matches_are_marked_and_the_rest_is_escaped() {
+        let html = |text: &str, query: &str| {
+            let mut entries = cached([entry("2020-10-07_14-30-00", text)]);
+            let matches = search(&mut entries, query);
+            highlighted_html(text, &matches[0].1, "#3daee9")
+        };
+        assert_eq!(
+            html("a <b>needle</b> & \"more\"\nनमस्ते", "needle"),
+            "a &lt;b&gt;<font color=\"#3daee9\"><b>needle</b></font>&lt;/b&gt; &amp; \
+             &quot;more&quot;<br>नमस्ते"
+        );
+        // Offsets are right after characters of several bytes.
+        assert_eq!(
+            html("👋 नमस्ते needle", "needle"),
+            "👋 नमस्ते <font color=\"#3daee9\"><b>needle</b></font>"
+        );
+        assert_eq!(highlighted_html("1 < 2", &[], ""), "1 &lt; 2");
+    }
+
+    #[test]
+    fn refreshing_keeps_prepared_searches() {
+        let (old, new) = ("2020-10-05_09-00-00", "2020-10-06_09-00-00");
+        let mut history = HistoryRust::default();
+        history.entries_cache = cached([entry(old, "needle")]);
+        assert_eq!(found(&mut history.entries_cache, "needle"), [old]);
+        history.set_entries_cache(vec![entry(new, "needles"), entry(old, "needle")]);
+        let prepared = history.entries_cache.iter().map(|e| e.candidate.is_some());
+        assert_eq!(prepared.collect::<Vec<_>>(), [false, true]);
+        assert_eq!(found(&mut history.entries_cache, "needle"), [new, old]);
     }
 }

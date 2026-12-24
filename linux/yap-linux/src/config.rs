@@ -10,6 +10,7 @@ use std::sync::Mutex;
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use yap_core::local_asr::{self, TranscriptionModelId};
 
 pub const APP_ID: &str = "io.github.mohiwalla.yap";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -63,6 +64,19 @@ pub struct LinuxConfig {
     pub cleanup_enabled: bool,
     /// Ask before deleting a transcription from History.
     pub confirm_delete: bool,
+    /// Speech-to-text model. IDs this version doesn't know load as Yap Cloud.
+    #[serde(deserialize_with = "local_asr::deserialize_model_id")]
+    pub transcription_model: TranscriptionModelId,
+    /// When Yap Cloud can't be reached, transcribe with `fallback_model` instead.
+    pub offline_fallback_enabled: bool,
+    /// Downloaded on-device model to use as the offline fallback. Unknown IDs load as `None`.
+    #[serde(deserialize_with = "local_asr::deserialize_opt_model_id")]
+    pub fallback_model: Option<TranscriptionModelId>,
+    /// Inspect surrounding text to fix spacing and mid-sentence casing.
+    pub smart_context_formatting: bool,
+    /// Whether first-run setup is done. Missing from configs older than setup itself, whose owners
+    /// must not be asked to set Yap up again: see `load_from`.
+    pub has_completed_onboarding: bool,
 }
 
 impl Default for LinuxConfig {
@@ -74,6 +88,11 @@ impl Default for LinuxConfig {
             sound_effects_enabled: false,
             cleanup_enabled: false,
             confirm_delete: true,
+            transcription_model: TranscriptionModelId::Cloud,
+            offline_fallback_enabled: true,
+            fallback_model: None,
+            smart_context_formatting: true,
+            has_completed_onboarding: false,
         }
     }
 }
@@ -124,17 +143,48 @@ pub fn autostart_path() -> Result<PathBuf> {
 }
 
 pub fn load() -> LinuxConfig {
-    let Ok(path) = config_path() else {
-        return LinuxConfig::default();
-    };
-    load_from(&path)
+    let mut cfg = config_path().map_or_else(|_| LinuxConfig::default(), |path| load_from(&path));
+    // Yap only writes a config once a setting changes, so someone who dictated with an older
+    // version may have nothing but history.
+    if !cfg.has_completed_onboarding && history_dir().is_ok_and(|dir| has_transcripts(&dir)) {
+        cfg.has_completed_onboarding = true;
+    }
+    cfg
 }
 
+/// A missing file means a new install. An existing file without `has_completed_onboarding`, or one
+/// that can't be read, belongs to someone who already uses Yap.
 pub fn load_from(path: &Path) -> LinuxConfig {
-    let Ok(bytes) = fs::read(path) else {
-        return LinuxConfig::default();
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            return LinuxConfig {
+                has_completed_onboarding: e.kind() != std::io::ErrorKind::NotFound,
+                ..LinuxConfig::default()
+            };
+        }
     };
-    serde_json::from_slice(&bytes).unwrap_or_default()
+    let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
+    let asked = json.get("has_completed_onboarding").is_some();
+    let mut cfg: LinuxConfig = serde_json::from_value(json).unwrap_or_default();
+    cfg.has_completed_onboarding |= !asked;
+    cfg
+}
+
+fn has_transcripts(history: &Path) -> bool {
+    fs::read_dir(history).is_ok_and(|entries| {
+        entries
+            .flatten()
+            .any(|entry| entry.path().extension().is_some_and(|ext| ext == "txt"))
+    })
+}
+
+/// Changes the saved settings, keeping whatever the daemon or the window saved in the meantime.
+pub fn update(change: impl FnOnce(&mut LinuxConfig)) -> Result<LinuxConfig> {
+    let mut cfg = load();
+    change(&mut cfg);
+    save(&cfg)?;
+    Ok(cfg)
 }
 
 pub fn save(cfg: &LinuxConfig) -> Result<()> {
@@ -236,10 +286,16 @@ pub fn log_line(msg: &str) {
 mod tests {
     use super::*;
 
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("yap-linux-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
     #[test]
     fn config_round_trips_and_handles_partial_json() {
-        let dir = std::env::temp_dir().join(format!("yap-linux-cfg-test-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
+        let dir = temp_dir("cfg-test");
         let path = dir.join("config.json");
 
         assert_eq!(load_from(&path), LinuxConfig::default());
@@ -251,6 +307,11 @@ mod tests {
             sound_effects_enabled: true,
             cleanup_enabled: true,
             confirm_delete: false,
+            transcription_model: TranscriptionModelId::ParakeetV3,
+            offline_fallback_enabled: false,
+            fallback_model: Some(TranscriptionModelId::CohereTranscribe2Nano),
+            smart_context_formatting: false,
+            has_completed_onboarding: true,
         };
         save_to(&cfg, &path).unwrap();
         assert_eq!(load_from(&path), cfg);
@@ -262,10 +323,46 @@ mod tests {
         assert!(partial.mute_media_while_dictating);
         assert!(partial.confirm_delete);
         assert_eq!(partial.selected_mic_id, None);
-
-        fs::write(&path, b"{broken").unwrap();
-        assert_eq!(load_from(&path), LinuxConfig::default());
+        assert_eq!(partial.transcription_model, TranscriptionModelId::Cloud);
+        assert!(partial.offline_fallback_enabled);
+        assert_eq!(partial.fallback_model, None);
+        assert!(partial.smart_context_formatting);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_new_installs_are_onboarded() {
+        let dir = temp_dir("onboarding-test");
+        let path = dir.join("config.json");
+        let done = |json: &str| {
+            fs::write(&path, json).unwrap();
+            load_from(&path).has_completed_onboarding
+        };
+
+        assert!(!load_from(&path).has_completed_onboarding, "no config yet");
+        assert!(done(r#"{"shortcut_mode":"hold","confirm_delete":true}"#), "older config");
+        assert!(done("{}"), "empty config");
+        assert!(done("{broken"), "unreadable config");
+        // Changing a setting before finishing setup saves the flag as false.
+        assert!(!done(r#"{"has_completed_onboarding":false}"#));
+        assert!(done(r#"{"has_completed_onboarding":true}"#));
+
+        assert!(!has_transcripts(&dir), "a config is not a transcript");
+        fs::write(dir.join("2026-10-06_14-03-22.txt"), "hi").unwrap();
+        assert!(has_transcripts(&dir));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unknown_models_keep_the_other_settings() {
+        let cfg: LinuxConfig = serde_json::from_str(
+            r#"{"confirm_delete":false,"transcription_model":"apple-speech","fallback_model":"bark"}"#,
+        )
+        .unwrap();
+        assert_eq!(cfg.transcription_model, TranscriptionModelId::Cloud);
+        assert_eq!(cfg.fallback_model, None);
+        assert!(!cfg.confirm_delete);
     }
 }

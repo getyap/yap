@@ -1,4 +1,4 @@
-//! Native KDE Plasma 6 Kirigami window (`yap --window [history|settings|about]`).
+//! Native KDE Plasma 6 Kirigami window (`yap --window [history|models|settings|about|onboarding]`).
 //!
 //! Runs in its own process so the background dictation daemon stays tiny (~5 MB RSS)
 //! and never loads Qt unless the user opens the window. A second invocation activates
@@ -6,6 +6,8 @@
 
 mod app;
 mod model;
+mod models;
+mod onboarding;
 
 use std::sync::OnceLock;
 
@@ -50,10 +52,23 @@ pub fn open(tab: &str) {
 
 fn normalize_tab(tab: &str) -> &'static str {
     match tab.to_ascii_lowercase().as_str() {
+        "models" => "models",
         "settings" => "settings",
         "about" => "about",
+        "onboarding" => "onboarding",
         _ => "history",
     }
+}
+
+/// Whether a Yap window is open.
+pub async fn is_open() -> bool {
+    async {
+        let conn = zbus::Connection::session().await?;
+        let dbus = zbus::fdo::DBusProxy::new(&conn).await?;
+        anyhow::Ok(dbus.name_has_owner(BUS_NAME.try_into()?).await?)
+    }
+    .await
+    .unwrap_or(false)
 }
 
 struct Service;

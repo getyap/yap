@@ -25,7 +25,7 @@
             </StackPanel>
         </Grid>
 
-        <!-- Fluent 2 SelectorBar navigation matching macOS Yap's 3-tab icon header -->
+        <!-- Fluent 2 SelectorBar navigation matching macOS Yap's 4-tab icon header -->
         <Border
             Grid.Row="1"
             BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
@@ -38,6 +38,11 @@
                 <SelectorBarItem x:Name="TabHistory" Text="History" Tag="history" UseSystemFocusVisuals="False">
                     <SelectorBarItem.Icon>
                         <FontIcon Glyph="&#xE81C;" />
+                    </SelectorBarItem.Icon>
+                </SelectorBarItem>
+                <SelectorBarItem x:Name="TabModels" Text="Models" Tag="models" UseSystemFocusVisuals="False">
+                    <SelectorBarItem.Icon>
+                        <FontIcon Glyph="&#xE950;" />
                     </SelectorBarItem.Icon>
                 </SelectorBarItem>
                 <SelectorBarItem x:Name="TabSettings" Text="Settings" Tag="settings" UseSystemFocusVisuals="False">
@@ -88,6 +93,7 @@
                             <TextBlock
                                 Grid.Column="1"
                                 Text="{Binding Text}"
+                                local:SearchHighlight.Match="{Binding Match}"
                                 TextWrapping="Wrap"
                                 MaxLines="3"
                                 TextTrimming="CharacterEllipsis"
@@ -152,8 +158,15 @@
             <Grid Grid.Row="1">
                 <ListView
                     x:Name="HistoryListView"
-                    SelectionMode="None"
+                    SelectionMode="Single"
                     IsItemClickEnabled="False"
+                    AutomationProperties.Name="Transcriptions"
+                    ContainerContentChanging="HistoryListView_ContainerContentChanging"
+                    GettingFocus="HistoryListView_GettingFocus"
+                    SelectionChanged="HistoryListView_SelectionChanged"
+                    PreviewKeyDown="HistoryListView_PreviewKeyDown"
+                    DoubleTapped="HistoryListView_DoubleTapped"
+                    ContextRequested="HistoryListView_ContextRequested"
                     ShowsScrollingPlaceholders="False"
                     ItemTemplateSelector="{StaticResource HistoryItemTemplateSelector}"
                     Padding="0,0,4,8">
@@ -164,6 +177,7 @@
                             <Setter Property="Margin" Value="0,0,0,6" />
                             <Setter Property="MinHeight" Value="0" />
                             <Setter Property="MinWidth" Value="0" />
+                            <Setter Property="CornerRadius" Value="8" />
                         </Style>
                     </ListView.ItemContainerStyle>
                 </ListView>
@@ -177,10 +191,12 @@
                     Padding="24,60,24,60"
                     Visibility="Collapsed">
                     <FontIcon
+                        x:Name="HistoryEmptyIcon"
                         Glyph="&#xE720;"
                         FontSize="32"
                         Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
                     <TextBlock
+                        x:Name="HistoryEmptyTitle"
                         Text="No transcriptions yet"
                         HorizontalAlignment="Center"
                         Style="{StaticResource BodyStrongTextBlockStyle}" />
@@ -196,7 +212,288 @@
             </Grid>
         </Grid>
 
-        <!-- Tab 2: Settings -->
+        <!-- Tab 2: Models -->
+        <ScrollViewer x:Name="ModelsPanel" Grid.Row="2" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+            <StackPanel Padding="20,16,20,24" Spacing="16">
+
+                <!-- Transcription Section -->
+                <StackPanel Spacing="8">
+                    <TextBlock
+                        Text="Transcription"
+                        Style="{StaticResource BodyStrongTextBlockStyle}"
+                        Margin="2,0,0,2" />
+
+                    <ItemsControl x:Name="ModelsList" IsTabStop="False">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border
+                                    Margin="0,0,0,8"
+                                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                    BorderThickness="1"
+                                    CornerRadius="8">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+
+                                        <!-- The whole row picks the model; downloads it first if needed. -->
+                                        <Button
+                                            Grid.Column="0"
+                                            HorizontalAlignment="Stretch"
+                                            VerticalAlignment="Stretch"
+                                            HorizontalContentAlignment="Stretch"
+                                            Background="Transparent"
+                                            BorderThickness="0"
+                                            CornerRadius="7"
+                                            Padding="14,11"
+                                            Tag="{Binding}"
+                                            AutomationProperties.Name="{Binding AccessibleName}"
+                                            Click="ModelRow_Click">
+                                            <Grid ColumnSpacing="12">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="*" />
+                                                </Grid.ColumnDefinitions>
+                                                <Grid Grid.Column="0" VerticalAlignment="Center">
+                                                    <FontIcon
+                                                        Glyph="&#xEC61;"
+                                                        FontSize="16"
+                                                        Visibility="{Binding ActiveVisibility}"
+                                                        Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+                                                    <FontIcon
+                                                        Glyph="&#xEA3A;"
+                                                        FontSize="16"
+                                                        Visibility="{Binding InactiveVisibility}"
+                                                        Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+                                                </Grid>
+                                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                                        <TextBlock Text="{Binding Name}" Style="{StaticResource BodyTextBlockStyle}" />
+                                                        <Border
+                                                            Visibility="{Binding RecommendedVisibility}"
+                                                            VerticalAlignment="Center"
+                                                            BorderBrush="{ThemeResource AccentTextFillColorPrimaryBrush}"
+                                                            BorderThickness="1"
+                                                            CornerRadius="8"
+                                                            Padding="7,0,7,1">
+                                                            <TextBlock
+                                                                Text="Recommended"
+                                                                FontSize="11"
+                                                                Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+                                                        </Border>
+                                                    </StackPanel>
+                                                    <TextBlock
+                                                        Text="{Binding Tagline}"
+                                                        TextWrapping="Wrap"
+                                                        Style="{StaticResource CaptionTextBlockStyle}"
+                                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                                    <TextBlock
+                                                        Text="{Binding Details}"
+                                                        Visibility="{Binding DetailsVisibility}"
+                                                        TextWrapping="Wrap"
+                                                        MaxLines="2"
+                                                        TextTrimming="CharacterEllipsis"
+                                                        Style="{StaticResource CaptionTextBlockStyle}"
+                                                        Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+                                                    <StackPanel Visibility="{Binding ProgressVisibility}" Spacing="4" Margin="0,4,0,0">
+                                                        <TextBlock
+                                                            Text="{Binding ProgressText}"
+                                                            Style="{StaticResource CaptionTextBlockStyle}"
+                                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                                        <ProgressBar
+                                                            Maximum="100"
+                                                            Value="{Binding ProgressPercent}"
+                                                            IsIndeterminate="{Binding IsPreparing}" />
+                                                    </StackPanel>
+                                                    <TextBlock
+                                                        Text="{Binding ErrorText}"
+                                                        Visibility="{Binding ErrorVisibility}"
+                                                        TextWrapping="Wrap"
+                                                        Style="{StaticResource CaptionTextBlockStyle}"
+                                                        Foreground="{ThemeResource SystemFillColorCriticalBrush}" />
+                                                </StackPanel>
+                                            </Grid>
+                                        </Button>
+
+                                        <Grid Grid.Column="1" VerticalAlignment="Center" Margin="4,0,12,0">
+                                            <Button
+                                                Content="{Binding DownloadLabel}"
+                                                Visibility="{Binding DownloadVisibility}"
+                                                Tag="{Binding}"
+                                                Click="ModelDownload_Click" />
+                                            <Button
+                                                Visibility="{Binding ProgressVisibility}"
+                                                Background="Transparent"
+                                                BorderThickness="0"
+                                                Padding="7,6"
+                                                Tag="{Binding}"
+                                                ToolTipService.ToolTip="Cancel download"
+                                                AutomationProperties.Name="{Binding CancelLabel}"
+                                                Click="ModelCancel_Click">
+                                                <FontIcon Glyph="&#xE711;" FontSize="13" />
+                                            </Button>
+                                            <Button
+                                                Visibility="{Binding MenuVisibility}"
+                                                Background="Transparent"
+                                                BorderThickness="0"
+                                                Padding="7,6"
+                                                Tag="{Binding}"
+                                                ToolTipService.ToolTip="More"
+                                                AutomationProperties.Name="{Binding MenuLabel}"
+                                                Click="ModelMore_Click">
+                                                <FontIcon Glyph="&#xE712;" FontSize="13" />
+                                            </Button>
+                                        </Grid>
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+
+                    <TextBlock
+                        Text="On-device models download once from Hugging Face. After that, your audio never leaves this PC."
+                        TextWrapping="Wrap"
+                        Margin="4,-6,4,0"
+                        Style="{StaticResource CaptionTextBlockStyle}"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                </StackPanel>
+
+                <!-- Transcript Section -->
+                <StackPanel Spacing="8">
+                    <TextBlock
+                        Text="Transcript"
+                        Style="{StaticResource BodyStrongTextBlockStyle}"
+                        Margin="2,0,0,2" />
+
+                    <Border
+                        Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                        BorderThickness="1"
+                        CornerRadius="8"
+                        Padding="14,10">
+                        <StackPanel Spacing="8">
+                            <Grid ColumnSpacing="4">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" VerticalAlignment="Center" Spacing="2">
+                                    <TextBlock Text="Clean up dictation" Style="{StaticResource BodyTextBlockStyle}" />
+                                    <TextBlock
+                                        Text="Removes fillers and applies spoken corrections in English. Runs on this PC with any model."
+                                        TextWrapping="Wrap"
+                                        Style="{StaticResource CaptionTextBlockStyle}"
+                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    <TextBlock
+                                        x:Name="CleanupDownloadHint"
+                                        Text="One-time 27 MB download"
+                                        Style="{StaticResource CaptionTextBlockStyle}"
+                                        Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+                                </StackPanel>
+                                <ToggleSwitch
+                                    x:Name="ModelsCleanupToggle"
+                                    AutomationProperties.Name="Clean up dictation"
+                                    Grid.Column="1"
+                                    OnContent=""
+                                    OffContent=""
+                                    MinWidth="0"
+                                    VerticalAlignment="Center"
+                                    Toggled="CleanupToggle_Toggled" />
+                                <Button
+                                    x:Name="CleanupDeleteBtn"
+                                    Grid.Column="2"
+                                    Background="Transparent"
+                                    BorderThickness="0"
+                                    Padding="7,6"
+                                    VerticalAlignment="Center"
+                                    Visibility="Collapsed"
+                                    ToolTipService.ToolTip="Delete cleanup model"
+                                    AutomationProperties.Name="Delete cleanup model"
+                                    Click="CleanupDelete_Click">
+                                    <FontIcon Glyph="&#xE74D;" FontSize="13" />
+                                </Button>
+                            </Grid>
+                            <Grid x:Name="CleanupProgressPanel" ColumnSpacing="8" Visibility="Collapsed">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" VerticalAlignment="Center" Spacing="4">
+                                    <TextBlock
+                                        x:Name="CleanupProgressText"
+                                        Style="{StaticResource CaptionTextBlockStyle}"
+                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    <ProgressBar x:Name="CleanupProgressBar" Maximum="100" />
+                                </StackPanel>
+                                <Button
+                                    Grid.Column="1"
+                                    Background="Transparent"
+                                    BorderThickness="0"
+                                    Padding="7,6"
+                                    ToolTipService.ToolTip="Cancel download"
+                                    AutomationProperties.Name="Cancel cleanup model download"
+                                    Click="CleanupCancel_Click">
+                                    <FontIcon Glyph="&#xE711;" FontSize="13" />
+                                </Button>
+                            </Grid>
+                            <TextBlock
+                                x:Name="CleanupErrorText"
+                                TextWrapping="Wrap"
+                                Style="{StaticResource CaptionTextBlockStyle}"
+                                Foreground="{ThemeResource SystemFillColorCriticalBrush}"
+                                Visibility="Collapsed" />
+                            <HyperlinkButton
+                                Content="About Hex CleanupTagger v3"
+                                Click="CleanupAbout_Click"
+                                Padding="0"
+                                FontSize="12" />
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+
+                <!-- Offline Section -->
+                <StackPanel Spacing="8">
+                    <TextBlock
+                        Text="Offline"
+                        Style="{StaticResource BodyStrongTextBlockStyle}"
+                        Margin="2,0,0,2" />
+
+                    <Border
+                        Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                        BorderThickness="1"
+                        CornerRadius="8"
+                        Padding="14,11">
+                        <Grid ColumnSpacing="10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="220" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0" VerticalAlignment="Center" Spacing="2">
+                                <TextBlock Text="When offline, use" Style="{StaticResource BodyTextBlockStyle}" />
+                                <TextBlock
+                                    x:Name="FallbackDescription"
+                                    TextWrapping="Wrap"
+                                    Style="{StaticResource CaptionTextBlockStyle}"
+                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            </StackPanel>
+                            <ComboBox
+                                x:Name="FallbackComboBox"
+                                Grid.Column="1"
+                                HorizontalAlignment="Stretch"
+                                VerticalAlignment="Center"
+                                AutomationProperties.Name="When offline, use"
+                                SelectionChanged="FallbackComboBox_SelectionChanged" />
+                        </Grid>
+                    </Border>
+                </StackPanel>
+            </StackPanel>
+        </ScrollViewer>
+
+        <!-- Tab 3: Settings -->
         <ScrollViewer x:Name="SettingsPanel" Grid.Row="2" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
             <StackPanel Padding="20,16,20,24" Spacing="16">
 
@@ -214,9 +511,10 @@
                         BorderThickness="1"
                         CornerRadius="8"
                         Padding="14,11">
-                        <Grid ColumnSpacing="10">
+                        <Grid ColumnSpacing="8">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
@@ -224,6 +522,7 @@
                                 <TextBlock Text="Push to talk" Style="{StaticResource BodyTextBlockStyle}" />
                                 <TextBlock
                                     Text="Hold while speaking, release to paste"
+                                    TextWrapping="Wrap"
                                     Style="{StaticResource CaptionTextBlockStyle}"
                                     Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                             </StackPanel>
@@ -235,9 +534,20 @@
                                 VerticalAlignment="Center"
                                 Click="PttShortcutBtn_Click" />
                             <Button
-                                x:Name="PttClearBtn"
+                                x:Name="PttResetBtn"
                                 Grid.Column="2"
+                                ToolTipService.ToolTip="Reset to Right Ctrl"
+                                AutomationProperties.Name="Reset Push to talk to Right Ctrl"
+                                VerticalAlignment="Center"
+                                Padding="8,6"
+                                Click="PttResetBtn_Click">
+                                <FontIcon Glyph="&#xE777;" FontSize="12" />
+                            </Button>
+                            <Button
+                                x:Name="PttClearBtn"
+                                Grid.Column="3"
                                 ToolTipService.ToolTip="Disable Push to talk"
+                                AutomationProperties.Name="Disable Push to talk"
                                 VerticalAlignment="Center"
                                 Padding="8,6"
                                 Click="PttClearBtn_Click">
@@ -253,9 +563,10 @@
                         BorderThickness="1"
                         CornerRadius="8"
                         Padding="14,11">
-                        <Grid ColumnSpacing="10">
+                        <Grid ColumnSpacing="8">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
@@ -263,6 +574,7 @@
                                 <TextBlock Text="Hands-free" Style="{StaticResource BodyTextBlockStyle}" />
                                 <TextBlock
                                     Text="Tap to toggle, or press mid-hold to lock in"
+                                    TextWrapping="Wrap"
                                     Style="{StaticResource CaptionTextBlockStyle}"
                                     Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                             </StackPanel>
@@ -274,9 +586,20 @@
                                 VerticalAlignment="Center"
                                 Click="HfShortcutBtn_Click" />
                             <Button
-                                x:Name="HfClearBtn"
+                                x:Name="HfResetBtn"
                                 Grid.Column="2"
+                                ToolTipService.ToolTip="Reset to Ctrl+Space"
+                                AutomationProperties.Name="Reset Hands-free to Ctrl+Space"
+                                VerticalAlignment="Center"
+                                Padding="8,6"
+                                Click="HfResetBtn_Click">
+                                <FontIcon Glyph="&#xE777;" FontSize="12" />
+                            </Button>
+                            <Button
+                                x:Name="HfClearBtn"
+                                Grid.Column="3"
                                 ToolTipService.ToolTip="Disable Hands-free"
+                                AutomationProperties.Name="Disable Hands-free"
                                 VerticalAlignment="Center"
                                 Padding="8,6"
                                 Click="HfClearBtn_Click">
@@ -321,6 +644,34 @@
                                 Click="PasteResetBtn_Click">
                                 <FontIcon Glyph="&#xE777;" FontSize="12" />
                             </Button>
+                        </Grid>
+                    </Border>
+
+                    <!-- Cancel (fixed key) -->
+                    <Border
+                        Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                        BorderThickness="1"
+                        CornerRadius="8"
+                        Padding="14,11">
+                        <Grid ColumnSpacing="10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0" VerticalAlignment="Center" Spacing="2">
+                                <TextBlock Text="Cancel or dismiss" Style="{StaticResource BodyTextBlockStyle}" />
+                                <TextBlock
+                                    Text="While the HUD is showing"
+                                    Style="{StaticResource CaptionTextBlockStyle}"
+                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            </StackPanel>
+                            <TextBlock
+                                Grid.Column="1"
+                                Text="Esc"
+                                VerticalAlignment="Center"
+                                Style="{StaticResource BodyTextBlockStyle}"
+                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                         </Grid>
                     </Border>
 
@@ -566,113 +917,115 @@
             </StackPanel>
         </ScrollViewer>
 
-        <!-- Tab 3: About -->
+        <!-- Tab 4: About -->
         <Grid x:Name="AboutPanel" Grid.Row="2" Padding="24,18,24,18" Visibility="Collapsed">
             <Grid.RowDefinitions>
                 <RowDefinition Height="*" />
                 <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
 
-            <StackPanel Grid.Row="0" VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="18" MaxWidth="360">
-                <StackPanel Spacing="6" HorizontalAlignment="Center">
-                    <Image
-                        x:Name="AboutLogoImage"
-                        Width="88"
-                        Height="88"
-                        Stretch="Uniform"
-                        HorizontalAlignment="Center" />
+            <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto">
+                <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="18" MaxWidth="360">
+                    <StackPanel Spacing="6" HorizontalAlignment="Center">
+                        <Image
+                            x:Name="AboutLogoImage"
+                            Width="88"
+                            Height="88"
+                            Stretch="Uniform"
+                            HorizontalAlignment="Center" />
 
-                    <TextBlock
-                        Text="Yap"
-                        HorizontalAlignment="Center"
-                        Margin="0,4,0,0"
-                        Style="{StaticResource TitleTextBlockStyle}" />
-                    <TextBlock
-                        x:Name="AboutVersionText"
-                        Text="Version 0.4.5"
-                        HorizontalAlignment="Center"
-                        Style="{StaticResource BodyTextBlockStyle}"
-                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                    <TextBlock
-                        Text="Lightweight native voice dictation for Windows."
-                        HorizontalAlignment="Center"
-                        TextAlignment="Center"
-                        TextWrapping="Wrap"
-                        Margin="0,2,0,0"
-                        Style="{StaticResource BodyTextBlockStyle}"
-                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                </StackPanel>
-
-                <!-- Inline update status & actions (no redundant outer card) -->
-                <StackPanel Spacing="8" HorizontalAlignment="Center" MinHeight="34" VerticalAlignment="Center">
-                    <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center" VerticalAlignment="Center">
-                        <ProgressRing
-                            x:Name="UpdateSpinner"
-                            Width="16"
-                            Height="16"
-                            IsActive="False"
-                            Visibility="Collapsed" />
-                        <FontIcon
-                            x:Name="UpdateOkIcon"
-                            Glyph="&#xE73E;"
-                            FontSize="14"
-                            Foreground="{ThemeResource SystemFillColorSuccessBrush}"
-                            Visibility="Collapsed" />
                         <TextBlock
-                            x:Name="UpdateStatusText"
-                            Text=""
-                            VerticalAlignment="Center"
+                            Text="Yap"
+                            HorizontalAlignment="Center"
+                            Margin="0,4,0,0"
+                            Style="{StaticResource TitleTextBlockStyle}" />
+                        <TextBlock
+                            x:Name="AboutVersionText"
+                            Text="Version"
+                            HorizontalAlignment="Center"
+                            Style="{StaticResource BodyTextBlockStyle}"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        <TextBlock
+                            Text="Lightweight native voice dictation for Windows."
+                            HorizontalAlignment="Center"
                             TextAlignment="Center"
                             TextWrapping="Wrap"
+                            Margin="0,2,0,0"
                             Style="{StaticResource BodyTextBlockStyle}"
-                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                            Visibility="Collapsed" />
-                        <Button
-                            x:Name="CheckUpdatesBtn"
-                            Content="Check for Updates"
-                            Style="{StaticResource AccentButtonStyle}"
-                            Padding="16,6"
-                            Click="CheckUpdatesBtn_Click" />
-                        <Button
-                            x:Name="RecheckUpdatesBtn"
-                            Background="Transparent"
-                            BorderThickness="0"
-                            Padding="6,4"
-                            ToolTipService.ToolTip="Recheck for updates"
-                            AutomationProperties.Name="Recheck for updates"
-                            Visibility="Collapsed"
-                            Click="CheckUpdatesBtn_Click">
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    </StackPanel>
+
+                    <!-- Inline update status & actions (no redundant outer card) -->
+                    <StackPanel Spacing="8" HorizontalAlignment="Center" MinHeight="34" VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <ProgressRing
+                                x:Name="UpdateSpinner"
+                                Width="16"
+                                Height="16"
+                                IsActive="False"
+                                Visibility="Collapsed" />
                             <FontIcon
-                                Glyph="&#xE72C;"
-                                FontSize="12"
-                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                        </Button>
+                                x:Name="UpdateOkIcon"
+                                Glyph="&#xE73E;"
+                                FontSize="14"
+                                Foreground="{ThemeResource SystemFillColorSuccessBrush}"
+                                Visibility="Collapsed" />
+                            <TextBlock
+                                x:Name="UpdateStatusText"
+                                Text=""
+                                VerticalAlignment="Center"
+                                TextAlignment="Center"
+                                TextWrapping="Wrap"
+                                Style="{StaticResource BodyTextBlockStyle}"
+                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                Visibility="Collapsed" />
+                            <Button
+                                x:Name="CheckUpdatesBtn"
+                                Content="Check for Updates"
+                                Style="{StaticResource AccentButtonStyle}"
+                                Padding="16,6"
+                                Click="CheckUpdatesBtn_Click" />
+                            <Button
+                                x:Name="RecheckUpdatesBtn"
+                                Background="Transparent"
+                                BorderThickness="0"
+                                Padding="6,4"
+                                ToolTipService.ToolTip="Recheck for updates"
+                                AutomationProperties.Name="Recheck for updates"
+                                Visibility="Collapsed"
+                                Click="CheckUpdatesBtn_Click">
+                                <FontIcon
+                                    Glyph="&#xE72C;"
+                                    FontSize="12"
+                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            </Button>
+                            <Button
+                                x:Name="InstallUpdateBtn"
+                                Content="Update"
+                                Padding="16,6"
+                                Style="{StaticResource AccentButtonStyle}"
+                                Visibility="Collapsed"
+                                Click="InstallUpdateBtn_Click" />
+                        </StackPanel>
+                    </StackPanel>
+
+                    <!-- External links using native Fluent secondary buttons -->
+                    <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center">
                         <Button
-                            x:Name="InstallUpdateBtn"
-                            Content="Update"
-                            Padding="16,6"
-                            Style="{StaticResource AccentButtonStyle}"
-                            Visibility="Collapsed"
-                            Click="InstallUpdateBtn_Click" />
+                            Content="Website"
+                            MinWidth="84"
+                            Click="WebsiteBtn_Click" />
+                        <Button
+                            Content="GitHub"
+                            MinWidth="84"
+                            Click="GitHubBtn_Click" />
+                        <Button
+                            Content="Releases"
+                            MinWidth="84"
+                            Click="ReleasesBtn_Click" />
                     </StackPanel>
                 </StackPanel>
-
-                <!-- External links using native Fluent secondary buttons -->
-                <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center">
-                    <Button
-                        Content="Website"
-                        MinWidth="84"
-                        Click="WebsiteBtn_Click" />
-                    <Button
-                        Content="GitHub"
-                        MinWidth="84"
-                        Click="GitHubBtn_Click" />
-                    <Button
-                        Content="Releases"
-                        MinWidth="84"
-                        Click="ReleasesBtn_Click" />
-                </StackPanel>
-            </StackPanel>
+            </ScrollViewer>
 
             <HyperlinkButton
                 Grid.Row="1"

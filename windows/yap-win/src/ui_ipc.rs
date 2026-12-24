@@ -8,80 +8,34 @@
 //! It starts when the user opens a window and exits when the last one closes, so nothing
 //! but `yap.exe` stays resident.
 
-use std::borrow::Cow;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
-use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::windows::named_pipe::ServerOptions;
 use tokio::runtime::Runtime;
 use tokio::sync::broadcast::{self, error::RecvError};
 use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY};
 
-use yap_core::config::AppConfig;
+use yap_core::config::{AppConfig, AppPaths};
 use yap_core::history::{DayNameCache, HistoryEntry};
+use yap_core::local_asr::TranscriptionModelId;
 
 use crate::app_state::{AppDispatcher, AppMsg};
 use crate::audio::AudioInputDevice;
+use crate::downloads::{Download, ModelDownloads};
 use crate::tray::autostart;
 use crate::ui_link::{OpenAction, UiLink};
-use crate::ui_window::{MainTab, UiAction};
+use crate::ui_proto::{
+    legacy_cleanup_status, map_models, ClientMsg, IpcDevice, IpcHistoryEntry, IpcUpdateState,
+    ServerMsg, StateSnapshot, UiTarget,
+};
+use crate::ui_window::UiAction;
 use crate::updater::{UpdateState, CURRENT_VERSION};
 
 pub const PIPE_NAME: &str = r"\\.\pipe\io.github.mohiwalla.yap.ui";
-
-/// A companion window that can be opened.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UiTarget {
-    Onboarding,
-    Main(MainTab),
-}
-
-impl UiTarget {
-    fn name(self) -> &'static str {
-        match self {
-            UiTarget::Onboarding => "onboarding",
-            UiTarget::Main(MainTab::History) => "history",
-            UiTarget::Main(MainTab::Settings) => "settings",
-            UiTarget::Main(MainTab::About) => "about",
-        }
-    }
-}
-
-// The outgoing messages borrow from the controller, so a snapshot of a long history is
-// serialized without first copying every transcript.
-
-#[derive(Debug, Serialize)]
-struct IpcDevice<'a> {
-    id: &'a str,
-    name: &'a str,
-    is_default: bool,
-}
-
-#[derive(Debug, Serialize)]
-struct IpcHistoryEntry<'a> {
-    id: &'a str,
-    text: &'a str,
-    audio_path: Cow<'a, str>,
-    has_audio: bool,
-    date_key: &'a str,
-    time_string: String,
-    day_name: String,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-enum IpcUpdateState<'a> {
-    Idle,
-    Checking,
-    UpToDate { version: &'a str },
-    Available { version: &'a str, html_url: &'a str, notes: &'a str },
-    Installing { message: &'a str },
-    Failed { message: &'a str },
-}
 
 impl<'a> From<&'a UpdateState> for IpcUpdateState<'a> {
     fn from(st: &'a UpdateState) -> Self {
@@ -100,50 +54,15 @@ impl<'a> From<&'a UpdateState> for IpcUpdateState<'a> {
     }
 }
 
-#[derive(Debug, Serialize)]
-struct StateSnapshot<'a> {
-    config: &'a AppConfig,
-    cleanup_status: &'a str,
-    launch_at_login: bool,
-    version: &'a str,
-    devices: Vec<IpcDevice<'a>>,
-    history: Vec<IpcHistoryEntry<'a>>,
-    playing_id: Option<&'a str>,
-    update_state: IpcUpdateState<'a>,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-enum ServerMsg<'a> {
-    State(StateSnapshot<'a>),
-    Navigate { target: &'a str },
-    Close,
-}
-
-impl ServerMsg<'_> {
-    /// One newline-terminated JSON line.
-    fn to_line(&self) -> Option<Arc<String>> {
-        let mut line = serde_json::to_string(self).ok()?;
-        line.push('\n');
-        Some(Arc::new(line))
-    }
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-enum ClientMsg {
-    GetState,
-    SetConfig { config: AppConfig },
-    ShortcutCapture { capturing: bool },
-    RefreshDevices,
-    PlayAudio { path: String },
-    StopAudio,
-    CopyText { text: String },
-    DeleteHistory { id: String },
-    CheckUpdates,
-    InstallUpdate,
-    SetLaunchAtLogin { enabled: bool },
-    CompleteOnboarding { open_settings: bool },
+/// What the controller shares with the companion.
+pub struct UiState<'a> {
+    pub config: &'a AppConfig,
+    pub models: &'a ModelDownloads,
+    pub cleanup: &'a Download,
+    pub devices: &'a [AudioInputDevice],
+    pub history: &'a [HistoryEntry],
+    pub playing_id: Option<&'a str>,
+    pub update_state: &'a UpdateState,
 }
 
 #[derive(Default)]
@@ -183,27 +102,25 @@ impl UiIpcServer {
 
     /// Pushes a full snapshot to the companion. Costs nothing while it isn't running: no copy
     /// is kept, because [`AppMsg::UiConnected`] makes the controller push a fresh one.
-    pub fn update_state(
-        &self,
-        config: &AppConfig,
-        cleanup_status: &str,
-        devices: &[AudioInputDevice],
-        history: &[HistoryEntry],
-        playing_id: Option<&str>,
-        update_state: &UpdateState,
-    ) {
+    pub fn update_state(&self, state: UiState<'_>) {
         if !lock(&self.companion).link.is_connected() {
             return;
         }
+        let data_dir = AppPaths::data_dir();
         self.send(&ServerMsg::State(StateSnapshot {
-            config,
-            cleanup_status,
+            config: state.config,
+            cleanup_status: legacy_cleanup_status(state.cleanup),
+            cleanup_state: state.cleanup.status(yap_core::cleanup::installed(&data_dir)),
+            cleanup_progress: state.cleanup.progress(),
+            cleanup_error: state.cleanup.error(),
+            cleanup_folder_path: AppPaths::models_dir().to_string_lossy().into_owned(),
+            models: map_models(&data_dir, state.models),
             launch_at_login: autostart::is_enabled(),
             version: CURRENT_VERSION,
-            devices: map_devices(devices),
-            history: map_history(history),
-            playing_id,
-            update_state: IpcUpdateState::from(update_state),
+            devices: map_devices(state.devices),
+            history: map_history(state.history),
+            playing_id: state.playing_id,
+            update_state: IpcUpdateState::from(state.update_state),
         }));
     }
 
@@ -405,6 +322,10 @@ async fn read_messages(pipe: impl AsyncRead + Unpin, dispatcher: &AppDispatcher)
     }
 }
 
+fn on_device_model(id: &str) -> Option<TranscriptionModelId> {
+    TranscriptionModelId::from_id(id).filter(|id| id.is_on_device())
+}
+
 fn handle_client_msg(msg: ClientMsg, dispatcher: &AppDispatcher) {
     match msg {
         ClientMsg::GetState => {
@@ -420,7 +341,7 @@ fn handle_client_msg(msg: ClientMsg, dispatcher: &AppDispatcher) {
             dispatcher.send(AppMsg::Ui(UiAction::RefreshDevices));
         }
         ClientMsg::PlayAudio { path } => {
-            dispatcher.send(AppMsg::Ui(UiAction::PlayAudio(Path::new(&path).to_path_buf())));
+            dispatcher.send(AppMsg::Ui(UiAction::PlayAudio(PathBuf::from(path))));
         }
         ClientMsg::StopAudio => {
             dispatcher.send(AppMsg::Ui(UiAction::StopAudio));
@@ -430,6 +351,39 @@ fn handle_client_msg(msg: ClientMsg, dispatcher: &AppDispatcher) {
         }
         ClientMsg::DeleteHistory { id } => {
             dispatcher.send(AppMsg::Ui(UiAction::DeleteHistory(id)));
+        }
+        ClientMsg::ExportAudio { id, dest_path } => {
+            dispatcher.send(AppMsg::Ui(UiAction::ExportAudio {
+                id,
+                dest: PathBuf::from(dest_path),
+            }));
+        }
+        ClientMsg::DownloadModel {
+            id,
+            select_when_ready,
+        } => {
+            if let Some(id) = on_device_model(&id) {
+                dispatcher.send(AppMsg::Ui(UiAction::DownloadModel {
+                    id,
+                    select_when_ready,
+                }));
+            }
+        }
+        ClientMsg::CancelModelDownload { id } => {
+            if let Some(id) = on_device_model(&id) {
+                dispatcher.send(AppMsg::Ui(UiAction::CancelModelDownload(id)));
+            }
+        }
+        ClientMsg::DeleteModel { id } => {
+            if let Some(id) = on_device_model(&id) {
+                dispatcher.send(AppMsg::Ui(UiAction::DeleteModel(id)));
+            }
+        }
+        ClientMsg::CancelCleanupDownload => {
+            dispatcher.send(AppMsg::Ui(UiAction::CancelCleanupDownload));
+        }
+        ClientMsg::DeleteCleanupModel => {
+            dispatcher.send(AppMsg::Ui(UiAction::DeleteCleanupModel));
         }
         ClientMsg::CheckUpdates => {
             dispatcher.send(AppMsg::Ui(UiAction::CheckForUpdates));

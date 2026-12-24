@@ -1,9 +1,10 @@
 #![cfg(windows)]
 
 use std::io;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use tokio::runtime::Runtime;
 use tokio::task::JoinHandle;
@@ -11,19 +12,26 @@ use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, PostQuitMessage, WM_APP};
 
 use yap_core::audio_utils;
-use yap_core::config::{AppConfig, ConfigStore};
-use yap_core::google_speech::GoogleSpeechSession;
+use yap_core::cleanup;
+use yap_core::config::{AppConfig, AppPaths, ConfigStore};
+use yap_core::google_speech::{GoogleSpeechSession, SpeechServiceError};
 use yap_core::history::{HistoryEntry, HistoryStore};
 use yap_core::hud_render::{HudFailure, NoticeIcon};
+use yap_core::local_asr::{self, AsrError, TranscriptionModelId, TranscriptionPlan};
 use yap_core::shortcut::YapEvent;
 
 use crate::audio::{AudioDeviceManager, AudioRecorder, DeviceWatcher, MediaMuter, SoundEffects};
 use crate::clipboard::ClipboardPaster;
+use crate::downloads::{
+    model_for_recording, Download, ModelDownloads, Outcome, ProgressThrottle,
+};
 use crate::hud::{HudCommand, HudWindow};
+use crate::recordings;
 use crate::shortcuts::ShortcutManager;
 use crate::tray::{autostart, TrayAction, TrayIcon};
-use crate::ui_ipc::{UiIpcServer, UiTarget};
-use crate::ui_window::{MainTab, UiAction, UiWindows};
+use crate::ui_ipc::{UiIpcServer, UiState};
+use crate::ui_proto::{MainTab, UiTarget};
+use crate::ui_window::{UiAction, UiWindows};
 use crate::updater::{self, UpdateState};
 
 pub const WM_APP_WAKE: u32 = WM_APP + 100;
@@ -33,6 +41,16 @@ pub const WM_APP_OPEN_WINDOW: u32 = WM_APP + 201;
 /// Plugging in one headset fires a burst of endpoint callbacks. Waiting this long after the
 /// first lets Windows finish picking the new default, so we enumerate and notify once.
 const DEVICE_SETTLE: Duration = Duration::from_millis(120);
+
+/// Added to a clip's length before it counts as finished: `PlaySoundW` returns before the first
+/// sample is audible, and stopping too early would cut off the end.
+const PLAYBACK_TAIL: Duration = Duration::from_millis(300);
+
+/// Cleanup that takes longer is skipped, and the raw transcript pasted.
+const CLEANUP_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Short enough for the HUD, which fits about 50 characters.
+const MODEL_MISSING: &str = "Model isn\u{2019}t downloaded. Get it or switch in Models";
 
 #[derive(Clone)]
 pub struct AppDispatcher {
@@ -71,7 +89,27 @@ pub enum AppMsg {
         samples: Arc<Vec<i16>>,
     },
     HistorySaved(HistoryEntry),
-    CleanupInstalled(bool),
+    ModelProgress {
+        id: TranscriptionModelId,
+        progress: f32,
+        preparing: bool,
+    },
+    ModelDownloadFinished {
+        id: TranscriptionModelId,
+        outcome: Outcome,
+    },
+    ModelDeleted {
+        id: TranscriptionModelId,
+        error: Option<String>,
+    },
+    CleanupProgress(f32),
+    CleanupDownloadFinished(Outcome),
+    CleanupDeleted {
+        error: Option<String>,
+    },
+    /// A history clip played to its end. Stale if the generation is no longer current.
+    AudioPlaybackFinished(u64),
+    ExportFailed,
     PasteFinished {
         text: String,
         pasted: bool,
@@ -107,14 +145,17 @@ enum DictationState {
 
 struct ActiveRecording {
     recorder: AudioRecorder,
-    session: GoogleSpeechSession,
+    /// `None` for an on-device model: that audio never leaves this computer.
+    session: Option<GoogleSpeechSession>,
 }
 
 pub struct AppController {
     rt: Arc<Runtime>,
     dispatcher: AppDispatcher,
+    data_dir: PathBuf,
     config: AppConfig,
-    cleanup_status: &'static str,
+    models: ModelDownloads,
+    cleanup: Download,
     state: DictationState,
     generation: u64,
 
@@ -132,6 +173,8 @@ pub struct AppController {
     active_recording: Option<ActiveRecording>,
     active_transcription: Option<JoinHandle<()>>,
     failed_samples: Option<Arc<Vec<i16>>>,
+    /// Model the latest recording began with. See [`model_for_recording`].
+    recorded_for: TranscriptionModelId,
     last_transcript: Option<String>,
     /// Empty unless `history_loaded`: only an open window needs more than the last transcript.
     history_entries: Vec<HistoryEntry>,
@@ -139,13 +182,17 @@ pub struct AppController {
     /// Set once the companion got its first snapshot, so nothing pushes one without the history.
     ui_ready: bool,
     playing_id: Option<String>,
+    /// Bumped whenever playback starts or stops, so a late timer can't end the next clip.
+    playback_generation: u64,
+    playback_timer: Option<JoinHandle<()>>,
     update_state: UpdateState,
 }
 
 impl AppController {
     pub fn new(rt: Arc<Runtime>, dispatcher: AppDispatcher) -> Result<Self, String> {
         let mut config = ConfigStore::load_default();
-        config.cleanup_enabled &= yap_core::cleanup::installed(&yap_core::config::AppPaths::data_dir());
+        let data_dir = AppPaths::data_dir();
+        config.cleanup_enabled &= cleanup::installed(&data_dir);
         let last_transcript = HistoryStore::latest().map(|e| e.text);
 
         // Before the first enumeration, so no change falls between the two.
@@ -208,8 +255,10 @@ impl AppController {
         let mut controller = Self {
             rt,
             dispatcher,
+            data_dir,
             config,
-            cleanup_status: "",
+            models: ModelDownloads::default(),
+            cleanup: Download::default(),
             state: DictationState::Idle,
             generation: 0,
             audio_devices,
@@ -224,11 +273,14 @@ impl AppController {
             active_recording: None,
             active_transcription: None,
             failed_samples: None,
+            recorded_for: TranscriptionModelId::Cloud,
             last_transcript,
             history_entries: Vec::new(),
             history_loaded: false,
             ui_ready: false,
             playing_id: None,
+            playback_generation: 0,
+            playback_timer: None,
             update_state: UpdateState::Idle,
         };
 
@@ -303,11 +355,60 @@ impl AppController {
                     }
                 }
             }
-            AppMsg::CleanupInstalled(ok) => {
-                self.cleanup_status = if ok { "" } else { "Download failed. Try again." };
-                self.config.cleanup_enabled = ok;
-                let _ = ConfigStore::save_default(&self.config);
+            AppMsg::ModelProgress {
+                id,
+                progress,
+                preparing,
+            } => {
+                self.models.entry(id).set_progress(progress, preparing);
                 self.sync_ui_ipc();
+            }
+            AppMsg::ModelDownloadFinished { id, outcome } => {
+                if self.models.entry(id).finish(outcome) {
+                    self.select_model(id);
+                    self.config_changed();
+                } else {
+                    self.sync_ui_ipc();
+                }
+            }
+            AppMsg::ModelDeleted { id, error } => {
+                self.models.entry(id).set_error(error);
+                // A failed delete may still have removed some of the files.
+                if !local_asr::is_downloaded(&self.data_dir, id) {
+                    if self.config.transcription_model == id {
+                        self.config.transcription_model = TranscriptionModelId::Cloud;
+                    }
+                    if self.config.fallback_model == Some(id) {
+                        self.config.fallback_model = None;
+                    }
+                }
+                self.config_changed();
+            }
+            AppMsg::CleanupProgress(progress) => {
+                self.cleanup.set_progress(progress, false);
+                self.sync_ui_ipc();
+            }
+            AppMsg::CleanupDownloadFinished(outcome) => {
+                self.config.cleanup_enabled =
+                    self.cleanup.finish(outcome) && cleanup::installed(&self.data_dir);
+                self.config_changed();
+            }
+            AppMsg::CleanupDeleted { error } => {
+                self.cleanup.set_error(error);
+                self.sync_ui_ipc();
+            }
+            AppMsg::AudioPlaybackFinished(generation) => {
+                if generation == self.playback_generation {
+                    self.stop_history_playback();
+                }
+            }
+            AppMsg::ExportFailed => {
+                if matches!(self.state, DictationState::Idle) {
+                    self.hud.apply(HudCommand::Notice {
+                        text: "Couldn\u{2019}t save the recording".to_string(),
+                        icon: NoticeIcon::Mic,
+                    });
+                }
             }
             AppMsg::HistorySaved(entry) => {
                 self.last_transcript = Some(entry.text.clone());
@@ -374,10 +475,7 @@ impl AppController {
             AppMsg::UiDisconnected => {
                 self.ui_ready = false;
                 // The stop button went away with the window. This also frees a decoded clip.
-                if self.playing_id.take().is_some() {
-                    self.sounds.stop_playback();
-                    self.ui.set_playing_id(None);
-                }
+                self.stop_history_playback();
                 if !self.ui.is_main_open() {
                     self.history_entries = Vec::new();
                     self.history_loaded = false;
@@ -418,13 +516,20 @@ impl AppController {
     pub fn shutdown(&mut self) {
         self.device_watcher = None;
         self.media_muter.restore();
+        self.models.cancel_all();
+        self.cleanup.cancel();
+        if let Some(timer) = self.playback_timer.take() {
+            timer.abort();
+        }
         self.sounds.stop_playback();
         if let Some(mut sc) = self.shortcuts.take() {
             sc.stop();
         }
         if let Some(active) = self.active_recording.take() {
             let _ = active.recorder.stop();
-            active.session.cancel();
+            if let Some(session) = active.session {
+                session.cancel();
+            }
         }
         if let Some(handle) = self.active_transcription.take() {
             handle.abort();
@@ -470,14 +575,179 @@ impl AppController {
             return;
         }
         let devices = self.audio_devices.devices();
-        self.ui_ipc.update_state(
-            &self.config,
-            self.cleanup_status,
-            &devices,
-            &self.history_entries,
-            self.playing_id.as_deref(),
-            &self.update_state,
-        );
+        self.ui_ipc.update_state(UiState {
+            config: &self.config,
+            models: &self.models,
+            cleanup: &self.cleanup,
+            devices: &devices,
+            history: &self.history_entries,
+            playing_id: self.playing_id.as_deref(),
+            update_state: &self.update_state,
+        });
+    }
+
+    /// Saves settings that changed outside the settings window and shows them there.
+    fn config_changed(&mut self) {
+        let _ = ConfigStore::save_default(&self.config);
+        self.ui.set_config(self.config.clone());
+        self.sync_ui_ipc();
+    }
+
+    /// Doesn't save. Frees the previous on-device model right away instead of once it is idle.
+    fn select_model(&mut self, id: TranscriptionModelId) {
+        let previous = std::mem::replace(&mut self.config.transcription_model, id);
+        if previous != id && previous.is_on_device() {
+            local_asr::unload();
+        }
+    }
+
+    fn download_model(&mut self, id: TranscriptionModelId, select_when_ready: bool) {
+        if let Some(cancel) = self.models.entry(id).start(select_when_ready) {
+            let data_dir = self.data_dir.clone();
+            let d = self.dispatcher.clone();
+            self.rt.spawn_blocking(move || {
+                let d_progress = d.clone();
+                let throttle = Mutex::new(ProgressThrottle::default());
+                let result =
+                    local_asr::download_model(&data_dir, id, cancel, move |progress, status| {
+                        let preparing = status != "Downloading";
+                        if throttled(&throttle, progress, preparing) {
+                            d_progress.send(AppMsg::ModelProgress {
+                                id,
+                                progress,
+                                preparing,
+                            });
+                        }
+                    });
+                let outcome = match result {
+                    Ok(()) => Outcome::Done,
+                    Err(AsrError::Cancelled) => Outcome::Cancelled,
+                    Err(err) => {
+                        crate::yap_log!("models: couldn't download {id}: {err}");
+                        Outcome::Failed(match err {
+                            AsrError::Network(_) => {
+                                "Download failed. Check your connection and try again.".to_string()
+                            }
+                            err => err.to_string(),
+                        })
+                    }
+                };
+                d.send(AppMsg::ModelDownloadFinished { id, outcome });
+            });
+        }
+        self.sync_ui_ipc();
+    }
+
+    fn delete_model(&mut self, id: TranscriptionModelId) {
+        // The files are in use, and cancelling removes them.
+        if self.models.entry(id).cancel() {
+            return;
+        }
+        let data_dir = self.data_dir.clone();
+        let d = self.dispatcher.clone();
+        self.rt.spawn_blocking(move || {
+            let error = local_asr::delete_model(&data_dir, id).err().map(|err| {
+                crate::yap_log!("models: couldn't delete {id}: {err}");
+                "Couldn\u{2019}t delete the model. Try again.".to_string()
+            });
+            d.send(AppMsg::ModelDeleted { id, error });
+        });
+    }
+
+    /// Downloads the cleanup model and then turns cleanup on.
+    fn download_cleanup(&mut self) {
+        let Some(cancel) = self.cleanup.start(true) else {
+            return;
+        };
+        let data_dir = self.data_dir.clone();
+        let d = self.dispatcher.clone();
+        self.rt.spawn_blocking(move || {
+            let d_progress = d.clone();
+            let throttle = Mutex::new(ProgressThrottle::default());
+            let result =
+                cleanup::ensure_downloaded_with_progress(&data_dir, cancel, move |progress| {
+                    if throttled(&throttle, progress, false) {
+                        d_progress.send(AppMsg::CleanupProgress(progress));
+                    }
+                });
+            let outcome = match result {
+                Ok(_) => Outcome::Done,
+                Err(err) => {
+                    crate::yap_log!("cleanup: download stopped: {err:#}");
+                    Outcome::Failed("Download failed. Try again.".to_string())
+                }
+            };
+            d.send(AppMsg::CleanupDownloadFinished(outcome));
+        });
+    }
+
+    fn delete_cleanup(&mut self) {
+        self.config.cleanup_enabled = false;
+        self.config_changed();
+        // The download removes its own files when cancelled.
+        if self.cleanup.cancel() {
+            return;
+        }
+        let data_dir = self.data_dir.clone();
+        let d = self.dispatcher.clone();
+        self.rt.spawn_blocking(move || {
+            let error = cleanup::delete(&data_dir).err().map(|err| {
+                crate::yap_log!("cleanup: couldn't delete the model: {err}");
+                "Couldn\u{2019}t delete the model. Try again.".to_string()
+            });
+            d.send(AppMsg::CleanupDeleted { error });
+        });
+    }
+
+    fn play_history(&mut self, path: &Path) {
+        self.end_playback_timer();
+        self.playing_id = None;
+        if let Some(duration) = self.sounds.play_history_file(path) {
+            self.playing_id = path.file_stem().and_then(|s| s.to_str()).map(str::to_string);
+            let generation = self.playback_generation;
+            let d = self.dispatcher.clone();
+            self.playback_timer = Some(self.rt.spawn(async move {
+                tokio::time::sleep(duration + PLAYBACK_TAIL).await;
+                d.send(AppMsg::AudioPlaybackFinished(generation));
+            }));
+        } else {
+            crate::yap_log!("history: couldn't play {}", path.display());
+        }
+        self.ui.set_playing_id(self.playing_id.clone());
+        self.sync_ui_ipc();
+    }
+
+    /// Also frees the decoded clip. Does nothing, and cuts off no chime, if no clip is playing.
+    fn stop_history_playback(&mut self) {
+        self.end_playback_timer();
+        if self.playing_id.take().is_some() {
+            self.sounds.stop_playback();
+            self.ui.set_playing_id(None);
+            self.sync_ui_ipc();
+        }
+    }
+
+    fn end_playback_timer(&mut self) {
+        self.playback_generation = self.playback_generation.wrapping_add(1);
+        if let Some(timer) = self.playback_timer.take() {
+            timer.abort();
+        }
+    }
+
+    fn export_audio(&mut self, id: String, dest: PathBuf) {
+        // The ID becomes a file name, so it must not contain a path.
+        if !HistoryStore::is_valid_id(&id) || !dest.is_absolute() {
+            crate::yap_log!("history: rejected an export request");
+            return;
+        }
+        let d = self.dispatcher.clone();
+        self.rt.spawn_blocking(move || {
+            let source = AppPaths::history_dir().join(format!("{id}.wav"));
+            if let Err(err) = recordings::export(&source, &dest) {
+                crate::yap_log!("history: couldn't export {id}: {err}");
+                d.send(AppMsg::ExportFailed);
+            }
+        });
     }
 
     fn set_state(&mut self, new_state: DictationState) {
@@ -553,9 +823,7 @@ impl AppController {
             YapEvent::Retry => {
                 if matches!(self.state, DictationState::Failed(_)) {
                     if let Some(samples) = self.failed_samples.take() {
-                        let _guard = self.rt.enter();
-                        let session = GoogleSpeechSession::replay(&samples);
-                        self.run_transcription(session, samples, false);
+                        self.run_transcription(None, samples, false);
                     }
                 }
             }
@@ -574,24 +842,54 @@ impl AppController {
         }
     }
 
+    fn plan_for(&self, model: TranscriptionModelId) -> TranscriptionPlan {
+        TranscriptionPlan::resolve(
+            model,
+            self.config.offline_fallback_enabled,
+            self.config.fallback_model,
+            |id| local_asr::is_downloaded(&self.data_dir, id),
+        )
+    }
+
+    /// The chosen on-device model is gone. Says so instead of using the cloud: the user picked it
+    /// so that audio stays on this computer.
+    fn report_missing_model(&mut self, model: TranscriptionModelId) {
+        crate::yap_log!("transcription: {model} isn't downloaded");
+        self.failed_samples = None;
+        self.state = DictationState::Idle;
+        self.hud.apply(HudCommand::Notice {
+            text: MODEL_MISSING.to_string(),
+            icon: NoticeIcon::Mic,
+        });
+        self.sync_tray();
+    }
+
     fn begin_capture(&mut self, hands_free: bool) {
         if self.active_recording.is_some() {
             return;
         }
+        let plan = self.plan_for(self.config.transcription_model);
+        if let Some(model) = plan.missing_primary {
+            self.report_missing_model(model);
+            return;
+        }
+        self.recorded_for = plan.primary;
         self.generation = self.generation.wrapping_add(1);
         let gen = self.generation;
         self.failed_samples = None;
 
         let _guard = self.rt.enter();
-        let session = GoogleSpeechSession::new();
-        let session_tx = session.audio_sender();
+        let session = plan.uses_cloud().then(GoogleSpeechSession::new);
+        let session_tx = session.as_ref().map(GoogleSpeechSession::audio_sender);
         let target_device_id = self.audio_devices.active_device().map(|d| d.id);
         let d_lvl = self.dispatcher.clone();
 
         match AudioRecorder::start(
             target_device_id.as_deref(),
             Box::new(move |chunk| {
-                session_tx.send(chunk);
+                if let Some(tx) = &session_tx {
+                    tx.send(chunk);
+                }
             }),
             Box::new(move |lvl| {
                 d_lvl.send(AppMsg::AudioLevel(lvl));
@@ -600,8 +898,12 @@ impl AppController {
             Ok(recorder) => {
                 self.active_recording = Some(ActiveRecording { recorder, session });
                 self.set_state(DictationState::Recording { hands_free });
+                // Loads in the background while the user speaks. Does nothing for the cloud.
+                local_asr::prewarm(&self.data_dir, plan.primary);
 
                 if self.config.sound_effects_enabled {
+                    // The chime would cut the clip off anyway.
+                    self.stop_history_playback();
                     self.sounds.play_start();
                 }
                 if self.config.mute_media_while_dictating {
@@ -617,7 +919,9 @@ impl AppController {
                 }
             }
             Err(err) => {
-                session.cancel();
+                if let Some(session) = session {
+                    session.cancel();
+                }
                 self.media_muter.restore();
                 crate::yap_log!("audio: couldn't start recording: {err}");
                 self.set_state(DictationState::Failed(HudFailure::Error));
@@ -631,12 +935,15 @@ impl AppController {
         };
         self.media_muter.restore();
         if self.config.sound_effects_enabled {
+            self.stop_history_playback();
             self.sounds.play_stop();
         }
         self.set_state(DictationState::Transcribing);
 
         let samples = active.recorder.stop();
-        active.session.finish_audio();
+        if let Some(session) = &active.session {
+            session.finish_audio();
+        }
         self.run_transcription(active.session, Arc::new(samples), true);
     }
 
@@ -646,7 +953,9 @@ impl AppController {
         };
         self.generation = self.generation.wrapping_add(1);
         self.media_muter.restore();
-        active.session.cancel();
+        if let Some(session) = active.session {
+            session.cancel();
+        }
         let samples = active.recorder.stop();
         if samples.is_empty() {
             self.set_state(DictationState::Idle);
@@ -668,12 +977,30 @@ impl AppController {
         }
     }
 
+    /// `session` is the one the recording was streamed to. Without it, the cloud gets a replay.
     fn run_transcription(
         &mut self,
-        session: GoogleSpeechSession,
+        session: Option<GoogleSpeechSession>,
         samples: Arc<Vec<i16>>,
         check_speech: bool,
     ) {
+        let plan = self.plan_for(model_for_recording(
+            self.recorded_for,
+            self.config.transcription_model,
+        ));
+        // The settings may have changed since the recording began.
+        let session = session.filter(|session| {
+            if !plan.uses_cloud() {
+                session.cancel();
+            }
+            plan.uses_cloud()
+        });
+        if let Some(model) = plan.missing_primary {
+            self.report_missing_model(model);
+            return;
+        }
+        // A retry is held to the model this attempt used, too.
+        self.recorded_for = plan.primary;
         self.generation = self.generation.wrapping_add(1);
         let gen = self.generation;
         self.set_state(DictationState::Transcribing);
@@ -684,10 +1011,13 @@ impl AppController {
         }
 
         let d = self.dispatcher.clone();
+        let data_dir = self.data_dir.clone();
         let cleanup = self.config.cleanup_enabled;
         let handle = self.rt.spawn(async move {
             if check_speech && !audio_utils::has_speech(&samples, 16_000) {
-                session.cancel();
+                if let Some(session) = session {
+                    session.cancel();
+                }
                 d.send(AppMsg::TranscriptionFinished {
                     generation: gen,
                     result: Err(TranscriptionFailure::NoSpeech),
@@ -696,12 +1026,12 @@ impl AppController {
                 return;
             }
 
-            let res = match session.finish().await {
-                Ok(text) if cleanup => Ok(yap_core::cleanup::clean(
-                    yap_core::config::AppPaths::data_dir(), text.trim().to_owned(),
-                ).await),
-                Ok(text) => Ok(text),
-                Err(err) => Err(TranscriptionFailure::Error(err.to_string())),
+            let res = match transcribe(&data_dir, plan, session, &samples).await {
+                Ok((text, model)) if cleanup => {
+                    Ok(clean_transcript(data_dir, text.trim().to_owned(), model).await)
+                }
+                Ok((text, _)) => Ok(text),
+                Err(err) => Err(TranscriptionFailure::Error(err)),
             };
             d.send(AppMsg::TranscriptionFinished {
                 generation: gen,
@@ -742,6 +1072,7 @@ impl AppController {
                 }
             }
             TrayAction::OpenSettings => self.open_main_window(Some(MainTab::Settings)),
+            TrayAction::OpenModels => self.open_main_window(Some(MainTab::Models)),
             TrayAction::OpenHistory => self.open_main_window(Some(MainTab::History)),
             TrayAction::CheckForUpdates => {
                 self.open_main_window(Some(MainTab::About));
@@ -754,20 +1085,13 @@ impl AppController {
     fn handle_ui(&mut self, action: UiAction) {
         match action {
             UiAction::ConfigChanged(mut new_cfg) => {
-                let dir = yap_core::config::AppPaths::data_dir();
-                if new_cfg.cleanup_enabled && !yap_core::cleanup::installed(&dir) {
+                if new_cfg.cleanup_enabled && !cleanup::installed(&self.data_dir) {
                     new_cfg.cleanup_enabled = false;
-                    if self.cleanup_status != "downloading" {
-                        self.cleanup_status = "downloading";
-                        let dispatcher = self.dispatcher.clone();
-                        self.rt.spawn(async move {
-                            let ok = yap_core::cleanup::install(dir).await.is_ok();
-                            dispatcher.send(AppMsg::CleanupInstalled(ok));
-                        });
-                    }
+                    self.download_cleanup();
                 } else if !new_cfg.cleanup_enabled {
-                    yap_core::cleanup::unload();
+                    cleanup::unload();
                 }
+                self.select_model(new_cfg.transcription_model);
                 let mic_changed = self.config.selected_mic_id != new_cfg.selected_mic_id;
                 self.config = new_cfg;
                 let _ = ConfigStore::save_default(&self.config);
@@ -801,22 +1125,25 @@ impl AppController {
                 self.sync_ui_ipc();
                 self.sync_tray();
             }
-            UiAction::PlayAudio(path) => {
-                let id = path
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .map(|s| s.to_string());
-                self.sounds.play_wav_file(&path);
-                self.playing_id = id.clone();
-                self.ui.set_playing_id(id);
-                self.sync_ui_ipc();
+            UiAction::PlayAudio(path) => self.play_history(&path),
+            UiAction::StopAudio => self.stop_history_playback(),
+            UiAction::ExportAudio { id, dest } => self.export_audio(id, dest),
+            UiAction::DownloadModel {
+                id,
+                select_when_ready,
+            } => self.download_model(id, select_when_ready),
+            UiAction::CancelModelDownload(id) => {
+                self.models.entry(id).cancel();
             }
-            UiAction::StopAudio => {
-                self.sounds.stop_playback();
-                self.playing_id = None;
-                self.ui.set_playing_id(None);
-                self.sync_ui_ipc();
+            UiAction::DeleteModel(id) => self.delete_model(id),
+            UiAction::CancelCleanupDownload => {
+                self.cleanup.cancel();
+                if !cleanup::installed(&self.data_dir) {
+                    self.config.cleanup_enabled = false;
+                    self.config_changed();
+                }
             }
+            UiAction::DeleteCleanupModel => self.delete_cleanup(),
             UiAction::CopyText(text) => {
                 let _ = ClipboardPaster::copy_to_clipboard(&text);
             }
@@ -905,5 +1232,69 @@ impl AppController {
             let st = updater::check_for_updates().await;
             d.send(AppMsg::UpdateStateChanged(st));
         });
+    }
+}
+
+/// Whether to report this progress.
+fn throttled(throttle: &Mutex<ProgressThrottle>, progress: f32, preparing: bool) -> bool {
+    throttle
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .allows(Instant::now(), progress, preparing)
+}
+
+/// Follows `plan` and returns the transcript with the model that made it.
+async fn transcribe(
+    data_dir: &Path,
+    plan: TranscriptionPlan,
+    session: Option<GoogleSpeechSession>,
+    samples: &Arc<Vec<i16>>,
+) -> Result<(String, TranscriptionModelId), String> {
+    if !plan.uses_cloud() {
+        return transcribe_on_device(data_dir, plan.primary, samples).await;
+    }
+    let session = session.unwrap_or_else(|| GoogleSpeechSession::replay(samples));
+    let err = match session.finish().await {
+        Ok(text) => return Ok((text, plan.primary)),
+        Err(err) => err,
+    };
+    match plan.fallback {
+        Some(fallback) if !matches!(err, SpeechServiceError::Cancelled) => {
+            crate::yap_log!("transcription: Yap Cloud failed, using {fallback}: {err}");
+            transcribe_on_device(data_dir, fallback, samples).await
+        }
+        _ => Err(err.to_string()),
+    }
+}
+
+async fn transcribe_on_device(
+    data_dir: &Path,
+    model: TranscriptionModelId,
+    samples: &Arc<Vec<i16>>,
+) -> Result<(String, TranscriptionModelId), String> {
+    let data_dir = data_dir.to_owned();
+    let samples = Arc::clone(samples);
+    let work = tokio::task::spawn_blocking(move || {
+        local_asr::transcribe_samples(&data_dir, model, &samples)
+    });
+    match work.await {
+        Ok(Ok(text)) => Ok((text, model)),
+        Ok(Err(err)) => Err(err.to_string()),
+        Err(err) => Err(err.to_string()),
+    }
+}
+
+/// Returns the text unchanged if cleanup isn't installed, fails or takes too long.
+async fn clean_transcript(data_dir: PathBuf, text: String, model: TranscriptionModelId) -> String {
+    if !cleanup::installed(&data_dir) {
+        return text;
+    }
+    let raw = text.clone();
+    let work = tokio::task::spawn_blocking(move || {
+        cleanup::clean_for(&data_dir, &text, model.cleanup_asr())
+    });
+    match tokio::time::timeout(CLEANUP_TIMEOUT, work).await {
+        Ok(Ok(cleaned)) => cleaned,
+        _ => raw,
     }
 }

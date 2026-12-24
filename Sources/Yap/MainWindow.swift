@@ -121,7 +121,7 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     private let onConfigChanged: (AppConfig) -> Void
     private let onShortcutCaptureChanged: (Bool) -> Void
     private let onTabChanged: (MainTab) -> Void
-    private let onRefreshDevices: () -> Void
+    let onRefreshDevices: () -> Void
     private let appIconProvider: () -> NSImage?
     var appIcon: NSImage? { appIconProvider() }
     let localModels: LocalModelManager
@@ -326,6 +326,16 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
             }
             self?.updateState = result
         }
+    }
+
+    /// Startup check that stays quiet unless there's something to install: offline, failed, and
+    /// up-to-date results leave `updateState` alone. A check the user started always wins.
+    func checkForUpdatesSilently() async -> UpdateChecker.ReleaseInfo? {
+        guard updateState == .idle else { return nil }
+        let result = await UpdateChecker.checkForUpdates()
+        guard updateState == .idle, case .available(let release) = result else { return nil }
+        updateState = result
+        return release
     }
 
     func installAvailableUpdate() {
@@ -1011,14 +1021,30 @@ private struct SettingsView: View {
             }
 
             Section("Audio & Dictation") {
-                Picker("Microphone", selection: selectedMicBinding) {
-                    Text("System Default (Auto)").tag("__auto__")
-                    if !vm.inputDevices.isEmpty {
-                        Divider()
-                        ForEach(vm.inputDevices) { dev in
-                            Text(dev.isDefault ? "\(dev.name) (Default)" : dev.name)
-                                .tag(dev.id)
+                LabeledContent("Microphone") {
+                    HStack(spacing: 6) {
+                        Picker("Microphone", selection: selectedMicBinding) {
+                            Text("System Default (Auto)").tag("__auto__")
+                            if !vm.inputDevices.isEmpty {
+                                Divider()
+                                ForEach(vm.inputDevices) { dev in
+                                    Text(dev.isDefault ? "\(dev.name) (Default)" : dev.name)
+                                        .tag(dev.id)
+                                }
+                            }
                         }
+                        .labelsHidden()
+
+                        Button {
+                            vm.onRefreshDevices()
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 12, weight: .medium))
+                        }
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(.secondary)
+                        .help("Refresh microphones")
+                        .accessibilityLabel("Refresh microphones")
                     }
                 }
 
@@ -1035,6 +1061,13 @@ private struct SettingsView: View {
                 Toggle("Smart spacing & capitalization", isOn: Binding(
                     get: { vm.config.smartContextFormatting },
                     set: { val in vm.updateConfig { $0.smartContextFormatting = val } }
+                ))
+            }
+
+            Section("History") {
+                Toggle("Confirm before deleting", isOn: Binding(
+                    get: { vm.config.confirmDelete },
+                    set: { val in vm.updateConfig { $0.confirmDelete = val } }
                 ))
             }
 

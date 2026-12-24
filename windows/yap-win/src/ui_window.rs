@@ -53,10 +53,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use yap_core::config::{AppConfig, AppPaths};
 use yap_core::history::HistoryEntry;
+use yap_core::local_asr::{self, TranscriptionModelId};
 use yap_core::shortcut::{ModifierFlags, ShortcutBinding};
 
 use crate::audio::AudioInputDevice;
 use crate::tray::autostart;
+use crate::ui_proto::MainTab;
 use crate::updater::{self, UpdateState, CURRENT_VERSION};
 
 const MAIN_CLASS_NAME: PCWSTR = w!("YapMainWindow");
@@ -102,6 +104,11 @@ const IDC_SET_CHK_MUTE: usize = 322;
 const IDC_SET_CHK_SMART: usize = 323;
 const IDC_SET_CHK_CONFIRM_DEL: usize = 324;
 
+// Models tab
+const IDC_MODELS_LABEL: usize = 350;
+const IDC_MODELS_COMBO: usize = 351;
+const IDC_MODELS_HINT: usize = 352;
+
 // About tab
 const IDC_ABOUT_TITLE: usize = 401;
 const IDC_ABOUT_VERSION: usize = 402;
@@ -121,26 +128,21 @@ const IDC_ONB_TEST_EDIT: usize = 505;
 const IDC_ONB_SETTINGS_BTN: usize = 506;
 const IDC_ONB_START_BTN: usize = 507;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MainTab {
-    History,
-    Settings,
-    About,
-}
-
 impl MainTab {
     fn index(self) -> i32 {
         match self {
             MainTab::History => 0,
-            MainTab::Settings => 1,
-            MainTab::About => 2,
+            MainTab::Models => 1,
+            MainTab::Settings => 2,
+            MainTab::About => 3,
         }
     }
 
     fn from_index(idx: i32) -> Self {
         match idx {
-            1 => MainTab::Settings,
-            2 => MainTab::About,
+            1 => MainTab::Models,
+            2 => MainTab::Settings,
+            3 => MainTab::About,
             _ => MainTab::History,
         }
     }
@@ -148,6 +150,7 @@ impl MainTab {
     fn window_title(self) -> &'static str {
         match self {
             MainTab::History => "Yap \u{2014} History",
+            MainTab::Models => "Yap \u{2014} Models",
             MainTab::Settings => "Yap \u{2014} Settings",
             MainTab::About => "Yap \u{2014} About",
         }
@@ -163,6 +166,15 @@ pub enum UiAction {
     StopAudio,
     CopyText(String),
     DeleteHistory(String),
+    ExportAudio { id: String, dest: PathBuf },
+    DownloadModel {
+        id: TranscriptionModelId,
+        select_when_ready: bool,
+    },
+    CancelModelDownload(TranscriptionModelId),
+    DeleteModel(TranscriptionModelId),
+    CancelCleanupDownload,
+    DeleteCleanupModel,
     CheckForUpdates,
     InstallUpdate,
     LaunchAtLoginChanged(bool),
@@ -243,6 +255,10 @@ struct MainControls {
     set_chk_mute: HWND,
     set_chk_smart: HWND,
     set_chk_confirm_del: HWND,
+    // Models
+    models_label: HWND,
+    models_combo: HWND,
+    models_hint: HWND,
     // About
     about_title: HWND,
     about_version: HWND,
@@ -274,6 +290,8 @@ struct UiInner {
     selected_history_id: Option<String>,
     playing_id: Option<String>,
     devices: Vec<AudioInputDevice>,
+    /// Rows of the Models tab.
+    model_choices: Vec<TranscriptionModelId>,
     update_state: UpdateState,
     active_tab: MainTab,
     capture_target: Option<ShortcutTarget>,
@@ -307,6 +325,7 @@ impl UiWindows {
             selected_history_id: None,
             playing_id: None,
             devices: Vec::new(),
+            model_choices: Vec::new(),
             update_state: UpdateState::Idle,
             active_tab: MainTab::History,
             capture_target: None,
@@ -407,6 +426,7 @@ impl UiWindows {
         }
         if !self.inner.borrow().main_hwnd.0.is_null() {
             sync_settings_controls(&self.inner);
+            sync_models_view(&self.inner);
             sync_history_empty_label(&self.inner);
         }
         if !self.inner.borrow().onb_hwnd.0.is_null() {
@@ -581,8 +601,9 @@ unsafe fn create_main_controls(hwnd: HWND, hinstance: HMODULE) -> MainControls {
         hinstance,
     );
     insert_tab(c.tab, 0, "History");
-    insert_tab(c.tab, 1, "Settings");
-    insert_tab(c.tab, 2, "About");
+    insert_tab(c.tab, 1, "Models");
+    insert_tab(c.tab, 2, "Settings");
+    insert_tab(c.tab, 3, "About");
 
     // --- History controls ---
     c.hist_search = create_child(
@@ -705,6 +726,25 @@ unsafe fn create_main_controls(hwnd: HWND, hinstance: HMODULE) -> MainControls {
         hwnd,
         IDC_SET_CHK_CONFIRM_DEL,
         "Confirm before deleting history entries",
+        hinstance,
+    );
+
+    // --- Models controls ---
+    c.models_label = create_label(hwnd, IDC_MODELS_LABEL, "Transcribe with:", hinstance);
+    c.models_combo = create_child(
+        WINDOW_EX_STYLE(0),
+        w!("COMBOBOX"),
+        "",
+        WS_CHILD | WS_VSCROLL | WS_TABSTOP | WINDOW_STYLE(CBS_DROPDOWNLIST as u32),
+        hwnd,
+        IDC_MODELS_COMBO,
+        hinstance,
+    );
+    c.models_hint = create_label(
+        hwnd,
+        IDC_MODELS_HINT,
+        "Yap Cloud needs an internet connection. Models on this PC work offline. Downloading \
+         them needs Yap's full window, so reinstall Yap if only this one opens.",
         hinstance,
     );
 
@@ -887,6 +927,7 @@ fn ensure_onboarding_window(inner: &Rc<RefCell<UiInner>>) {
 }
 
 fn apply_main_fonts(inner: &Rc<RefCell<UiInner>>) {
+    let models = models_controls(inner);
     let (body, section, hero, c) = {
         let st = inner.borrow();
         (
@@ -943,6 +984,9 @@ fn apply_main_fonts(inner: &Rc<RefCell<UiInner>>) {
         for h in body_ctrls {
             set_font(h, body);
         }
+        for h in models {
+            set_font(h, body);
+        }
         set_font(c.9, section);
         set_font(c.20, section);
         set_font(c.29, hero);
@@ -976,7 +1020,14 @@ fn apply_onboarding_fonts(inner: &Rc<RefCell<UiInner>>) {
     }
 }
 
+fn models_controls(inner: &Rc<RefCell<UiInner>>) -> [HWND; 3] {
+    let st = inner.borrow();
+    let c = &st.main_ctrls;
+    [c.models_label, c.models_combo, c.models_hint]
+}
+
 fn update_tab_visibility(inner: &Rc<RefCell<UiInner>>) {
+    let models = models_controls(inner);
     let (tab, is_hist_empty, update_available, ctrls) = {
         let st = inner.borrow();
         let is_empty = st.filtered_indices.is_empty();
@@ -1055,6 +1106,11 @@ fn update_tab_visibility(inner: &Rc<RefCell<UiInner>>) {
         let show_set = tab == MainTab::Settings;
         for h in ctrls.1 {
             let _ = ShowWindow(h, if show_set { SW_SHOW } else { SW_HIDE });
+        }
+
+        let show_models = tab == MainTab::Models;
+        for h in models {
+            let _ = ShowWindow(h, if show_models { SW_SHOW } else { SW_HIDE });
         }
 
         let show_about = tab == MainTab::About;
@@ -1218,6 +1274,21 @@ fn layout_main_window(inner: &Rc<RefCell<UiInner>>) {
             y += chk_h + chk_gap;
         }
 
+        // --- Models layout ---
+        let [models_label, models_combo, models_hint] = models_controls(inner);
+        let models_y = top_y + s(8);
+        let models_lbl_w = s(110);
+        let _ = MoveWindow(models_label, inner_x, models_y + s(4), models_lbl_w, s(20), true);
+        let _ = MoveWindow(
+            models_combo,
+            inner_x + models_lbl_w + s(8),
+            models_y,
+            inner_w - models_lbl_w - s(8),
+            s(220),
+            true,
+        );
+        let _ = MoveWindow(models_hint, inner_x, models_y + s(40), inner_w, s(64), true);
+
         // --- About layout ---
         let mut ay = top_y + s(34);
         let _ = MoveWindow(c.29, inner_x, ay, inner_w, s(38), true);
@@ -1302,7 +1373,42 @@ fn sync_all_main_views(inner: &Rc<RefCell<UiInner>>) {
     sync_history_view(inner);
     sync_settings_controls(inner);
     sync_settings_devices(inner);
+    sync_models_view(inner);
     sync_about_view(inner);
+}
+
+/// Lists Yap Cloud, the downloaded models, and the chosen one even if its files are gone.
+fn sync_models_view(inner: &Rc<RefCell<UiInner>>) {
+    let data_dir = AppPaths::data_dir();
+    let (combo, choices, selected) = {
+        let mut st = inner.borrow_mut();
+        let selected = st.config.transcription_model;
+        st.model_choices = TranscriptionModelId::ALL
+            .into_iter()
+            .filter(|&id| id == selected || local_asr::is_downloaded(&data_dir, id))
+            .collect();
+        (st.main_ctrls.models_combo, st.model_choices.clone(), selected)
+    };
+    if combo.0.is_null() {
+        return;
+    }
+    inner.borrow_mut().updating_controls = true;
+    unsafe {
+        SendMessageW(combo, CB_RESETCONTENT, WPARAM(0), LPARAM(0));
+        for (idx, &id) in choices.iter().enumerate() {
+            let label = if local_asr::is_downloaded(&data_dir, id) {
+                id.name().to_string()
+            } else {
+                format!("{} (not downloaded)", id.name())
+            };
+            let wide = to_wide_null(&label);
+            SendMessageW(combo, CB_ADDSTRING, WPARAM(0), LPARAM(wide.as_ptr() as isize));
+            if id == selected {
+                SendMessageW(combo, CB_SETCURSEL, WPARAM(idx), LPARAM(0));
+            }
+        }
+    }
+    inner.borrow_mut().updating_controls = false;
 }
 
 fn sync_history_view(inner: &Rc<RefCell<UiInner>>) {
@@ -1900,6 +2006,7 @@ unsafe extern "system" fn main_wnd_proc(
             let muted = if let Some(inner) = get_inner(hwnd) {
                 let st = inner.borrow();
                 ctrl == st.main_ctrls.set_shortcut_hint
+                    || ctrl == st.main_ctrls.models_hint
                     || ctrl == st.main_ctrls.about_version
                     || ctrl == st.main_ctrls.about_desc
                     || ctrl == st.main_ctrls.about_license
@@ -1929,6 +2036,8 @@ unsafe extern "system" fn main_wnd_proc(
                     if tab == MainTab::Settings {
                         sync_settings_controls(&inner);
                         sync_settings_devices(&inner);
+                    } else if tab == MainTab::Models {
+                        sync_models_view(&inner);
                     } else if tab == MainTab::About {
                         sync_about_view(&inner);
                     }
@@ -2100,6 +2209,22 @@ fn handle_main_command(inner: &Rc<RefCell<UiInner>>, hwnd: HWND, id: usize, code
                 } else {
                     st.devices.get((sel - 1) as usize).map(|d| d.id.clone())
                 };
+                st.config.clone()
+            };
+            emit_action(inner, UiAction::ConfigChanged(cfg));
+        }
+        IDC_MODELS_COMBO if code == CBN_SELCHANGE => {
+            let combo = inner.borrow().main_ctrls.models_combo;
+            let sel = unsafe { SendMessageW(combo, CB_GETCURSEL, WPARAM(0), LPARAM(0)).0 };
+            let cfg = {
+                let mut st = inner.borrow_mut();
+                let choice = usize::try_from(sel)
+                    .ok()
+                    .and_then(|sel| st.model_choices.get(sel).copied());
+                let Some(id) = choice else {
+                    return;
+                };
+                st.config.transcription_model = id;
                 st.config.clone()
             };
             emit_action(inner, UiAction::ConfigChanged(cfg));

@@ -57,6 +57,10 @@ void activate_window(rust::Str tab)
                     "selectTab",
                     Q_ARG(QVariant, QVariant(qtab)));
             }
+            // Hidden while it finishes a download after being closed.
+            if (auto *root = qobject_cast<QWindow *>(g_root_window.data()); root && !root->isVisible()) {
+                root->show();
+            }
             for (QWindow *window : QGuiApplication::topLevelWindows()) {
                 if (window->isVisible()) {
                     window->raise();

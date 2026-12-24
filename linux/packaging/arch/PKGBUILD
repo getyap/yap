@@ -1,6 +1,6 @@
 # Maintainer: Kamal Mohiwalla <kamal@mohiwalla.com>
 pkgname=yap
-pkgver=0.8.0
+pkgver=0.9.0
 pkgrel=1
 pkgdesc="Lightweight native voice dictation for Linux (KDE Plasma 6 Wayland)"
 arch=('x86_64')

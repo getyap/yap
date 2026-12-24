@@ -1,4 +1,4 @@
-export const VERSION = "v0.5.1"
+export const VERSION = "v0.9.0"
 export const REPO_URL = "https://github.com/getyap/yap"
 export const RELEASE_URL = `${REPO_URL}/releases/tag/${VERSION}`
 const DOWNLOAD_BASE = `${REPO_URL}/releases/download/${VERSION}`

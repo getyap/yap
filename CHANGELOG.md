@@ -2,6 +2,19 @@
 
 All notable changes to Yap across macOS, Windows, and Linux are documented here.
 
+## v0.9.0
+
+### macOS, Windows and Linux
+
+- **Full cross-platform feature parity:** Brought Windows and Linux up to parity with macOS, including the **Models** tab with on-device transcription models and automatic offline fallback, cursor-context smart spacing & capitalization, rich clipboard preservation, onboarding, and History search/playback/export polish.
+- **Performance, memory, and storage optimizations:** Reduced idle CPU/wakeups/threads, shrunk recording storage by ~75% (AAC `.m4a` on macOS, IMA ADPCM on Windows and Linux with standard PCM WAV export), and sped up startup, history listing, fuzzy search, and release-to-paste latency across all three platforms.
+- **Reliability fixes caught by cross-platform automation:**
+  - **macOS:** Guarded against another app modifying the clipboard right before paste (showing the Copy Offer card instead of pasting foreign text), and normalized dotted clock times (`10.30` → `10:30`) to match Rust cleanup.
+  - **Linux:** Fixed `Esc` cancellation while holding `Ctrl+Space`, and decoded stored IMA ADPCM recordings to standard PCM WAV on **Save Recording As…**.
+- **3-OS testing & enforceable release gates:** Added repeatable whole-app benchmarks, deterministic cross-platform E2E replay, native UI automation (macOS AX/XCUITest, Linux KWin/PipeWire/AT-SPI2, Windows WinUI 3 UIA), soak tests, fault injection, and a 3-platform release gate that blocks publication unless every suite passes on macOS, Linux, and Windows.
+
+Written by Gemini 4 Neon (High) in Antigravity, running inside T3 Code.
+
 ## v0.8.0
 
 ### macOS

@@ -4,7 +4,7 @@ set -euo pipefail
 # Build, optionally notarize, package (.dmg), and optionally publish a GitHub Release.
 #
 # Usage:
-#   ./scripts/release.sh 0.8.0                # Build + package dist/yap-v0.8.0.dmg
+#   ./scripts/release.sh 0.9.0                # Build + package dist/yap-v0.9.0.dmg
 #   ./scripts/release.sh 0.3.1 --notarize     # Also notarize & staple (requires Developer ID + notarytool profile)
 #   ./scripts/release.sh 0.3.1 --publish      # Also create/upload GitHub release via `gh`
 #
@@ -13,7 +13,7 @@ set -euo pipefail
 #   YAP_NOTARY_PROFILE="yap-notary"           # Created via `xcrun notarytool store-credentials`
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-VERSION="${1:-0.8.0}"
+VERSION="${1:-0.9.0}"
 shift || true
 
 DO_NOTARIZE=0

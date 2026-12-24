@@ -236,6 +236,8 @@ pub enum SpeechServiceError {
 #[derive(Debug, Default)]
 pub struct WebChannelFrames {
     buffer: Vec<u8>,
+    /// Start of the first unread frame in `buffer`.
+    read_offset: usize,
 }
 
 impl WebChannelFrames {
@@ -248,10 +250,11 @@ impl WebChannelFrames {
     }
 
     pub fn next(&mut self) -> Result<Option<serde_json::Value>, SpeechServiceError> {
-        let Some(nl_idx) = self.buffer.iter().position(|&b| b == b'\n') else {
+        let unread = &self.buffer[self.read_offset..];
+        let Some(nl_idx) = unread.iter().position(|&b| b == b'\n') else {
             return Ok(None);
         };
-        let len_str = std::str::from_utf8(&self.buffer[..nl_idx])
+        let len_str = std::str::from_utf8(&unread[..nl_idx])
             .map_err(|_| SpeechServiceError::BadFrame("invalid length".to_string()))?
             .trim();
         let len: usize = len_str
@@ -262,14 +265,26 @@ impl WebChannelFrames {
         let body_end = body_start
             .checked_add(len)
             .ok_or_else(|| SpeechServiceError::BadFrame("length overflow".to_string()))?;
-        if body_end > self.buffer.len() {
+        if body_end > unread.len() {
             return Ok(None);
         }
 
-        let json: serde_json::Value = serde_json::from_slice(&self.buffer[body_start..body_end])
+        let json: serde_json::Value = serde_json::from_slice(&unread[body_start..body_end])
             .map_err(|e| SpeechServiceError::BadFrame(e.to_string()))?;
-        self.buffer.drain(..body_end);
+        self.consume(body_end);
         Ok(Some(json))
+    }
+
+    /// Advances past `count` read bytes, moving memory only once most of the buffer is stale.
+    fn consume(&mut self, count: usize) {
+        self.read_offset += count;
+        if self.read_offset == self.buffer.len() {
+            self.buffer.clear();
+            self.read_offset = 0;
+        } else if self.read_offset >= 4096 && self.read_offset * 2 >= self.buffer.len() {
+            self.buffer.drain(..self.read_offset);
+            self.read_offset = 0;
+        }
     }
 }
 
@@ -278,6 +293,9 @@ fn shared_http_client() -> reqwest::Client {
     CLIENT
         .get_or_init(|| {
             reqwest::Client::builder()
+                .pool_idle_timeout(Duration::from_secs(90))
+                .pool_max_idle_per_host(2)
+                .tcp_nodelay(true)
                 .build()
                 .expect("failed to build reqwest HTTP client")
         })
@@ -454,12 +472,46 @@ impl GoogleSpeechSession {
         headers
     }
 
+    /// `application/x-www-form-urlencoded` body. Copies runs of safe bytes whole, since the
+    /// payload is almost entirely base64 audio.
     fn form_encode(pairs: &[(&str, &str)]) -> String {
-        let mut serializer = url::form_urlencoded::Serializer::new(String::new());
-        for &(k, v) in pairs {
-            serializer.append_pair(k, v);
+        fn append(out: &mut String, text: &str) {
+            const HEX: &[u8; 16] = b"0123456789ABCDEF";
+            let mut run_start = 0;
+            for (i, &byte) in text.as_bytes().iter().enumerate() {
+                if byte.is_ascii_alphanumeric() || matches!(byte, b'*' | b'-' | b'.' | b'_') {
+                    continue;
+                }
+                // Runs hold only ASCII, so both ends are char boundaries unless the run is empty.
+                if run_start < i {
+                    out.push_str(&text[run_start..i]);
+                }
+                run_start = i + 1;
+                if byte == b' ' {
+                    out.push('+');
+                } else {
+                    out.push('%');
+                    out.push(char::from(HEX[usize::from(byte >> 4)]));
+                    out.push(char::from(HEX[usize::from(byte & 15)]));
+                }
+            }
+            if run_start < text.len() {
+                out.push_str(&text[run_start..]);
+            }
         }
-        serializer.finish()
+
+        // Base64 grows by about 6% on average once `+`, `/` and `=` are escaped.
+        let raw: usize = pairs.iter().map(|(k, v)| k.len() + v.len() + 2).sum();
+        let mut out = String::with_capacity(raw + raw / 8 + 16);
+        for (i, &(key, value)) in pairs.iter().enumerate() {
+            if i > 0 {
+                out.push('&');
+            }
+            append(&mut out, key);
+            out.push('=');
+            append(&mut out, value);
+        }
+        out
     }
 
     async fn check_status(resp: reqwest::Response) -> Result<reqwest::Response, SpeechServiceError> {
@@ -826,5 +878,51 @@ mod tests {
             frames.next(),
             Err(SpeechServiceError::BadFrame(_))
         ));
+    }
+
+    #[test]
+    fn webchannel_frames_cursor_survives_compaction() {
+        let mut stream = Vec::new();
+        for i in 0..2_000 {
+            let body = format!("[[{i},[\"noop\"]]]");
+            stream.extend_from_slice(format!("{}\n{body}", body.len()).as_bytes());
+        }
+        for chunk_size in [1, 7, 1_000, 5_000, stream.len()] {
+            let mut frames = WebChannelFrames::new();
+            let mut next_id = 0;
+            for chunk in stream.chunks(chunk_size) {
+                frames.push(chunk);
+                while let Some(frame) = frames.next().unwrap() {
+                    assert_eq!(frame[0][0].as_u64(), Some(next_id));
+                    next_id += 1;
+                    let stale = frames.read_offset;
+                    assert!(stale < 4096 || stale * 2 < frames.buffer.len());
+                }
+            }
+            assert_eq!(next_id, 2_000, "chunk size {chunk_size}");
+            assert!(frames.buffer.is_empty());
+            assert_eq!(frames.read_offset, 0);
+        }
+    }
+
+    #[test]
+    fn form_encode_matches_url_crate() {
+        let every_ascii: String = (0u8..128).map(char::from).collect();
+        let audio = BASE64_STANDARD.encode((0..=255u8).cycle().take(5_000).collect::<Vec<_>>());
+        let cases: [&[(&str, &str)]; 7] = [
+            &[],
+            &[("count", "0")],
+            &[("", "")],
+            &[("a b", "c+d&e=f"), ("", "x"), ("y", "")],
+            &[("k\u{e9}y", "h\u{e9}llo \u{1f600} \u{4e16}\u{754c}"), ("\u{1f600}", "a\u{e9}")],
+            &[("ascii", &every_ascii)],
+            &[("count", "1"), ("ofs", "3"), ("req0___data__", &audio)],
+        ];
+        for pairs in cases {
+            let expected = url::form_urlencoded::Serializer::new(String::new())
+                .extend_pairs(pairs)
+                .finish();
+            assert_eq!(GoogleSpeechSession::form_encode(pairs), expected);
+        }
     }
 }

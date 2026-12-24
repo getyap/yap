@@ -26,12 +26,16 @@ use wayland_protocols_plasma::keystate::client::org_kde_kwin_keystate::{
     self, OrgKdeKwinKeystate,
 };
 
+use crate::backend::atspi::FocusWatcher;
 use crate::backend::{clipboard, desktop};
 use crate::config;
+use yap_core::text_context;
 
 const XK_CONTROL_L: i32 = 0xffe3;
 const XK_V: i32 = 0x0076;
 const MODIFIERS_WAIT: Duration = Duration::from_secs(10);
+/// Long enough for any responsive app, and too short to notice.
+const CONTEXT_WAIT: Duration = Duration::from_millis(80);
 
 /// Set once the compositor turns out not to offer keystate v5, so later pastes skip asking.
 static NO_KEYSTATE: AtomicBool = AtomicBool::new(false);
@@ -57,9 +61,10 @@ impl Paster {
         self.keyboard.is_some()
     }
 
-    /// Pastes `text` into the focused window, preserving the user's clipboard.
+    /// Pastes `text` into the focused window, preserving the user's clipboard. With `context`, fits
+    /// its spacing and capitalization to the text already there.
     /// Returns `true` if an app accepted the pasted text, `false` if nothing took it.
-    pub async fn paste(&mut self, text: &str) -> Result<bool> {
+    pub async fn paste(&mut self, text: &str, context: Option<&FocusWatcher>) -> Result<bool> {
         if !NO_KEYSTATE.load(Ordering::Relaxed) {
             match tokio::task::spawn_blocking(|| modifiers_released(MODIFIERS_WAIT)).await? {
                 Ok(true) => {}
@@ -73,8 +78,19 @@ impl Paster {
             }
         }
 
+        let around = match context {
+            Some(focus) => focus.read_surrounding_text(CONTEXT_WAIT).await,
+            None => None,
+        };
+        let text = &match around {
+            Some((before, after)) => {
+                text_context::format(text, before.as_deref(), after.as_deref())
+            }
+            None => text.to_owned(),
+        };
+
         let lease = tokio::task::spawn_blocking({
-            let text = text.to_owned();
+            let text = text.clone();
             move || clipboard::lend(&text)
         })
         .await?;
@@ -169,6 +185,26 @@ fn virtual_keyboard() -> std::io::Result<VirtualDevice> {
         .name("yap virtual keyboard")
         .with_keys(&keys)?
         .build()
+}
+
+/// Whether this user may create virtual keyboards. Doesn't create one.
+pub fn can_use_uinput() -> bool {
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/uinput")
+        .is_ok()
+}
+
+/// Whether the desktop lets apps ask for permission to press keys.
+pub async fn has_portal() -> bool {
+    let connecting = async {
+        let portal = RemoteDesktop::new().await?;
+        portal.available_device_types().await
+    };
+    tokio::time::timeout(Duration::from_secs(2), connecting)
+        .await
+        .is_ok_and(|types| types.is_ok_and(|types| types.contains(DeviceType::Keyboard)))
 }
 
 async fn uinput_paste(keyboard: &mut VirtualDevice) -> Result<()> {

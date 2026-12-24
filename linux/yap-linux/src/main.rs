@@ -4,11 +4,14 @@ mod control;
 mod updater;
 mod window;
 
+use std::collections::VecDeque;
 use std::future::Future;
+use std::path::Path;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
+use std::time::Duration;
 
 use anyhow::Result;
 use ksni::TrayMethods;
@@ -17,7 +20,9 @@ use yap_core::audio_utils;
 use yap_core::google_speech::GoogleSpeechSession;
 use yap_core::history::HistoryStore;
 use yap_core::hud_render::{HudFailure, NoticeIcon};
+use yap_core::local_asr::{self, TranscriptionModelId, TranscriptionPlan};
 
+use backend::atspi::FocusWatcher;
 use backend::audio::{self, AudioInputDevice, MediaMuter, Recording};
 use backend::hud::Hud;
 use backend::paste::Paster;
@@ -25,15 +30,19 @@ use backend::shortcut::{self, Bindings, Shortcut};
 use backend::{DesktopEnv, desktop};
 use config::{APP_ID, LinuxConfig, ShortcutMode, VERSION};
 
-const USAGE: &str = "usage: yap [--toggle | --window [history|settings|about] | --version]
+const USAGE: &str = "usage: yap [--toggle | --window [history|models|settings|about|onboarding] | --version]
 
 With no options, starts the Yap background daemon (tray icon, HUD, global shortcuts).
   --toggle                      Start or stop recording in the running Yap daemon.
-  --window [history|settings|about]
+  --window [history|models|settings|about|onboarding]
                                 Open or focus the Yap window on the chosen page.
   --version                     Print version information.";
 
 const TRAY_ICON_SIZE: u32 = 64;
+/// Lets the start chime finish before output is muted, as on macOS and Windows.
+const CHIME_BEFORE_MUTE: Duration = Duration::from_millis(80);
+/// Keeps the update check out of the way of login.
+const UPDATE_CHECK_DELAY: Duration = Duration::from_secs(6);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
@@ -48,9 +57,66 @@ pub enum Event {
     Dismiss,
     ReloadConfig,
     RefreshDevices,
+    /// A microphone was plugged in or out, or another one became the default.
+    DevicesChanged,
+    UpdateAvailable(String),
+    FinishOnboarding {
+        /// Show how to dictate, unless the user went on to Settings.
+        announce: bool,
+    },
     SelectMic(Option<String>),
     SetShortcutMode(ShortcutMode),
     Quit,
+}
+
+impl Event {
+    /// Whether this only makes sense at the moment it happens, unlike a changed setting.
+    fn is_command(&self) -> bool {
+        matches!(
+            self,
+            Self::Toggle
+                | Self::StartHold
+                | Self::StopHold
+                | Self::StopHud
+                | Self::ToggleHandsFree
+                | Self::Retry
+                | Self::PasteLast
+                | Self::CopyLast
+                | Self::Dismiss
+        )
+    }
+}
+
+/// Events for the main loop. While it transcribes or pastes, commands are dropped and everything
+/// else waits.
+struct Inbox {
+    events: mpsc::UnboundedReceiver<Event>,
+    waiting: VecDeque<Event>,
+}
+
+impl Inbox {
+    async fn next(&mut self) -> Option<Event> {
+        match self.waiting.pop_front() {
+            Some(event) => Some(event),
+            None => self.events.recv().await,
+        }
+    }
+
+    fn put_off(&mut self, event: Event) {
+        if !event.is_command() {
+            self.waiting.push_back(event);
+        }
+    }
+
+    /// Drops the commands received so far. Returns whether Yap should quit.
+    fn drain(&mut self) -> bool {
+        let mut quit = false;
+        while let Ok(event) = self.events.try_recv() {
+            quit |= event == Event::Quit;
+            self.put_off(event);
+        }
+        quit
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -338,10 +404,16 @@ fn tray_icon() -> ksni::Icon {
 struct Ui {
     tray: ksni::Handle<YapTray>,
     hud: Hud,
+    hud_visible: tokio::sync::watch::Receiver<bool>,
+    state: State,
+    /// The last thing shown was a transcript to copy, which a notice must not replace.
+    offering: bool,
 }
 
 impl Ui {
     async fn set(&mut self, state: State) {
+        self.state = state;
+        self.offering = false;
         self.tray.update(|t| t.state = state).await;
         match state {
             State::Recording { hands_free } => self.hud.show_recording(hands_free),
@@ -352,6 +424,8 @@ impl Ui {
     }
 
     async fn offer(&mut self, text: &str) {
+        self.state = State::Idle;
+        self.offering = true;
         self.tray.update(|t| t.state = State::Idle).await;
         if self.hud.is_available() {
             self.hud.offer(text);
@@ -367,6 +441,16 @@ impl Ui {
         }
     }
 
+    /// Whether the HUD shows nothing at all.
+    fn is_hidden(&self) -> bool {
+        !*self.hud_visible.borrow()
+    }
+
+    /// Whether a notice would not get in the way of a dictation or its result.
+    fn can_interrupt(&self) -> bool {
+        matches!(self.state, State::Idle) && (self.is_hidden() || !self.offering)
+    }
+
     fn notice(&self, text: impl Into<String>, icon: NoticeIcon) {
         let text = text.into();
         if self.hud.is_available() {
@@ -379,38 +463,111 @@ impl Ui {
 
 struct ActiveRecording {
     recording: Recording,
-    session: GoogleSpeechSession,
+    /// Streams to Yap Cloud. `None` when an on-device model transcribes.
+    session: Option<GoogleSpeechSession>,
+    plan: TranscriptionPlan,
     hands_free: bool,
 }
 
+impl ActiveRecording {
+    fn cancel_session(&self) {
+        if let Some(session) = &self.session {
+            session.cancel();
+        }
+    }
+}
+
+type Samples = Arc<Vec<i16>>;
+
+fn transcription_plan(cfg: &LinuxConfig, data_dir: &Path) -> TranscriptionPlan {
+    TranscriptionPlan::resolve(
+        cfg.transcription_model,
+        cfg.offline_fallback_enabled,
+        cfg.fallback_model,
+        |model| local_asr::is_downloaded(data_dir, model),
+    )
+}
+
+fn not_downloaded(model: TranscriptionModelId) -> String {
+    format!(
+        "{} isn't downloaded. Download it or choose another model in Yap → Models.",
+        model.name()
+    )
+}
+
+/// Stopping early leaves the model to finish in the background, as it can't be interrupted.
+async fn transcribe_on_device(
+    data_dir: &Path,
+    model: TranscriptionModelId,
+    samples: &Samples,
+) -> Result<String> {
+    let (dir, samples) = (data_dir.to_owned(), Arc::clone(samples));
+    Ok(tokio::task::spawn_blocking(move || {
+        local_asr::transcribe_samples(&dir, model, &samples)
+    })
+    .await??)
+}
+
 async fn transcribe(
-    session: GoogleSpeechSession,
-    samples: &[i16],
+    data_dir: &Path,
+    session: Option<GoogleSpeechSession>,
+    plan: TranscriptionPlan,
+    samples: &Samples,
     check_speech: bool,
     cleanup: bool,
 ) -> Result<Option<String>> {
     if check_speech && !audio_utils::has_speech(samples, HistoryStore::SAMPLE_RATE as usize) {
-        session.cancel();
         return Ok(None);
     }
-    let text = session.finish().await?;
+    let (text, model) = match session {
+        Some(session) => match (session.finish().await, plan.fallback) {
+            (Ok(text), _) => (text, plan.primary),
+            (Err(e), Some(fallback)) => {
+                config::log_line(&format!("{} failed ({e}), using {fallback}", plan.primary));
+                (transcribe_on_device(data_dir, fallback, samples).await?, fallback)
+            }
+            (Err(e), None) => return Err(e.into()),
+        },
+        // Never falls back to the cloud: the user chose to keep audio on this computer.
+        None => (
+            transcribe_on_device(data_dir, plan.primary, samples).await?,
+            plan.primary,
+        ),
+    };
     let trimmed = text.trim().to_string();
-    if trimmed.is_empty() { return Ok(None); }
-    if cleanup {
-        if let Ok(dir) = config::data_dir() {
-            return Ok(Some(yap_core::cleanup::clean(dir, trimmed).await));
-        }
+    if trimmed.is_empty() {
+        return Ok(None);
     }
-    Ok(Some(trimmed))
+    Ok(Some(if cleanup {
+        clean_up(data_dir, trimmed, model).await
+    } else {
+        trimmed
+    }))
+}
+
+/// Returns `text` as it is if the cleanup model isn't installed, fails, or takes too long.
+async fn clean_up(data_dir: &Path, text: String, model: TranscriptionModelId) -> String {
+    if !yap_core::cleanup::installed(data_dir) {
+        return text;
+    }
+    let (dir, raw) = (data_dir.to_owned(), text.clone());
+    let work = tokio::task::spawn_blocking(move || {
+        yap_core::cleanup::clean_for(&dir, &raw, model.cleanup_asr())
+    });
+    match tokio::time::timeout(Duration::from_secs(10), work).await {
+        Ok(Ok(cleaned)) => cleaned,
+        _ => text,
+    }
 }
 
 async fn settle(
     ui: &mut Ui,
     paster: &mut Paster,
+    context: Option<&FocusWatcher>,
     last: &mut Option<String>,
     result: Result<Option<String>>,
-    samples: Vec<i16>,
-) -> Option<Vec<i16>> {
+    samples: Samples,
+) -> Option<Samples> {
     let (why, problem) = match result {
         Ok(Some(text)) => {
             ui.tray.update(|t| t.has_last = true).await;
@@ -422,7 +579,7 @@ async fn settle(
                     }
                 });
             }
-            deliver(ui, paster, &text).await;
+            deliver(ui, paster, context, &text).await;
             *last = Some(text);
             return None;
         }
@@ -437,7 +594,7 @@ async fn settle(
     Some(samples)
 }
 
-async fn cancel(ui: &mut Ui, samples: Vec<i16>) -> Option<Vec<i16>> {
+async fn cancel(ui: &mut Ui, samples: Samples) -> Option<Samples> {
     config::log_line("dictation cancelled");
     ui.set(State::Failed {
         why: HudFailure::Cancelled,
@@ -448,25 +605,31 @@ async fn cancel(ui: &mut Ui, samples: Vec<i16>) -> Option<Vec<i16>> {
 
 async fn unless_dismissed<T>(
     work: impl Future<Output = T>,
-    events: &mut mpsc::UnboundedReceiver<Event>,
+    inbox: &mut Inbox,
     quit: &mut bool,
 ) -> Option<T> {
     tokio::pin!(work);
     loop {
         tokio::select! {
             done = &mut work => return Some(done),
-            event = events.recv() => match event {
+            event = inbox.events.recv() => match event {
                 Some(Event::Dismiss) => return None,
                 Some(Event::Quit) => *quit = true,
-                Some(_) => {}
+                Some(event) => inbox.put_off(event),
                 None => return Some(work.await),
             },
         }
     }
 }
 
-async fn deliver(ui: &mut Ui, paster: &mut Paster, text: &str) {
-    match paster.paste(text).await {
+/// `context` only affects what is pasted. History, Paste Last and the copy card keep `text` as it is.
+async fn deliver(
+    ui: &mut Ui,
+    paster: &mut Paster,
+    context: Option<&FocusWatcher>,
+    text: &str,
+) {
+    match paster.paste(text, context).await {
         Ok(true) => ui.set(State::Idle).await,
         Ok(false) => ui.offer(text).await,
         Err(e) => {
@@ -474,14 +637,6 @@ async fn deliver(ui: &mut Ui, paster: &mut Paster, text: &str) {
             ui.offer(text).await;
         }
     }
-}
-
-fn drain(events: &mut mpsc::UnboundedReceiver<Event>) -> bool {
-    let mut quit = false;
-    while let Ok(event) = events.try_recv() {
-        quit |= event == Event::Quit;
-    }
-    quit
 }
 
 fn main() -> Result<()> {
@@ -524,14 +679,22 @@ async fn run_daemon() -> Result<()> {
     }
 
     let mut cfg = config::load();
+    let data_dir = config::data_dir()?;
     let toggle_mode = Arc::new(AtomicBool::new(cfg.shortcut_mode.is_toggle()));
-    let (events_tx, mut events) = mpsc::unbounded_channel();
+    let (events_tx, events) = mpsc::unbounded_channel();
+    let mut inbox = Inbox {
+        events,
+        waiting: VecDeque::new(),
+    };
     let (bindings_tx, mut bindings_rx) = tokio::sync::watch::channel(Bindings::default());
-    let _control = control::serve(events_tx.clone(), bindings_rx.clone()).await?;
+    let rebinder = shortcut::RebinderSlot::default();
+    let _control =
+        control::serve(events_tx.clone(), bindings_rx.clone(), rebinder.clone()).await?;
 
     let devices = tokio::task::spawn_blocking(audio::list_input_devices)
         .await
         .unwrap_or_default();
+    let mut active_mic = mic_id(&devices, &cfg);
 
     let tray = YapTray {
         state: State::Idle,
@@ -544,9 +707,13 @@ async fn run_daemon() -> Result<()> {
         selected_mic_id: cfg.selected_mic_id.clone(),
     };
     let tray = tray.assume_sni_available(true).spawn().await?;
+    let hud = Hud::spawn(events_tx.clone());
     let mut ui = Ui {
         tray,
-        hud: Hud::spawn(events_tx.clone()),
+        hud_visible: hud.visibility(),
+        hud,
+        state: State::Idle,
+        offering: false,
     };
 
     for kind in [
@@ -561,6 +728,7 @@ async fn run_daemon() -> Result<()> {
         });
     }
 
+    let bindings_shown = bindings_rx.clone();
     tokio::spawn({
         let tray = ui.tray.clone();
         async move {
@@ -577,6 +745,7 @@ async fn run_daemon() -> Result<()> {
         ui.hud.visibility(),
         bindings_tx,
         toggle_mode.clone(),
+        rebinder,
     )
     .await
     {
@@ -588,7 +757,8 @@ async fn run_daemon() -> Result<()> {
         }
         Err(e) => {
             config::log_line(&format!("global shortcut unavailable: {e:#}"));
-            if told_marker.as_ref().is_ok_and(|m| !m.exists()) {
+            // Setup explains this better.
+            if cfg.has_completed_onboarding && told_marker.as_ref().is_ok_and(|m| !m.exists()) {
                 desktop::notify(
                     "Yap: global shortcut unavailable",
                     &format!(
@@ -615,9 +785,10 @@ async fn run_daemon() -> Result<()> {
             "XDG RemoteDesktop portal"
         }
     ));
-    let mut muter = MediaMuter::new();
+    let muter = MediaMuter::default();
+    let mut context = cfg.smart_context_formatting.then(FocusWatcher::spawn);
     let mut active: Option<ActiveRecording> = None;
-    let mut failed: Option<Vec<i16>> = None;
+    let mut failed: Option<Samples> = None;
 
     let mut last: Option<String> = config::history_dir()
         .ok()
@@ -625,49 +796,104 @@ async fn run_daemon() -> Result<()> {
         .map(|entry| entry.text);
     ui.tray.update(|t| t.has_last = last.is_some()).await;
 
-    let mut quit = drain(&mut events);
+    tokio::spawn({
+        let events = events_tx.clone();
+        async move {
+            audio::watch_devices(|| events.send(Event::DevicesChanged).is_ok()).await;
+        }
+    });
+    tokio::spawn({
+        let events = events_tx.clone();
+        async move {
+            // Once per start, so that an idle Yap has no timer.
+            tokio::time::sleep(UPDATE_CHECK_DELAY).await;
+            if let Ok(updater::UpdateCheckResult::Available(release)) =
+                updater::check_for_updates().await
+            {
+                let _ = events.send(Event::UpdateAvailable(release.version));
+            }
+        }
+    });
+
+    let mut quit = inbox.drain();
+    if !quit && !cfg.has_completed_onboarding {
+        window::open("onboarding");
+    }
 
     while !quit {
-        let Some(event) = events.recv().await else {
+        let Some(event) = inbox.next().await else {
             break;
         };
 
         match (event, active.take()) {
             (Event::Quit, cur) => {
                 if let Some(rec) = cur {
-                    rec.session.cancel();
+                    rec.cancel_session();
                 }
                 muter.restore();
                 quit = true;
             }
             (Event::ReloadConfig, cur) => {
                 active = cur;
-                cfg = config::load();
-                if !cfg.cleanup_enabled { yap_core::cleanup::unload(); }
+                let old = std::mem::replace(&mut cfg, config::load());
+                if !cfg.cleanup_enabled {
+                    yap_core::cleanup::unload();
+                }
+                // Also after deleting the model, which makes the window choose another one.
+                if old.transcription_model != cfg.transcription_model
+                    || old.fallback_model != cfg.fallback_model
+                {
+                    local_asr::unload();
+                }
+                if old.smart_context_formatting != cfg.smart_context_formatting {
+                    context = cfg.smart_context_formatting.then(FocusWatcher::spawn);
+                }
                 toggle_mode.store(cfg.shortcut_mode.is_toggle(), Ordering::Relaxed);
-                let sel = cfg.selected_mic_id.clone();
-                let devs = tokio::task::spawn_blocking(audio::list_input_devices)
-                    .await
-                    .unwrap_or_default();
-                ui.tray
-                    .update(move |t| {
-                        t.selected_mic_id = sel;
-                        t.devices = devs;
-                    })
-                    .await;
+                let devs = refresh_devices(&ui, &cfg).await;
+                active_mic = mic_id(&devs, &cfg);
             }
             (Event::RefreshDevices, cur) => {
                 active = cur;
-                let devs = tokio::task::spawn_blocking(audio::list_input_devices)
-                    .await
-                    .unwrap_or_default();
-                ui.tray.update(move |t| t.devices = devs).await;
+                let devs = refresh_devices(&ui, &cfg).await;
+                active_mic = mic_id(&devs, &cfg);
+            }
+            (Event::DevicesChanged, cur) => {
+                active = cur;
+                let devs = refresh_devices(&ui, &cfg).await;
+                let mic = audio::active_device(&devs, cfg.selected_mic_id.as_deref());
+                let changed = active_mic.as_deref() != mic.map(|mic| mic.id.as_str());
+                if let Some(mic) = mic.filter(|_| changed && ui.can_interrupt()) {
+                    ui.notice(format!("Using {}", mic.name), NoticeIcon::Mic);
+                }
+                active_mic = mic.map(|mic| mic.id.clone());
+            }
+            (Event::UpdateAvailable(version), cur) => {
+                active = cur;
+                // About offers the update either way.
+                if ui.can_interrupt() && ui.is_hidden() && !window::is_open().await {
+                    let what = if updater::can_install(&updater::install_mode()) {
+                        "open About to install"
+                    } else {
+                        "see About"
+                    };
+                    ui.notice(
+                        format!("Update v{version} available — {what}"),
+                        NoticeIcon::Check,
+                    );
+                }
+            }
+            (Event::FinishOnboarding { announce }, cur) => {
+                active = cur;
+                cfg.has_completed_onboarding = true;
+                if announce && ui.can_interrupt() {
+                    ui.notice(ready_notice(&bindings_shown.borrow(), &cfg), NoticeIcon::Check);
+                }
             }
             (Event::SetShortcutMode(mode), cur) => {
                 active = cur;
                 cfg.shortcut_mode = mode;
                 toggle_mode.store(mode.is_toggle(), Ordering::Relaxed);
-                if let Err(e) = config::save(&cfg) {
+                if let Err(e) = config::update(|saved| saved.shortcut_mode = mode) {
                     config::log_line(&format!("couldn't save shortcut mode: {e:#}"));
                 }
                 ui.tray.update(|_| {}).await;
@@ -675,25 +901,25 @@ async fn run_daemon() -> Result<()> {
             (Event::SelectMic(mic_id), cur) => {
                 active = cur;
                 cfg.selected_mic_id = mic_id.clone();
-                if let Err(e) = config::save(&cfg) {
+                if let Err(e) = config::update(|saved| saved.selected_mic_id = mic_id.clone()) {
                     config::log_line(&format!("couldn't save microphone: {e:#}"));
                 }
-                let sel = cfg.selected_mic_id.clone();
-                ui.tray.update(move |t| t.selected_mic_id = sel).await;
+                let devs = refresh_devices(&ui, &cfg).await;
+                active_mic = self::mic_id(&devs, &cfg);
                 let label = match mic_id.as_deref() {
-                    Some(id) => audio::active_mic_label(Some(id))
-                        .unwrap_or_else(|| "Selected microphone".to_string()),
+                    Some(id) => audio::active_device(&devs, Some(id))
+                        .map_or_else(|| "Selected microphone".to_string(), |d| d.name.clone()),
                     None => "System Default".to_string(),
                 };
                 ui.notice(format!("Using {label}"), NoticeIcon::Mic);
             }
             (Event::StartHold, None) => {
                 failed = None;
-                active = start_dictation(&mut ui, &mut muter, &cfg, false).await;
+                active = start_dictation(&mut ui, &muter, &cfg, &data_dir, false).await;
             }
             (Event::Toggle | Event::ToggleHandsFree, None) => {
                 failed = None;
-                active = start_dictation(&mut ui, &mut muter, &cfg, true).await;
+                active = start_dictation(&mut ui, &muter, &cfg, &data_dir, true).await;
             }
             // Pressing hands-free while holding locks the session into hands-free mode!
             (Event::ToggleHandsFree, Some(mut rec)) if !rec.hands_free => {
@@ -707,10 +933,34 @@ async fn run_daemon() -> Result<()> {
             }
             // Pressing Push-to-Talk while already in Hands-Free finishes dictation (matching macOS/Windows).
             (Event::StartHold, Some(rec)) if rec.hands_free => {
-                failed = finish_dictation(&mut ui, &mut muter, &mut paster, &mut last, &cfg, rec, &mut events, &mut quit).await;
+                failed = finish_dictation(
+                    &mut ui,
+                    &muter,
+                    &mut paster,
+                    context.as_ref(),
+                    &mut last,
+                    &cfg,
+                    &data_dir,
+                    rec,
+                    &mut inbox,
+                    &mut quit,
+                )
+                .await;
             }
             (Event::Toggle | Event::ToggleHandsFree | Event::StopHold | Event::StopHud, Some(rec)) => {
-                failed = finish_dictation(&mut ui, &mut muter, &mut paster, &mut last, &cfg, rec, &mut events, &mut quit).await;
+                failed = finish_dictation(
+                    &mut ui,
+                    &muter,
+                    &mut paster,
+                    context.as_ref(),
+                    &mut last,
+                    &cfg,
+                    &data_dir,
+                    rec,
+                    &mut inbox,
+                    &mut quit,
+                )
+                .await;
             }
             (Event::StartHold | Event::Retry | Event::PasteLast, Some(rec)) => {
                 active = Some(rec);
@@ -721,10 +971,10 @@ async fn run_daemon() -> Result<()> {
                 ui.set(State::Idle).await;
             }
             (Event::Dismiss, Some(rec)) => {
-                rec.session.cancel();
+                rec.cancel_session();
                 muter.restore();
                 match rec.recording.stop().await {
-                    Ok(samples) => failed = cancel(&mut ui, samples).await,
+                    Ok(samples) => failed = cancel(&mut ui, Arc::new(samples)).await,
                     Err(e) => {
                         config::log_line(&format!("cancel stop failed: {e:#}"));
                         ui.set(State::Idle).await;
@@ -735,8 +985,8 @@ async fn run_daemon() -> Result<()> {
                 let Some(text) = last.clone() else {
                     continue;
                 };
-                deliver(&mut ui, &mut paster, &text).await;
-                quit |= drain(&mut events);
+                deliver(&mut ui, &mut paster, context.as_ref(), &text).await;
+                quit |= inbox.drain();
             }
             (Event::CopyLast, cur) => {
                 active = cur;
@@ -750,14 +1000,32 @@ async fn run_daemon() -> Result<()> {
                 let Some(samples) = failed.take() else {
                     continue;
                 };
+                let plan = transcription_plan(&cfg, &data_dir);
+                if let Some(model) = plan.missing_primary {
+                    // Keeps the recording, so that Retry works once this is sorted out.
+                    config::log_line(&not_downloaded(model));
+                    desktop::notify("Couldn't transcribe", &not_downloaded(model));
+                    ui.set(State::Failed {
+                        why: HudFailure::Error,
+                    })
+                    .await;
+                    failed = Some(samples);
+                    continue;
+                }
                 ui.set(State::Transcribing).await;
-                let session = GoogleSpeechSession::replay(&samples);
-                let work = transcribe(session, &samples, false, cfg.cleanup_enabled);
-                failed = match unless_dismissed(work, &mut events, &mut quit).await {
-                    Some(result) => settle(&mut ui, &mut paster, &mut last, result, samples).await,
+                let session = plan
+                    .uses_cloud()
+                    .then(|| GoogleSpeechSession::replay(&samples));
+                let work =
+                    transcribe(&data_dir, session, plan, &samples, false, cfg.cleanup_enabled);
+                failed = match unless_dismissed(work, &mut inbox, &mut quit).await {
+                    Some(result) => {
+                        let context = context.as_ref();
+                        settle(&mut ui, &mut paster, context, &mut last, result, samples).await
+                    }
                     None => cancel(&mut ui, samples).await,
                 };
-                quit |= drain(&mut events);
+                quit |= inbox.drain();
             }
         }
     }
@@ -770,33 +1038,86 @@ async fn run_daemon() -> Result<()> {
     Ok(())
 }
 
+/// Lists the microphones again and shows them in the tray menu.
+async fn refresh_devices(ui: &Ui, cfg: &LinuxConfig) -> Vec<AudioInputDevice> {
+    let devices = tokio::task::spawn_blocking(audio::list_input_devices)
+        .await
+        .unwrap_or_default();
+    let (shown, selected) = (devices.clone(), cfg.selected_mic_id.clone());
+    ui.tray
+        .update(move |t| {
+            t.selected_mic_id = selected;
+            t.devices = shown;
+        })
+        .await;
+    devices
+}
+
+fn mic_id(devices: &[AudioInputDevice], cfg: &LinuxConfig) -> Option<String> {
+    audio::active_device(devices, cfg.selected_mic_id.as_deref()).map(|mic| mic.id.clone())
+}
+
+fn ready_notice(bindings: &Bindings, cfg: &LinuxConfig) -> String {
+    let keys = shortcut::label(&bindings.push_to_talk);
+    match (keys, shortcut::label(&bindings.hands_free)) {
+        (Some(keys), _) if cfg.shortcut_mode.is_toggle() => format!("Ready — press {keys} anywhere"),
+        (Some(keys), _) => format!("Ready — hold {keys} anywhere"),
+        (None, Some(keys)) => format!("Ready — press {keys} anywhere"),
+        (None, None) => "Ready — use the tray icon or yap --toggle".into(),
+    }
+}
+
 async fn start_dictation(
     ui: &mut Ui,
-    muter: &mut MediaMuter,
+    muter: &MediaMuter,
     cfg: &LinuxConfig,
+    data_dir: &Path,
     hands_free: bool,
 ) -> Option<ActiveRecording> {
+    let plan = transcription_plan(cfg, data_dir);
+    if let Some(model) = plan.missing_primary {
+        // Never upload instead: the user chose to keep audio on this computer.
+        config::log_line(&not_downloaded(model));
+        ui.set(State::Idle).await;
+        ui.notice(
+            "Model isn't downloaded — get it or switch in Models",
+            NoticeIcon::Mic,
+        );
+        return None;
+    }
+
     if cfg.sound_effects_enabled {
         audio::play_chime(true);
     }
-    muter.mute_if_enabled(cfg.mute_media_while_dictating);
+    if cfg.mute_media_while_dictating {
+        muter.mute_after(if cfg.sound_effects_enabled {
+            CHIME_BEFORE_MUTE
+        } else {
+            Duration::ZERO
+        });
+    }
 
-    let session = GoogleSpeechSession::new();
-    let audio_tx = session.audio_sender();
+    let session = plan.uses_cloud().then(GoogleSpeechSession::new);
+    let audio_tx = session.as_ref().map(GoogleSpeechSession::audio_sender);
     let hud = ui.hud.clone();
     match Recording::start(cfg.selected_mic_id.as_deref(), audio_tx, move |level| {
         hud.set_level(level)
     }) {
         Ok(recording) => {
+            // Loads the model while the user speaks. Does nothing for Yap Cloud.
+            local_asr::prewarm(data_dir, plan.primary);
             ui.set(State::Recording { hands_free }).await;
             Some(ActiveRecording {
                 recording,
                 session,
+                plan,
                 hands_free,
             })
         }
         Err(e) => {
-            session.cancel();
+            if let Some(session) = session {
+                session.cancel();
+            }
             muter.restore();
             config::log_line(&format!("couldn't start recording: {e:#}"));
             desktop::notify("Couldn't start recording", &format!("{e:#}"));
@@ -808,14 +1129,16 @@ async fn start_dictation(
 #[allow(clippy::too_many_arguments)]
 async fn finish_dictation(
     ui: &mut Ui,
-    muter: &mut MediaMuter,
+    muter: &MediaMuter,
     paster: &mut Paster,
+    context: Option<&FocusWatcher>,
     last: &mut Option<String>,
     cfg: &LinuxConfig,
+    data_dir: &Path,
     rec: ActiveRecording,
-    events: &mut mpsc::UnboundedReceiver<Event>,
+    inbox: &mut Inbox,
     quit: &mut bool,
-) -> Option<Vec<i16>> {
+) -> Option<Samples> {
     muter.restore();
     if cfg.sound_effects_enabled {
         audio::play_chime(false);
@@ -823,20 +1146,152 @@ async fn finish_dictation(
     ui.set(State::Transcribing).await;
     let failed = match rec.recording.stop().await {
         Ok(samples) => {
-            let work = transcribe(rec.session, &samples, true, cfg.cleanup_enabled);
-            match unless_dismissed(work, events, quit).await {
-                Some(result) => settle(ui, paster, last, result, samples).await,
+            let samples = Arc::new(samples);
+            let work = transcribe(
+                data_dir,
+                rec.session,
+                rec.plan,
+                &samples,
+                true,
+                cfg.cleanup_enabled,
+            );
+            match unless_dismissed(work, inbox, quit).await {
+                Some(result) => settle(ui, paster, context, last, result, samples).await,
                 None => cancel(ui, samples).await,
             }
         }
         Err(e) => {
-            rec.session.cancel();
+            // Dropping the session cancels it.
             config::log_line(&format!("recording failed: {e:#}"));
             desktop::notify("Recording failed", &format!("{e:#}"));
             ui.set(State::Idle).await;
             None
         }
     };
-    *quit |= drain(events);
+    *quit |= inbox.drain();
     failed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use TranscriptionModelId::{Cloud, CohereTranscribe2Nano, ParakeetV2, ParakeetV3};
+
+    /// Pretends that `models` are downloaded.
+    fn data_dir(name: &str, models: &[TranscriptionModelId]) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("yap-linux-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for &model in models {
+            let folder = local_asr::model_dir(&dir, model);
+            std::fs::create_dir_all(&folder).unwrap();
+            for file in local_asr::descriptor(model).unwrap().files {
+                std::fs::write(folder.join(file.filename), "x").unwrap();
+            }
+        }
+        dir
+    }
+
+    /// A session that fails like one without a network connection, without contacting anything.
+    fn offline_session() -> GoogleSpeechSession {
+        let nowhere = reqwest::Proxy::all("http://127.0.0.1:1").unwrap();
+        let client = reqwest::Client::builder().proxy(nowhere).build().unwrap();
+        GoogleSpeechSession::with_client(client)
+    }
+
+    #[test]
+    fn plan_follows_the_config_and_what_is_downloaded() {
+        let dir = data_dir("plan-test", &[ParakeetV3]);
+        let plan = |primary, enabled, fallback| {
+            let cfg = LinuxConfig {
+                transcription_model: primary,
+                offline_fallback_enabled: enabled,
+                fallback_model: fallback,
+                ..LinuxConfig::default()
+            };
+            transcription_plan(&cfg, &dir)
+        };
+        assert_eq!(plan(Cloud, true, Some(ParakeetV3)).fallback, Some(ParakeetV3));
+        assert_eq!(plan(Cloud, false, Some(ParakeetV3)).fallback, None);
+        assert_eq!(plan(Cloud, true, Some(ParakeetV2)).fallback, None, "not downloaded");
+        assert_eq!(plan(Cloud, true, None).fallback, None);
+
+        let local = plan(ParakeetV3, true, Some(ParakeetV3));
+        assert!(!local.uses_cloud() && local.fallback.is_none() && local.missing_primary.is_none());
+        let missing = plan(CohereTranscribe2Nano, true, Some(ParakeetV3));
+        assert_eq!(missing.missing_primary, Some(CohereTranscribe2Nano));
+        assert!(!missing.uses_cloud() && missing.fallback.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn without_a_fallback_a_network_error_is_reported() {
+        let plan = TranscriptionPlan::resolve(Cloud, true, None, |_| true);
+        let dir = data_dir("no-fallback-test", &[]);
+        let samples = Arc::new(vec![0; 16_000]);
+        let result =
+            transcribe(&dir, Some(offline_session()), plan, &samples, false, false).await;
+        assert!(result.is_err());
+    }
+
+    /// Runs a real model from `$YAP_ASR_TEST_DIR/models` on `$YAP_ASR_TEST_DIR/audio/jfk.wav`.
+    #[tokio::test]
+    async fn real_model_transcribes_offline() {
+        let Some(dir) = std::env::var_os("YAP_ASR_TEST_DIR").map(std::path::PathBuf::from) else {
+            return;
+        };
+        let wav = std::fs::read(dir.join("audio/jfk.wav")).unwrap();
+        let start = wav.windows(4).position(|tag| tag == b"data").unwrap() + 8;
+        let samples = Arc::new(audio_utils::pcm_le_bytes_to_i16(&wav[start..]));
+        let expected = "And so, my fellow Americans, ask not what your country can do for you, \
+                        ask what you can do for your country.";
+        let ready = |model| local_asr::is_downloaded(&dir, model);
+        let model = [CohereTranscribe2Nano, ParakeetV2, ParakeetV3]
+            .into_iter()
+            .find(|&model| ready(model))
+            .expect("a downloaded model");
+
+        // Yap Cloud can't be reached.
+        let plan = TranscriptionPlan::resolve(Cloud, true, Some(model), ready);
+        let text = transcribe(&dir, Some(offline_session()), plan, &samples, true, false).await;
+        assert_eq!(text.unwrap().as_deref(), Some(expected));
+
+        // The model is the user's choice.
+        let plan = TranscriptionPlan::resolve(model, true, None, ready);
+        let text = transcribe(&dir, None, plan, &samples, true, true).await;
+        assert_eq!(text.unwrap().as_deref(), Some(expected));
+        local_asr::unload();
+    }
+
+    #[test]
+    fn settings_wait_while_busy_but_commands_do_not() {
+        let (tx, events) = mpsc::unbounded_channel();
+        let mut inbox = Inbox {
+            events,
+            waiting: VecDeque::new(),
+        };
+        for event in [Event::Toggle, Event::ReloadConfig, Event::Retry, Event::DevicesChanged] {
+            tx.send(event).unwrap();
+        }
+        assert!(!inbox.drain());
+        assert_eq!(inbox.waiting, [Event::ReloadConfig, Event::DevicesChanged]);
+        tx.send(Event::Quit).unwrap();
+        assert!(inbox.drain());
+    }
+
+    #[test]
+    fn ready_notice_names_the_shortcut() {
+        let bindings = Bindings {
+            push_to_talk: vec![0x0400_0020],
+            hands_free: vec![0x0600_0020],
+            paste_last: Vec::new(),
+        };
+        let mut cfg = LinuxConfig::default();
+        assert_eq!(ready_notice(&bindings, &cfg), "Ready — hold Ctrl+Space anywhere");
+        cfg.shortcut_mode = ShortcutMode::Toggle;
+        assert_eq!(ready_notice(&bindings, &cfg), "Ready — press Ctrl+Space anywhere");
+        assert_eq!(
+            ready_notice(&Bindings::default(), &cfg),
+            "Ready — use the tray icon or yap --toggle"
+        );
+    }
 }

@@ -11,12 +11,13 @@
 
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use futures_util::StreamExt;
-use tokio::sync::{mpsc::UnboundedSender, watch};
+use tokio::sync::{OnceCell, mpsc::UnboundedSender, watch};
 use zbus::zvariant::OwnedObjectPath;
 
 use crate::Event;
@@ -63,6 +64,8 @@ const ACTIONS: [([&str; 4], i32); 3] = [
 ];
 
 const SET_PRESENT: u32 = 2;
+/// Uses the given keys instead of the ones KGlobalAccel remembers.
+const NO_AUTOLOADING: u32 = 4;
 const IS_DEFAULT: u32 = 8;
 
 #[zbus::proxy(
@@ -81,6 +84,9 @@ trait KGlobalAccel {
         keys: &[(Vec<i32>,)],
         flags: u32,
     ) -> zbus::Result<Vec<(Vec<i32>,)>>;
+
+    #[zbus(name = "globalShortcutAvailable")]
+    fn global_shortcut_available(&self, key: &(Vec<i32>,), component: &str) -> zbus::Result<bool>;
 
     #[zbus(name = "setInactive")]
     fn set_inactive(&self, action_id: &[&str]) -> zbus::Result<()>;
@@ -139,6 +145,137 @@ impl Bindings {
             _ => {}
         }
     }
+
+    fn get(&self, action: &str) -> &[i32] {
+        match action {
+            PUSH_TO_TALK => &self.push_to_talk,
+            HANDS_FREE => &self.hands_free,
+            PASTE_LAST => &self.paste_last,
+            _ => &[],
+        }
+    }
+}
+
+/// Changes shortcuts for the Settings page, on behalf of the D-Bus service.
+pub struct Rebinder {
+    accel: KGlobalAccelProxy<'static>,
+    bindings: watch::Sender<Bindings>,
+    /// Which `pause` call the shortcuts are paused for. 0 when they aren't.
+    pause: Arc<AtomicU64>,
+}
+
+/// Filled in once `Shortcut::register` succeeds, so never outside KDE Plasma.
+pub type RebinderSlot = Arc<OnceCell<Rebinder>>;
+
+/// Shortcuts come back by themselves after this long, in case the window that paused them is gone.
+const MAX_PAUSE: Duration = Duration::from_secs(20);
+
+impl Rebinder {
+    fn find(action: &str) -> Result<&'static ([&'static str; 4], i32)> {
+        ACTIONS
+            .iter()
+            .find(|(id, _)| id[1] == action)
+            .with_context(|| format!("unknown shortcut \"{action}\""))
+    }
+
+    /// Binds `keys` to `action` and returns the new label. Fails if something else uses them.
+    pub async fn set(&self, action: &str, keys: &[i32]) -> Result<String> {
+        let (id, _) = Self::find(action)?;
+        let label = label(keys).context("Yap can't use that key")?;
+        let bound = self.bindings.borrow().clone();
+        for (other, _) in &ACTIONS {
+            if other[1] != action && bound.get(other[1]) == keys {
+                bail!("{label} is already used for {}", other[3]);
+            }
+        }
+        let sequence = (keys.to_vec(),);
+        // KGlobalAccel also calls a key taken that Yap has already.
+        if bound.get(action) != keys
+            && !self
+                .accel
+                .global_shortcut_available(&sequence, COMPONENT)
+                .await?
+        {
+            bail!("{label} is already used by another app or by Plasma");
+        }
+        let effective = self
+            .accel
+            .set_shortcut_keys(id, &[sequence], SET_PRESENT | NO_AUTOLOADING)
+            .await?;
+        self.bindings.send_modify(|b| b.set(action, &effective));
+        if self.bindings.borrow().get(action) != keys {
+            bail!("KDE didn't accept {label}");
+        }
+        Ok(label)
+    }
+
+    pub async fn reset(&self, action: &str) -> Result<String> {
+        let (_, default) = Self::find(action)?;
+        self.set(action, &[*default]).await
+    }
+
+    /// Lets go of Yap's shortcuts so that Settings can see those keys, or takes them back.
+    pub async fn pause(&self, paused: bool) -> Result<()> {
+        static CALLS: AtomicU64 = AtomicU64::new(0);
+        let call = CALLS.fetch_add(1, Ordering::Relaxed) + 1;
+        if !paused {
+            if self.pause.swap(0, Ordering::Relaxed) != 0 {
+                resume(&self.accel).await?;
+            }
+            return Ok(());
+        }
+        self.pause.store(call, Ordering::Relaxed);
+        for (id, _) in ACTIONS {
+            self.accel.set_inactive(&id).await?;
+        }
+        let (accel, pause) = (self.accel.clone(), Arc::clone(&self.pause));
+        tokio::spawn(async move {
+            tokio::time::sleep(MAX_PAUSE).await;
+            if pause
+                .compare_exchange(call, 0, Ordering::Relaxed, Ordering::Relaxed)
+                .is_ok()
+            {
+                let _ = resume(&accel).await;
+            }
+        });
+        Ok(())
+    }
+}
+
+/// Activates Yap's shortcuts with the keys that KGlobalAccel remembers.
+async fn resume(accel: &KGlobalAccelProxy<'_>) -> zbus::Result<()> {
+    for (id, default) in ACTIONS {
+        accel
+            .set_shortcut_keys(&id, &[(vec![default],)], SET_PRESENT)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Turns a key press in the Settings page into the code that KGlobalAccel expects, or explains why
+/// it can't be a shortcut.
+pub fn key_code(key: i32, modifiers: i32) -> std::result::Result<i32, &'static str> {
+    const SHIFT: i32 = 0x0200_0000;
+    const CTRL_ALT_META: i32 = 0x0400_0000 | 0x0800_0000 | 0x1000_0000;
+    // Qt reports Shift+Tab as Backtab.
+    let key = if key == 0x0100_0002 { 0x0100_0001 } else { key };
+    let is_letter = char::from_u32(key as u32).is_some_and(char::is_alphabetic);
+    let is_function_key = (0x0100_0030..=0x0100_0052).contains(&key);
+    // Pause, Print, SysReq, Insert, and everything from Menu and Help to the media keys.
+    let is_spare_key = matches!(key, 0x0100_0006 | 0x0100_0008..=0x0100_000a)
+        || (0x0100_0055..=0x0100_00ff).contains(&key);
+    let mut modifiers = modifiers & (CTRL_ALT_META | SHIFT);
+    // KWin reports Shift+5 as "%", without Shift.
+    if !is_letter && key != 0x20 && key < 0x0100_0000 {
+        modifiers &= !SHIFT;
+    }
+    if key_name(key).is_none() {
+        return Err("Yap can't use that key");
+    }
+    if modifiers & CTRL_ALT_META == 0 && !is_function_key && !is_spare_key {
+        return Err("Add Ctrl, Alt or Meta, so that you can still type that key");
+    }
+    Ok(key | modifiers)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -167,6 +304,7 @@ impl Shortcut {
         mut hud_visible: watch::Receiver<bool>,
         bindings: watch::Sender<Bindings>,
         toggle_mode: Arc<AtomicBool>,
+        rebinder: RebinderSlot,
     ) -> Result<Self> {
         let conn = zbus::Connection::session().await?;
         if !is_kde(&conn).await {
@@ -188,6 +326,12 @@ impl Shortcut {
             bound.set(id[1], &effective);
         }
         bindings.send_replace(bound);
+
+        let _ = rebinder.set(Rebinder {
+            accel: accel.clone(),
+            bindings: bindings.clone(),
+            pause: Arc::default(),
+        });
 
         let mut rebound = accel.receive_your_shortcuts_changed().await?;
         let rebind_task = tokio::spawn(async move {
@@ -456,6 +600,29 @@ fn key_name(key: i32) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn captured_keys_become_global_shortcuts() {
+        const CTRL: i32 = 0x0400_0000;
+        const SHIFT: i32 = 0x0200_0000;
+        const KEYPAD: i32 = 0x2000_0000;
+        let captured = |key, modifiers| key_code(key, modifiers).ok().and_then(|k| label(&[k]));
+        assert_eq!(key_code(0x20, CTRL), Ok(CTRL_SPACE));
+        assert_eq!(key_code(0x20, CTRL | SHIFT), Ok(CTRL_SHIFT_SPACE));
+        assert_eq!(captured(0x4b, CTRL | SHIFT).as_deref(), Some("Ctrl+Shift+K"));
+        // Ctrl+Shift+5 on a US keyboard.
+        assert_eq!(key_code(0x25, CTRL | SHIFT), Ok(CTRL | 0x25));
+        assert_eq!(captured(0x0100_0002, CTRL | SHIFT).as_deref(), Some("Ctrl+Shift+Tab"));
+        assert_eq!(captured(0x0100_0038, 0).as_deref(), Some("F9"));
+        assert_eq!(captured(0x0100_0008, 0).as_deref(), Some("Pause"));
+        assert_eq!(key_code(0x35, CTRL | KEYPAD), Ok(CTRL | 0x35));
+        // Keys needed for typing or moving around.
+        for key in [0x20, 0x41, 0x0100_0004, 0x0100_0012, 0x0100_0001] {
+            assert!(key_code(key, SHIFT).is_err(), "{key:#x}");
+        }
+        // Only modifiers so far.
+        assert!(key_code(0x0100_0021, CTRL).is_err());
+    }
 
     #[test]
     fn names_default_shortcuts() {

@@ -1,16 +1,18 @@
 //! PipeWire / PulseAudio audio backend:
 //! - Live 16 kHz mono s16le capture via `pw-record` (with optional pinned microphone `--target`)
 //! - Microphone enumeration via `pactl list sources`
+//! - Microphone hot-plug events via `pactl subscribe`
 //! - Auto-mute system audio output while dictating (`MediaMuter`)
 //! - Subtle start/stop chimes via `yap_core::sound_synth` + `pw-play`
 
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::task::JoinHandle;
 use yap_core::audio_utils;
@@ -33,7 +35,7 @@ pub struct AudioInputDevice {
     pub is_default: bool,
 }
 
-/// Active PipeWire microphone recording streaming PCM directly into Google Speech.
+/// Active PipeWire microphone recording.
 pub struct Recording {
     child: Child,
     reader: JoinHandle<std::io::Result<Vec<u8>>>,
@@ -41,10 +43,10 @@ pub struct Recording {
 
 impl Recording {
     /// Starts recording 16 kHz mono s16le PCM.
-    /// Streams raw PCM chunks to `audio` as they arrive and emits meter levels (`0.0..=1.0`) to `on_level`.
+    /// Streams raw PCM chunks to `audio`, if there is one, as they arrive and emits meter levels (`0.0..=1.0`) to `on_level`.
     pub fn start(
         selected_mic_id: Option<&str>,
-        audio: AudioSender,
+        audio: Option<AudioSender>,
         on_level: impl Fn(f32) + Send + 'static,
     ) -> Result<Self> {
         let mut cmd = Command::new("stdbuf");
@@ -78,7 +80,9 @@ impl Recording {
                 if end > metered {
                     let chunk = &pcm[metered..end];
                     on_level(audio_utils::level_le_bytes(chunk));
-                    audio.send(chunk.to_vec());
+                    if let Some(audio) = &audio {
+                        audio.send(chunk.to_vec());
+                    }
                     metered = end;
                 }
             }
@@ -188,49 +192,146 @@ fn parse_pactl_sources(output: &str, default_source: Option<&str>) -> Vec<AudioI
     devices
 }
 
-/// Resolves the friendly name of the currently effective microphone (pinned or system default).
-pub fn active_mic_label(selected_mic_id: Option<&str>) -> Option<String> {
-    let devices = list_input_devices();
-    if let Some(id) = selected_mic_id {
-        if let Some(dev) = devices.iter().find(|d| d.id == id) {
-            return Some(dev.name.clone());
-        }
-    }
+/// The microphone that records right now: the pinned one while it is plugged in, else the default.
+pub fn active_device<'a>(
+    devices: &'a [AudioInputDevice],
+    selected_mic_id: Option<&str>,
+) -> Option<&'a AudioInputDevice> {
     devices
         .iter()
-        .find(|d| d.is_default)
+        .find(|d| Some(d.id.as_str()) == selected_mic_id)
+        .or_else(|| devices.iter().find(|d| d.is_default))
         .or_else(|| devices.first())
-        .map(|d| d.name.clone())
+}
+
+/// How long to wait for more events, since plugging in one headset causes several.
+const DEVICE_DEBOUNCE: Duration = Duration::from_millis(250);
+
+/// Calls `on_change` after microphones come, go, or the default changes, until it returns `false`.
+/// `pactl` sleeps until PipeWire has something to say, so an idle Yap does nothing here.
+pub async fn watch_devices(on_change: impl Fn() -> bool) {
+    let mut failures = 0u32;
+    loop {
+        let started = Instant::now();
+        match subscribe(&on_change).await {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(e) => {
+                config::log_line(&format!("can't watch for microphones: {e:#}"));
+                return;
+            }
+        }
+        // The sound server restarted, which takes a moment. Give up if it keeps failing.
+        failures = if started.elapsed() > Duration::from_secs(60) {
+            1
+        } else {
+            failures + 1
+        };
+        if failures > 5 {
+            config::log_line("stopped watching for microphones: pactl keeps exiting");
+            return;
+        }
+        tokio::time::sleep(Duration::from_secs(1 << failures)).await;
+        if !on_change() {
+            return;
+        }
+    }
+}
+
+/// Returns `Ok(true)` when `pactl` exits, and `Ok(false)` once `on_change` has had enough.
+async fn subscribe(on_change: &impl Fn() -> bool) -> Result<bool> {
+    let mut child = Command::new("pactl")
+        .arg("subscribe")
+        // Event names are translated otherwise.
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .context("starting pactl")?;
+    let stdout = child.stdout.take().context("pactl has no stdout")?;
+    let mut lines = BufReader::new(stdout).lines();
+    while let Some(line) = lines.next_line().await? {
+        if !is_device_event(&line) {
+            continue;
+        }
+        loop {
+            match tokio::time::timeout(DEVICE_DEBOUNCE, lines.next_line()).await {
+                Ok(Ok(Some(_))) => {}
+                Ok(_) => return Ok(true),
+                Err(_) => break,
+            }
+        }
+        if !on_change() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// `change` on a source is only its volume or a recording starting, so it is left out.
+fn is_device_event(line: &str) -> bool {
+    let Some((kind, on)) = line
+        .strip_prefix("Event '")
+        .and_then(|rest| rest.split_once("' on "))
+    else {
+        return false;
+    };
+    match kind {
+        "new" | "remove" => on.starts_with("source #"),
+        "change" => on.starts_with("server"),
+        _ => false,
+    }
 }
 
 /// Mutes the default output sink while dictating, and restores it on `restore()` or drop
 /// — ONLY if it was not already muted before dictation started.
+#[derive(Default)]
 pub struct MediaMuter {
+    state: Arc<Mutex<MuteState>>,
+}
+
+#[derive(Default)]
+struct MuteState {
     did_mute: bool,
+    /// Which `mute_after` call still wants output muted. `restore` clears it.
+    wanted: Option<u64>,
+    calls: u64,
 }
 
 impl MediaMuter {
-    pub fn new() -> Self {
-        Self { did_mute: false }
+    /// Mutes output after `delay`, off the event loop, unless `restore` comes first.
+    pub fn mute_after(&self, delay: Duration) {
+        let call = {
+            let mut state = lock(&self.state);
+            state.calls += 1;
+            state.wanted = Some(state.calls);
+            state.calls
+        };
+        let state = Arc::clone(&self.state);
+        tokio::spawn(async move {
+            tokio::time::sleep(delay).await;
+            tokio::task::spawn_blocking(move || {
+                // Held while muting, so that `restore` can't slip in between.
+                let mut state = lock(&state);
+                // Already muted (or unknown): leave the user's mute state untouched.
+                if state.wanted == Some(call)
+                    && !state.did_mute
+                    && !is_default_sink_muted().unwrap_or(true)
+                {
+                    state.did_mute = set_default_sink_mute(true);
+                }
+            });
+        });
     }
 
-    pub fn mute_if_enabled(&mut self, enabled: bool) {
-        if !enabled || self.did_mute {
-            return;
-        }
-        if is_default_sink_muted().unwrap_or(true) {
-            // Already muted (or unknown) — leave user's mute state untouched.
-            return;
-        }
-        if set_default_sink_mute(true) {
-            self.did_mute = true;
-        }
-    }
-
-    pub fn restore(&mut self) {
-        if self.did_mute {
+    pub fn restore(&self) {
+        let mut state = lock(&self.state);
+        state.wanted = None;
+        if state.did_mute {
             let _ = set_default_sink_mute(false);
-            self.did_mute = false;
+            state.did_mute = false;
         }
     }
 }
@@ -239,6 +340,10 @@ impl Drop for MediaMuter {
     fn drop(&mut self) {
         self.restore();
     }
+}
+
+fn lock(state: &Mutex<MuteState>) -> std::sync::MutexGuard<'_, MuteState> {
+    state.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn is_default_sink_muted() -> Option<bool> {
@@ -373,5 +478,43 @@ Source #62
         assert!(devs[0].is_default);
         assert_eq!(devs[1].name, "Built-in Audio Analog Stereo");
         assert!(!devs[1].is_default);
+    }
+
+    #[test]
+    fn pinned_microphone_wins_while_it_is_plugged_in() {
+        let device = |id: &str, is_default| AudioInputDevice {
+            id: id.into(),
+            name: id.to_uppercase(),
+            is_default,
+        };
+        let devices = [device("usb", false), device("built-in", true)];
+        let active = |pinned| active_device(&devices, pinned).map(|d| d.id.as_str());
+        assert_eq!(active(None), Some("built-in"));
+        assert_eq!(active(Some("usb")), Some("usb"));
+        assert_eq!(active(Some("unplugged")), Some("built-in"));
+        assert_eq!(active_device(&devices[..1], None).map(|d| d.id.as_str()), Some("usb"));
+        assert_eq!(active_device(&[], Some("usb")), None);
+    }
+
+    #[test]
+    fn only_microphone_changes_count_as_device_events() {
+        for line in [
+            "Event 'new' on source #61",
+            "Event 'remove' on source #61",
+            "Event 'change' on server #4294967295",
+            "Event 'change' on server",
+        ] {
+            assert!(is_device_event(line), "{line}");
+        }
+        for line in [
+            "Event 'change' on source #61",
+            "Event 'new' on source-output #70",
+            "Event 'remove' on source-output #70",
+            "Event 'new' on sink-input #71",
+            "Event 'new' on client #72",
+            "",
+        ] {
+            assert!(!is_device_event(line), "{line}");
+        }
     }
 }

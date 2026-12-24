@@ -1,42 +1,78 @@
 import QtQuick
 import QtQuick.Controls as QQC2
 import org.kde.kirigami as Kirigami
+import io.github.mohiwalla.yap
 
 Kirigami.ApplicationWindow {
     id: root
 
     title: "Yap"
-    width: Kirigami.Units.gridUnit * 48
-    height: Kirigami.Units.gridUnit * 34
+    width: Kirigami.Units.gridUnit * (onboarding ? 32 : 48)
+    height: Kirigami.Units.gridUnit * (onboarding ? 32 : 34)
     minimumWidth: Kirigami.Units.gridUnit * 28
     minimumHeight: Kirigami.Units.gridUnit * 22
 
     property string currentTab: "history"
+    readonly property bool onboarding: currentTab === "onboarding"
+
+    // Here rather than on their pages, so that a download or an update goes on while others show.
+    readonly property Models models: Models {
+        // The window was closed in the meantime, see `onClosing`.
+        onBusyChanged: if (!busy && !root.visible) Qt.quit()
+    }
+    readonly property About about: About {
+        // The new version opens its own window once this one is gone.
+        onUpdateStatusChanged: if (updateStatus === "restarting") Qt.quit()
+    }
+
+    readonly property var pages: ({
+        history: "HistoryPage.qml",
+        models: "ModelsPage.qml",
+        settings: "SettingsPage.qml",
+        about: "AboutPage.qml",
+        onboarding: "OnboardingPage.qml"
+    })
 
     function selectTab(tabName) {
-        const normalized = (tabName || "history").toLowerCase();
-        if (normalized === "settings") {
-            currentTab = "settings";
-            settingsNavAction.checked = true;
-            pageStack.clear();
-            pageStack.push(Qt.resolvedUrl("SettingsPage.qml"));
-        } else if (normalized === "about") {
-            currentTab = "about";
-            aboutNavAction.checked = true;
-            pageStack.clear();
-            pageStack.push(Qt.resolvedUrl("AboutPage.qml"));
-        } else {
-            currentTab = "history";
-            historyNavAction.checked = true;
-            pageStack.clear();
-            pageStack.push(Qt.resolvedUrl("HistoryPage.qml"));
+        const name = (tabName || "").toLowerCase();
+        currentTab = name in pages ? name : "history";
+        for (const action of globalDrawer.actions) {
+            action.checked = action.tab === currentTab;
         }
+        pageStack.clear();
+        pageStack.push(Qt.resolvedUrl(pages[currentTab]));
+    }
+
+    onOnboardingChanged: globalDrawer.drawerOpen = !onboarding && !globalDrawer.modal
+
+    onClosing: close => {
+        if (onboarding) {
+            pageStack.currentItem.leave();
+        }
+        if (models.busy) {
+            close.accepted = false;
+            root.hide();
+        }
+    }
+
+    component PageAction: Kirigami.Action {
+        required property string tab
+
+        checkable: true
+        checked: root.currentTab === tab
+        QQC2.ActionGroup.group: pageActions
+        onTriggered: if (root.currentTab !== tab) root.selectTab(tab)
+    }
+
+    QQC2.ActionGroup {
+        id: pageActions
+        exclusive: true
     }
 
     globalDrawer: Kirigami.GlobalDrawer {
         isMenu: false
         modal: !root.wideScreen
-        handleVisible: modal
+        handleVisible: modal && !root.onboarding
         width: Kirigami.Units.gridUnit * 12
 
         header: Kirigami.AbstractApplicationHeader {
@@ -61,38 +97,26 @@ Kirigami.ApplicationWindow {
             }
         }
 
-        QQC2.ActionGroup {
-            id: pages
-            exclusive: true
-        }
-
         actions: [
-            Kirigami.Action {
-                id: historyNavAction
+            PageAction {
+                tab: "history"
                 text: "History"
                 icon.name: "view-history"
-                checkable: true
-                checked: root.currentTab === "history"
-                QQC2.ActionGroup.group: pages
-                onTriggered: if (root.currentTab !== "history") root.selectTab("history")
             },
-            Kirigami.Action {
-                id: settingsNavAction
+            PageAction {
+                tab: "models"
+                text: "Models"
+                icon.name: "audio-input-microphone-symbolic"
+            },
+            PageAction {
+                tab: "settings"
                 text: "Settings"
                 icon.name: "configure"
-                checkable: true
-                checked: root.currentTab === "settings"
-                QQC2.ActionGroup.group: pages
-                onTriggered: if (root.currentTab !== "settings") root.selectTab("settings")
             },
-            Kirigami.Action {
-                id: aboutNavAction
+            PageAction {
+                tab: "about"
                 text: "About"
                 icon.name: "help-about"
-                checkable: true
-                checked: root.currentTab === "about"
-                QQC2.ActionGroup.group: pages
-                onTriggered: if (root.currentTab !== "about") root.selectTab("about")
             }
         ]
     }
@@ -102,7 +126,9 @@ Kirigami.ApplicationWindow {
         onActivated: root.close()
     }
 
-    pageStack.globalToolBar.style: Kirigami.ApplicationHeaderStyle.ToolBar
+    pageStack.globalToolBar.style: onboarding
+        ? Kirigami.ApplicationHeaderStyle.None
+        : Kirigami.ApplicationHeaderStyle.ToolBar
 
     Component.onCompleted: {
         selectTab(typeof yapInitialTab !== "undefined" ? yapInitialTab : "history");

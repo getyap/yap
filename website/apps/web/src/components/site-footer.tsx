@@ -16,17 +16,32 @@ export function SiteFooter() {
           <span aria-hidden className="text-white/20">
             ·
           </span>
-          <span>MIT License</span>
+          <a
+            href={`${REPO_URL}/blob/main/LICENSE`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="transition-colors hover:text-foreground"
+          >
+            MIT License
+          </a>
         </div>
 
-        <div className="flex items-center gap-6">
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
+          <a
+            href={`${REPO_URL}/blob/main/PLATFORM-PARITY.md`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="transition-colors hover:text-foreground"
+          >
+            Platform support
+          </a>
           <a
             href={RELEASE_URL}
             target="_blank"
             rel="noopener noreferrer"
             className="transition-colors hover:text-foreground"
           >
-            {VERSION} Release
+            {VERSION} release
           </a>
           <a
             href={REPO_URL}

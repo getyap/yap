@@ -1,8 +1,17 @@
 import { ArrowUpRight } from "lucide-react"
 
 import { Badge } from "@workspace/ui/components/badge"
+import { cn } from "@workspace/ui/lib/utils"
 
 import { REPO_URL, VERSION } from "@/lib/release"
+
+const NAV_LINKS = [
+  { href: "#use-cases", label: "Use cases", className: "hidden lg:inline" },
+  { href: "#hud", label: "How it works", className: "hidden md:inline" },
+  { href: "#models", label: "Models", className: "hidden sm:inline" },
+  { href: "#benchmarks", label: "Benchmarks", className: "" },
+  { href: "#install", label: "Install", className: "" },
+]
 
 export function SiteHeader() {
   return (
@@ -32,30 +41,18 @@ export function SiteHeader() {
           aria-label="Primary"
           className="flex items-center gap-4 text-[13.5px] text-muted-foreground sm:gap-7"
         >
-          <a
-            href="#hud"
-            className="hidden transition-colors hover:text-foreground sm:inline"
-          >
-            How it works
-          </a>
-          <a
-            href="#benchmarks"
-            className="transition-colors hover:text-foreground"
-          >
-            Benchmarks
-          </a>
-          <a
-            href="#architecture"
-            className="hidden transition-colors hover:text-foreground md:inline"
-          >
-            Features
-          </a>
-          <a
-            href="#install"
-            className="transition-colors hover:text-foreground"
-          >
-            Install
-          </a>
+          {NAV_LINKS.map((link) => (
+            <a
+              key={link.href}
+              href={link.href}
+              className={cn(
+                "transition-colors hover:text-foreground",
+                link.className
+              )}
+            >
+              {link.label}
+            </a>
+          ))}
           <a
             href={REPO_URL}
             target="_blank"

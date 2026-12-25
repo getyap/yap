@@ -127,6 +127,12 @@ final class HudController {
         view.targetLevel = CGFloat(level)
     }
 
+    /// Where the bars read the microphone's loudness from, once per frame, until recording ends.
+    var levelSource: (() -> Float)? {
+        get { view.levelSource }
+        set { view.levelSource = newValue }
+    }
+
     func snapshotPNG(to url: URL) {
         view.settleForSnapshot()
         view.layoutSubtreeIfNeeded()
@@ -140,17 +146,21 @@ final class HudController {
         }
     }
 
-    /// Microseconds to update and draw each of `count` recording frames, for the test suites' benchmark.
+    /// Microseconds that each of `count` recording frames takes this process: updating the meter, drawing
+    /// what changed and sending it to the window server. For the test suites' benchmark.
     func timeFrames(_ count: Int) -> [Double] {
         show(isToggleMode: true)
         defer { hide() }
         view.settleForSnapshot()
-        guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return [] }
+        view.tick()
+        view.displayIfNeeded()
+        CATransaction.flush()
         return (0..<count).map { frame in
             view.targetLevel = CGFloat(frame % 10) / 10
             let start = DispatchTime.now().uptimeNanoseconds
             view.tick()
-            view.cacheDisplay(in: view.bounds, to: rep)
+            view.displayIfNeeded()
+            CATransaction.flush()
             return Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000
         }
     }
@@ -158,9 +168,7 @@ final class HudController {
     private func ensureRunning() {
         guard timer == nil else { return }
         let t = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.view.tick()
-            }
+            MainActor.assumeIsolated { self?.view.tick() }
         }
         RunLoop.main.add(t, forMode: .common)
         timer = t
@@ -171,6 +179,7 @@ final class HudController {
         timer = nil
         panel.orderOut(nil)
         panel.ignoresMouseEvents = true
+        view.releaseContents()
         reportVisible(false)
     }
 
@@ -238,13 +247,13 @@ private final class HudCanvasView: NSView {
     private static let spinnerSlotW: CGFloat = 22
 
     // Exact Wispr Flow waveform bars: 10 bars, 2pt wide, 2pt gap (38pt total)
-    private static let barsCount = 10
-    private static let barW: CGFloat = 2
-    private static let barGap: CGFloat = 2
-    private static let barsW: CGFloat = CGFloat(barsCount) * barW + CGFloat(barsCount - 1) * barGap // 38pt
+    fileprivate static let barsCount = 10
+    fileprivate static let barW: CGFloat = 2
+    fileprivate static let barGap: CGFloat = 2
+    fileprivate static let barsW: CGFloat = CGFloat(barsCount) * barW + CGFloat(barsCount - 1) * barGap // 38pt
     private static let barMinH: CGFloat = 2
     private static let barMaxH: CGFloat = 16
-    private static let barRadius: CGFloat = 0.75
+    fileprivate static let barRadius: CGFloat = 0.75
     private static let barDelays: [CGFloat] = [0, 1, 2, 3, 4, -5, -4, -3, -2, -1].map { $0 * 0.1 }
 
     // Wispr Flow color palette tokens
@@ -318,6 +327,20 @@ private final class HudCanvasView: NSView {
     var onDesiredSizeChanged: ((CGSize) -> Void)?
 
     var targetLevel: CGFloat = 0
+    var levelSource: (() -> Float)?
+
+    /// What moves while the pill itself doesn't, on top of a picture of the pill that stays as it is.
+    /// Redrawing the pill 60 times a second, blurred shadow and all, was nearly all of the HUD's work.
+    private let bars = HudBarsLayer()
+    private let spinner = HudSpinnerLayer()
+    /// Which of them is showing. `draw` leaves that part out.
+    private var overlay = Overlay.none
+
+    private enum Overlay {
+        case none
+        case bars
+        case spinner
+    }
 
     private let logoProvider: @MainActor () -> NSImage?
     private var logo: NSImage? { logoProvider() }
@@ -357,6 +380,10 @@ private final class HudCanvasView: NSView {
         self.logoProvider = logoProvider
         super.init(frame: .zero)
         wantsLayer = true
+        for moving in [bars, spinner] {
+            moving.isHidden = true
+            layer?.addSublayer(moving)
+        }
     }
 
     @available(*, unavailable)
@@ -488,7 +515,44 @@ private final class HudCanvasView: NSView {
         if mode == .busy && frozenBarHeights == nil {
             frozenBarHeights = (0..<Self.barsCount).map { currentBarHeight(index: $0, time: 0.35, audioLevel: 0.45) }
         }
+        show(.none)
         needsDisplay = true
+    }
+
+    /// The window is off screen: nothing needs its pictures until it's shown again, which draws them anew.
+    func releaseContents() {
+        show(.none)
+        layer?.contents = nil
+        levelSource = nil
+    }
+
+    /// Hands the moving part of a settled pill to its own layer, or takes it back for a transition.
+    private func show(_ next: Overlay) {
+        guard next != overlay else { return }
+        overlay = next
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        bars.isHidden = next != .bars
+        spinner.isHidden = next != .spinner
+        CATransaction.commit()
+        if next == .spinner {
+            let radius = Self.spinnerSize / 2
+            let x = bounds.width / 2 + Self.loadingWidth / 2 - 14 - radius + 4
+            spinner.spin(around: CGPoint(x: x, y: pillMidY), turned: CGFloat(CFAbsoluteTimeGetCurrent() - started), scale: layer?.contentsScale ?? 2) {
+                self.drawConicSpinner(ctx: $0, center: $1, radius: radius - 1, lineWidth: 2, angle: 0, alpha: 1)
+            }
+        } else {
+            spinner.stop()
+        }
+        needsDisplay = true
+    }
+
+    private var pillMidY: CGFloat { bounds.height - Self.shadowPad - Self.pillH / 2 }
+
+    /// Whether every blend between two looks has reached its end, so the pill is standing still.
+    private func isSettled(popo: CGFloat, busy: CGFloat) -> Bool {
+        func at(_ value: CGFloat, _ target: CGFloat) -> Bool { abs(value - target) < 0.001 }
+        return phase == .shown && at(popoMix, popo) && at(busyMix, busy) && at(failedMix, 0) && at(labelledMix, 0) && at(growMix, 0)
     }
 
     func beginHide() {
@@ -503,6 +567,7 @@ private final class HudCanvasView: NSView {
 
     func tick() {
         guard phase != .hidden else { return }
+        if let levelSource, mode == .recording { targetLevel = CGFloat(levelSource()) }
         let now = CFAbsoluteTimeGetCurrent()
         let dt = min(0.1, max(0.001, CGFloat(now - lastFrame)))
         lastFrame = now
@@ -540,6 +605,21 @@ private final class HudCanvasView: NSView {
             onHideFinished?()
             return
         }
+
+        if mode == .recording, isSettled(popo: targetPopo, busy: 0) {
+            show(.bars)
+            popoMix = targetPopo
+            let time = CGFloat(now - started)
+            bars.update(alpha: level > 0.06 ? 1 : 0.42, midX: bounds.width / 2, midY: pillMidY) {
+                currentBarHeight(index: $0, time: time, audioLevel: level)
+            }
+            return
+        }
+        if mode == .busy, isSettled(popo: 0, busy: 1) {
+            show(.spinner) // Turns by itself, in the window server.
+            return
+        }
+        show(.none)
 
         // Skip redundant 60 FPS CoreGraphics redraws once a static notice (or hovered offer card) has settled.
         let isStaticMode = phase == .shown && (mode == .notice || (mode == .offer && hovered))
@@ -764,7 +844,7 @@ private final class HudCanvasView: NSView {
 
         // Waveform bars (10 thin 2pt bars, 2pt gap)
         let barsAlpha = (1 - labelledMix) * fade
-        if barsAlpha > 0.01 {
+        if barsAlpha > 0.01, overlay != .bars {
             // Center bars when recording; shift slightly left when spinner or retry occupies right slot
             let rightSlotOffset = (Self.spinnerSlotW * 0.5) * max(busyMix, failedMix)
             let barsStartX = (pw - Self.barsW) / 2 - rightSlotOffset
@@ -807,7 +887,7 @@ private final class HudCanvasView: NSView {
 
         // Wispr Flow Conic-Gradient Sweep Spinner (14pt diameter, 2pt stroke, transparent->white)
         let spinAlpha = busyMix * fade
-        if spinAlpha > 0.01 {
+        if spinAlpha > 0.01, overlay != .spinner {
             let sx = pw - 14 - Self.spinnerSize / 2 + 4
             drawConicSpinner(ctx: ctx, center: CGPoint(x: sx, y: cy), radius: Self.spinnerSize / 2 - 1, lineWidth: 2.0, angle: time * .pi * 2, alpha: spinAlpha)
         }
@@ -1132,5 +1212,91 @@ private final class HudCanvasView: NSView {
             lines[maxLines - 1] = "\(last.trimmingCharacters(in: .whitespaces))…"
         }
         return lines
+    }
+}
+
+// MARK: - Moving parts
+
+/// The ten level bars as one plain layer each, so that a frame only sends ten new heights to the window
+/// server. They match the bars that `HudCanvasView` draws during transitions.
+private final class HudBarsLayer: CALayer {
+    private var heights: [CGFloat] = []
+    private var barAlpha: CGFloat = 0
+
+    @MainActor
+    func update(alpha: CGFloat, midX: CGFloat, midY: CGFloat, height: (Int) -> CGFloat) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if sublayers == nil { addBars() }
+        let bars = sublayers ?? []
+        let origin = CGPoint(x: midX - HudCanvasView.barsW / 2, y: midY)
+        if position != origin { position = origin }
+        if barAlpha != alpha {
+            barAlpha = alpha
+            let color = CGColor(srgbRed: 1, green: 1, blue: 1, alpha: alpha)
+            for bar in bars { bar.backgroundColor = color }
+        }
+        for (i, bar) in bars.enumerated() {
+            let new = height(i)
+            // Less than a twentieth of a pixel can't be seen.
+            if abs(new - heights[i]) > 0.02 {
+                heights[i] = new
+                bar.bounds = CGRect(x: 0, y: 0, width: HudCanvasView.barW, height: new)
+            }
+        }
+        CATransaction.commit()
+    }
+
+    @MainActor
+    private func addBars() {
+        heights = Array(repeating: 0, count: HudCanvasView.barsCount)
+        for i in 0..<HudCanvasView.barsCount {
+            let bar = CALayer()
+            bar.cornerRadius = HudCanvasView.barRadius
+            bar.position = CGPoint(x: CGFloat(i) * (HudCanvasView.barW + HudCanvasView.barGap) + HudCanvasView.barW / 2, y: 0)
+            addSublayer(bar)
+        }
+    }
+}
+
+/// The spinner, drawn once and turned by the window server, so waiting for a transcript costs no frames.
+private final class HudSpinnerLayer: CALayer {
+    private static let side: CGFloat = 18
+    /// Finer than the screen, because it is shown at every angle.
+    private static let oversampling: CGFloat = 2
+
+    @MainActor
+    func spin(around center: CGPoint, turned: CGFloat, scale: CGFloat, drawing: (CGContext, CGPoint) -> Void) {
+        let pixels = Int(Self.side * scale * Self.oversampling)
+        guard let context = CGContext(
+            data: nil, width: pixels, height: pixels, bitsPerComponent: 8, bytesPerRow: pixels * 4,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        ) else { return }
+        // Top left origin, like the flipped view that the drawing code is written for.
+        context.translateBy(x: 0, y: CGFloat(pixels))
+        context.scaleBy(x: scale * Self.oversampling, y: -scale * Self.oversampling)
+        drawing(context, CGPoint(x: Self.side / 2, y: Self.side / 2))
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        bounds = CGRect(x: 0, y: 0, width: Self.side, height: Self.side)
+        position = center
+        contentsScale = scale * Self.oversampling
+        minificationFilter = .trilinear
+        contents = context.makeImage()
+        CATransaction.commit()
+
+        let turn = CABasicAnimation(keyPath: "transform.rotation.z")
+        turn.fromValue = turned * 2 * .pi
+        turn.byValue = 2 * CGFloat.pi
+        turn.duration = 1
+        turn.repeatCount = .infinity
+        add(turn, forKey: "spin")
+    }
+
+    func stop() {
+        removeAnimation(forKey: "spin")
+        contents = nil
     }
 }

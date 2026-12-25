@@ -4,7 +4,34 @@ import Foundation
 /// (offsets in `Character`s of the original text, merged into contiguous runs) for highlighting.
 public struct FuzzyMatch: Equatable, Sendable {
     public let score: Int
-    public let ranges: [Range<Int>]
+    private let runs: Runs
+
+    /// Searching for one letter matches most of History, so those matches don't allocate.
+    private enum Runs: Sendable {
+        case one(Range<Int>)
+        case many([Range<Int>])
+    }
+
+    public var ranges: [Range<Int>] {
+        switch runs {
+        case .one(let range): return [range]
+        case .many(let ranges): return ranges
+        }
+    }
+
+    fileprivate init(score: Int, range: Range<Int>) {
+        self.score = score
+        runs = .one(range)
+    }
+
+    fileprivate init(score: Int, ranges: [Range<Int>]) {
+        self.score = score
+        runs = .many(ranges)
+    }
+
+    public static func == (a: FuzzyMatch, b: FuzzyMatch) -> Bool {
+        a.score == b.score && a.ranges == b.ranges
+    }
 }
 
 /// fzf-style fuzzy matcher: the query's characters must appear in order (case-insensitive,
@@ -29,6 +56,8 @@ public enum FuzzySearch {
         let ascii: [UInt8]?
         /// For each byte, the query positions holding it (bit `i` = position `i`). Empty past 64 characters.
         let positionMasks: [UInt64]
+        /// The characters that an ASCII text has to contain.
+        fileprivate let required: UInt64
 
         init(_ query: String) {
             let characters = query.lowercased().filter { !$0.isWhitespace }.map { $0 }
@@ -37,6 +66,7 @@ public enum FuzzySearch {
             let bytes = characters.map { Array(String($0).precomposedStringWithCanonicalMapping.utf8) }
             let ascii = bytes.allSatisfy { $0.count == 1 && $0[0] < 0x80 } ? bytes.map { $0[0] } : nil
             self.ascii = ascii
+            required = ascii.map(FuzzySearch.characterSet) ?? 0
             guard let ascii, ascii.count <= 64 else {
                 positionMasks = []
                 return
@@ -59,6 +89,8 @@ public enum FuzzySearch {
         let characters: [Character]
         let bonus: [UInt8]
         let isASCII: Bool
+        /// The characters in an ASCII text.
+        fileprivate let contained: UInt64
 
         public init(_ text: String) {
             var text = text
@@ -72,6 +104,7 @@ public enum FuzzySearch {
                 bonus = prepared.bonus
                 characters = []
                 isASCII = true
+                contained = FuzzySearch.characterSet(prepared.lowered)
                 return
             }
             let original = Array(text)
@@ -84,6 +117,7 @@ public enum FuzzySearch {
             characters = lowered
             bonus = original.indices.map { UInt8(FuzzySearch.boundaryBonus(at: $0, in: original)) }
             isASCII = false
+            contained = 0
         }
     }
 
@@ -149,7 +183,7 @@ public enum FuzzySearch {
 
         return candidate.bonus.withUnsafeBufferPointer { bonus in
             if candidate.isASCII {
-                guard let ascii = query.ascii else { return nil }
+                guard let ascii = query.ascii, query.required & ~candidate.contained == 0 else { return nil }
                 return ascii.withUnsafeBufferPointer { q in
                     candidate.ascii.withUnsafeBufferPointer { text in
                         matchASCII(q, masks: query.positionMasks, in: text, bonus: bonus, limits: limits)
@@ -212,6 +246,21 @@ public enum FuzzySearch {
         return first..<(last + 1)
     }
 
+    /// One bit for each letter and digit in `text`, and one for all other characters except spaces, which
+    /// queries don't have.
+    private static func characterSet(_ text: [UInt8]) -> UInt64 {
+        var set: UInt64 = 0
+        for byte in text {
+            switch byte {
+            case 0x61...0x7A: set |= 1 << UInt64(byte - 0x61)
+            case 0x30...0x39: set |= 1 << UInt64(byte - 0x30 + 26)
+            case 0x20: break
+            default: set |= 1 << 63
+            }
+        }
+        return set
+    }
+
     /// Finds, in one pass, the stretches of text close-knit enough to reach the minimum score and
     /// aligns only those. Most transcripts have none.
     private static func matchASCII(
@@ -245,7 +294,8 @@ public enum FuzzySearch {
                 next = index + 1
             }
             let score = scoreMatch + Int(bonus[position]) * firstCharMultiplier
-            return finish(Alignment(score: score, start: position, end: position, ranges: [position..<(position + 1)]), limits: limits)
+            guard score >= limits.minimumScore, limits.maximumSpan >= 1 else { return nil }
+            return FuzzyMatch(score: score, range: position..<(position + 1))
         }
 
         guard !masks.isEmpty else {

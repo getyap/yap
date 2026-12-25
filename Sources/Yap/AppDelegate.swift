@@ -1028,29 +1028,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         failedSamples = nil
         let plan = currentTranscriptionPlan()
         let session = plan.usesCloud ? GoogleSpeechSession() : nil
-        if plan.primary.isOnDevice {
-            // Load while the user speaks so the model is warm when they release.
-            localModels.prewarm(plan.primary)
-        }
-        let targetDeviceID = audioDevices.activeDevice()?.deviceID
+        let device = audioDevices.activeDevice()
         pendingSession = session
-        // Nil for on-device models, so the audio callback doesn't copy chunks nobody reads.
+        // Nil for on-device models, so nobody copies chunks that aren't read.
         var onChunk: (@Sendable (Data) -> Void)?
         if let session {
             onChunk = { session.sendAudio($0) }
         }
-        microphone.start(open: { [weak self, startID, onChunk] cancelled in
-            try AudioRecorder.start(
-                deviceID: targetDeviceID,
-                cancelled: cancelled,
-                onChunk: onChunk,
-                onLevel: { [weak self] level in
-                    Task { @MainActor [weak self] in
-                        guard let self, self.startID == startID, self.activeRecording != nil else { return }
-                        self.hud.setLevel(level)
-                    }
-                }
-            )
+        microphone.start(open: { [onChunk] cancelled in
+            try AudioRecorder.start(device: device, cancelled: cancelled, onChunk: onChunk)
         }, discard: { _ = try? $0.stop() }) { [weak self] result in
             guard let self, let handsFree = self.pendingStartHandsFree else { return }
             pendingStartHandsFree = nil
@@ -1066,6 +1052,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             }
             activeRecording = (recorder, session, plan)
             setState(.recording(handsFree: handsFree))
+            hud.levelSource = { recorder.level }
             TestTelemetry.emit(event: "record_start", data: [
                 "mode": handsFree ? "hands_free" : "hold",
                 "model": plan.primary.rawValue,
@@ -1089,6 +1076,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 }
             }
         }
+        if plan.primary.isOnDevice {
+            // Load while the user speaks so the model is warm when they release.
+            localModels.prewarm(plan.primary)
+        }
     }
 
     private func stopRecordingAndTranscribe() {
@@ -1098,6 +1089,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
         // Send the end of the recording before anything else, so nothing below can hold up the transcript.
         let recording = Result { try recorder.stop() }
+        hud.levelSource = nil
         if case .success = recording { session?.finishAudio() }
 
         delayedMuteTask?.cancel()
@@ -1124,6 +1116,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         delayedMuteTask?.cancel()
         delayedMuteTask = nil
         mediaMuter.restore()
+        hud.levelSource = nil
         session?.cancel()
         if let samples = try? recorder.stop() {
             failedSamples = samples

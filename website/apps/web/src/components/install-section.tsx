@@ -97,7 +97,7 @@ export function InstallSection({
   return (
     <section id="install" className="section">
       <div className="site-container">
-        <div className="panel p-7 sm:p-10">
+        <div className="panel p-5 min-[360px]:p-7 sm:p-10">
           <Tabs
             value={platform}
             onValueChange={(value) => {
@@ -110,7 +110,8 @@ export function InstallSection({
                   Ready in thirty seconds.
                 </h2>
                 <p className="mt-3 text-[15px] leading-[1.6] text-muted-foreground">
-                  Native on macOS, Windows and Linux. Free and open source.
+                  Download it, open it, say hello. Free and open source, on all
+                  three.
                 </p>
               </div>
 
@@ -141,19 +142,12 @@ export function InstallSection({
                         <span className="font-medium text-foreground/90">
                           {info.requirements}
                         </span>
-                        <span
-                          aria-hidden="true"
-                          className="hidden text-white/30 sm:inline"
-                        >
-                          ·
-                        </span>
-                        <span>{info.stack}</span>
                         {detected === id && (
                           <Badge
                             variant="outline"
                             className="border-yap/30 bg-yap/10 text-yap"
                           >
-                            Detected
+                            That's you
                           </Badge>
                         )}
                       </div>

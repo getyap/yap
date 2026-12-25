@@ -9,8 +9,9 @@ export type LocalModel = {
 }
 
 export type ModelLineup = {
-  runtime: string
   models: LocalModel[]
+  /** Who takes over when the internet goes away. */
+  backup: string
   fallback: string
   note?: string
 }
@@ -20,7 +21,7 @@ export type ModelLineup = {
 const ONNX_MODELS: LocalModel[] = [
   {
     name: "Cohere Transcribe 2.0 Nano",
-    traits: "Accurate, balanced",
+    traits: "The all-rounder",
     languages: "14 languages",
     size: "489 MB",
     recommended: true,
@@ -45,32 +46,33 @@ const ONNX_MODELS: LocalModel[] = [
   },
 ]
 
+const ONNX_BACKUP = "Your model"
+
 const ONNX_FALLBACK =
-  "Lost your connection? Yap Cloud can switch to any model you've downloaded. You choose which, or turn it off."
+  "Wi-Fi gone? Yap can switch to any model you've downloaded. You pick which."
 
 const ONNX_NOTE =
-  "Windows and Linux don't have a built-in recognizer like Apple Speech, so dictating offline takes one of these downloads."
+  "Macs come with a speech recognizer built in. Here, going offline takes one of these downloads first."
 
 export const MODEL_LINEUPS: Record<Platform, ModelLineup> = {
   macos: {
-    runtime: "Core ML on the Neural Engine",
     models: [
       {
         name: "Cohere Transcribe 2.0 Nano",
-        traits: "Accurate, balanced",
+        traits: "The all-rounder",
         languages: "14 languages",
         size: "530 MB",
         recommended: true,
       },
       {
         name: "Underdog Bark 3.0",
-        traits: "Compact",
+        traits: "The little one",
         languages: "English",
         size: "435 MB",
       },
       {
         name: "Parakeet Unified",
-        traits: "Fastest",
+        traits: "The fastest",
         languages: "English",
         size: "610 MB",
       },
@@ -82,29 +84,30 @@ export const MODEL_LINEUPS: Record<Platform, ModelLineup> = {
       },
       {
         name: "Cohere Transcribe 2.0",
-        traits: "Highest accuracy, 16 GB+ RAM",
+        traits: "The most accurate, for 16 GB of RAM and up",
         languages: "14 languages",
         size: "4.3 GB",
       },
       {
         name: "Apple Speech",
-        traits: "Lower accuracy",
-        languages: "Built into macOS",
-        size: "0 MB",
+        traits: "Already on your Mac, less accurate",
+        languages: "Varies",
+        size: "Built in",
       },
     ],
+    backup: "Apple Speech",
     fallback:
-      "Lost your connection? Yap Cloud switches to Apple Speech, or to any model you've downloaded.",
+      "Wi-Fi gone? Apple Speech steps in, or any model you've downloaded.",
   },
   windows: {
-    runtime: "INT8 on ONNX Runtime",
     models: ONNX_MODELS,
+    backup: ONNX_BACKUP,
     fallback: ONNX_FALLBACK,
     note: ONNX_NOTE,
   },
   linux: {
-    runtime: "INT8 on ONNX Runtime",
     models: ONNX_MODELS,
+    backup: ONNX_BACKUP,
     fallback: ONNX_FALLBACK,
     note: ONNX_NOTE,
   },

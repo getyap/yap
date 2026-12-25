@@ -1,12 +1,12 @@
 import { useState } from "react"
 
-import { AsciiPipeline } from "@/components/ascii-pipeline"
 import { Benchmarks } from "@/components/benchmarks"
 import { CleanupSection } from "@/components/cleanup-section"
+import { FlowSection } from "@/components/flow-section"
 import { Hero } from "@/components/hero"
-import { HudDemo } from "@/components/hud-demo"
 import { InstallSection } from "@/components/install-section"
 import { ModelsSection } from "@/components/models-section"
+import { Powers } from "@/components/powers"
 import { Reveal } from "@/components/reveal"
 import { SiteFooter } from "@/components/site-footer"
 import { SiteHeader } from "@/components/site-header"
@@ -36,7 +36,7 @@ export function HomePage() {
         </Reveal>
 
         <Reveal>
-          <HudDemo platform={platform} />
+          <FlowSection platform={platform} />
         </Reveal>
 
         <Reveal>
@@ -48,11 +48,11 @@ export function HomePage() {
         </Reveal>
 
         <Reveal>
-          <Benchmarks />
+          <Benchmarks platform={platform} />
         </Reveal>
 
         <Reveal>
-          <AsciiPipeline />
+          <Powers platform={platform} />
         </Reveal>
 
         <Reveal>

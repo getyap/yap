@@ -13,15 +13,18 @@ import {
 } from "@workspace/ui/components/chart"
 import { cn } from "@workspace/ui/lib/utils"
 
-import { formatTick, PLATFORM_CHARTS, type Chart } from "@/lib/benchmarks"
+import { formatTick, type Chart, type PlatformChart } from "@/lib/benchmarks"
 import { PLATFORMS, PLATFORM_ORDER } from "@/lib/release"
 
 const YAP = "var(--yap)"
 /* A step darker than the token, so four long bars never outshine the short one. */
 const OTHER = "color-mix(in srgb, var(--chart-1) 70%, var(--card))"
 
-/* The longest bar ends the plot, so its label needs a gutter: "872.5 MB" + 8px. */
-const LABEL_ROOM = 66
+/* The longest bar ends the plot, so its label needs a gutter of its own. Geist's digits
+   are 7.2px wide at 12px, which covers the narrower commas and dots too. */
+const LABEL_GAP = 8
+const labelRoom = (bars: BarDatum[]) =>
+  LABEL_GAP + Math.ceil(Math.max(...bars.map((bar) => bar.label.length)) * 7.2)
 
 const CONFIG = { value: { label: "Value" } } satisfies ChartConfig
 const TICK = { fill: "var(--muted-foreground)" }
@@ -94,7 +97,7 @@ function BarLabel({
   return (
     <text
       data-bar-label=""
-      x={right ? left + w + 8 : left + w / 2}
+      x={right ? left + w + LABEL_GAP : left + w / 2}
       y={right ? top + h / 2 : top - 8}
       dy={right ? "0.35em" : undefined}
       textAnchor={right ? "start" : "middle"}
@@ -163,7 +166,7 @@ export function AppBars({ chart }: { chart: Chart }) {
         data={bars}
         layout="vertical"
         aria-label={describe(chart.title, bars)}
-        margin={{ top: 0, right: LABEL_ROOM, bottom: 0, left: 0 }}
+        margin={{ top: 0, right: labelRoom(bars), bottom: 0, left: 0 }}
       >
         <CartesianGrid horizontal={false} syncWithTicks />
         <XAxis
@@ -192,8 +195,9 @@ export function AppBars({ chart }: { chart: Chart }) {
         <Bar
           dataKey="value"
           radius={[0, 4, 4, 0]}
-          maxBarSize={20}
+          maxBarSize={22}
           isAnimationActive={false}
+          className="bench-bars"
         >
           <LabelList dataKey="label" content={<BarLabel side="right" />} />
         </Bar>
@@ -203,11 +207,7 @@ export function AppBars({ chart }: { chart: Chart }) {
 }
 
 /** One column per operating system. They are all Yap, so they are all teal. */
-export function PlatformColumns({
-  chart,
-}: {
-  chart: (typeof PLATFORM_CHARTS)[number]
-}) {
+export function PlatformColumns({ chart }: { chart: PlatformChart }) {
   const bars: BarDatum[] = PLATFORM_ORDER.map((id) => ({
     name: PLATFORMS[id].label,
     value: chart.values[id],

@@ -86,8 +86,8 @@
   transform: translateY(0);
 }
 
-/* Wispr-accurate waveform bar pulse for the interactive HUD preview */
-@keyframes hud-bar-pulse {
+/* Wispr-accurate waveform bar pulse for the interactive demos */
+@keyframes voice-bar-pulse {
   0%,
   100% {
     transform: scaleY(0.35);
@@ -106,26 +106,22 @@
   }
 }
 
-.hud-bar {
+.voice-bar {
   transform-origin: center;
-  animation: hud-bar-pulse 1s var(--ease-in-out) infinite;
+  animation: voice-bar-pulse 1s var(--ease-in-out) infinite;
 }
 
-@keyframes hud-spin {
+@keyframes voice-spin {
   to {
     transform: rotate(360deg);
   }
 }
 
-.hud-spinner {
+.voice-spinner {
   width: 14px;
   height: 14px;
   border-radius: 9999px;
-  background: conic-gradient(
-    from 0deg,
-    transparent 0deg 90deg,
-    #ffffff 360deg
-  );
+  background: conic-gradient(from 0deg, transparent 0deg 90deg, #ffffff 360deg);
   -webkit-mask: radial-gradient(
     farthest-side,
     transparent calc(100% - 2px),
@@ -136,7 +132,7 @@
     transparent calc(100% - 2px),
     #000 calc(100% - 1.5px)
   );
-  animation: hud-spin 1s linear infinite;
+  animation: voice-spin 1s linear infinite;
 }
 
 /* Keyboard keycap styling */
@@ -158,28 +154,26 @@
   color: var(--foreground);
 }
 
-@keyframes hud-stage-enter {
-  from {
-    opacity: 0;
-    transform: translateY(4px) scale(0.98);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
+.card-title {
+  font-size: 17px;
+  font-weight: 500;
+  line-height: 1.35;
+  letter-spacing: -0.012em;
+  color: var(--foreground);
+  text-wrap: balance;
 }
 
-.hud-stage-enter {
-  animation: hud-stage-enter 260ms var(--ease-out) both;
+.card-body {
+  font-size: 14.5px;
+  line-height: 1.6;
+  text-wrap: balance;
+  color: var(--muted-foreground);
 }
 
 @media (prefers-reduced-motion: reduce) {
   .reveal {
     opacity: 1;
     transform: none;
-  }
-  .hud-stage-enter {
-    animation: none;
   }
 }
 
@@ -188,6 +182,8 @@
 .hero-v2 {
   position: relative;
   isolation: isolate;
+  /* Stickers fly wherever they like, but never widen the page. */
+  overflow-x: clip;
   padding-bottom: 72px;
 }
 
@@ -214,6 +210,7 @@
    contracts on narrow displays, leaving room for the words on either side. */
 .combo-phrase {
   --space: clamp(112px, 100vw - 224px, 232px);
+  position: relative;
   display: grid;
   grid-template-columns: auto auto auto;
   align-items: center;
@@ -231,12 +228,15 @@
    so nothing can drift out of step. */
 .combo-phrase {
   --p: 1;
-  --pitch: 48px;
   --x: calc(var(--from) + (var(--to) - var(--from)) * var(--p));
 }
 
-.combo-start { transform: translateX(var(--x)); }
-.combo-end { transform: translateX(calc(-1 * var(--x))); }
+.combo-start {
+  transform: translateX(var(--x));
+}
+.combo-end {
+  transform: translateX(calc(-1 * var(--x)));
+}
 
 /* A window whose sides are the words: caps roll through it and never pass
    under the text. Its edges are soft while they travel and sit clear of the
@@ -249,7 +249,12 @@
   padding-block: 12px;
   margin-block: -12px;
   mask-image:
-    linear-gradient(transparent, black 10px, black calc(100% - 10px), transparent),
+    linear-gradient(
+      transparent,
+      black 10px,
+      black calc(100% - 10px),
+      transparent
+    ),
     linear-gradient(
       90deg,
       transparent var(--edge),
@@ -268,7 +273,9 @@
   opacity: 0;
 }
 
-.combo-row[data-current] { opacity: 1; }
+.combo-row[data-current] {
+  opacity: 1;
+}
 
 /* Consecutive rows sit one pitch apart, like caps on a drum. */
 .combo-row[data-enter] {
@@ -281,6 +288,12 @@
   transform: translateY(calc(var(--p) * var(--pitch)));
 }
 
+/* hero-keys.tsx sets the strength from the spring's speed on every frame, and drops
+   data-smear once there is none left. */
+.combo-phrase[data-smear] .combo-row:is([data-enter], [data-exit]) {
+  filter: url("#key-motion-blur");
+}
+
 .key {
   position: relative;
   height: 40px;
@@ -288,15 +301,27 @@
   background: center / 100% 100% no-repeat;
   color: white;
   font-weight: 420;
-  text-shadow: 0 .6px 1px black;
+  text-shadow: 0 0.6px 1px black;
 }
 
-.key[data-size="42"] { background-image: url("./assets/keys/42.webp"); }
-.key[data-size="46"] { background-image: url("./assets/keys/46.webp"); }
-.key[data-size="52"] { background-image: url("./assets/keys/52.webp"); }
-.key[data-size="64"] { background-image: url("./assets/keys/64.webp"); }
-.key[data-size="94"] { background-image: url("./assets/keys/94.webp"); }
-.key[data-size="232"] { background-image: url("./assets/keys/232.webp"); }
+.key[data-size="42"] {
+  background-image: url("./assets/keys/42.webp");
+}
+.key[data-size="46"] {
+  background-image: url("./assets/keys/46.webp");
+}
+.key[data-size="52"] {
+  background-image: url("./assets/keys/52.webp");
+}
+.key[data-size="64"] {
+  background-image: url("./assets/keys/64.webp");
+}
+.key[data-size="94"] {
+  background-image: url("./assets/keys/94.webp");
+}
+.key[data-size="232"] {
+  background-image: url("./assets/keys/232.webp");
+}
 
 .key-symbol {
   position: absolute;
@@ -306,19 +331,27 @@
   font-weight: 450;
 }
 
-.key[data-key="fn"] .key-symbol { font-size: 11.5px; }
+.key[data-key="fn"] .key-symbol {
+  font-size: 11.5px;
+}
 
-.key-label, .key-globe {
+.key-label,
+.key-globe {
   position: absolute;
   left: 6px;
   bottom: 9px;
   font-size: 11.5px;
 }
 
-.key-symbol + .key-label { font-size: 10.5px; }
-.key-globe { width: 13px; height: 13px; }
+.key-symbol + .key-label {
+  font-size: 10.5px;
+}
+.key-globe {
+  width: 13px;
+  height: 13px;
+}
 
-/* The desktop Yap floats over, in the hero and the HUD demo. It is the one
+/* The desktop Yap floats over, in the hero and the flow demo. It is the one
    place the page itself carries color. */
 .desktop {
   background:
@@ -327,126 +360,1231 @@
     linear-gradient(170deg, #07061a 0%, #1c1862 44%, #5a32b4 80%, #c0607f 100%);
 }
 
-.hero-screen {
+/* ---------- "yap." yaps back ---------- */
+
+.yap-word {
   position: relative;
-  overflow: hidden;
-  border-radius: 18px;
+  display: inline-block;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  line-height: inherit;
+  cursor: pointer;
+  user-select: none;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.yap-word-body {
+  display: inline-block;
+  transform-origin: 50% 82%;
+}
+
+/* The full stop is the last thing the light reaches, and it stays lit. */
+@property --yap-dot {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #fafafa;
+}
+
+.hero-yap {
+  /* Room for the descenders, so the focus ring goes around the word, not through it. */
+  padding: 0 0.05em 0.17em;
+  margin: 0 -0.05em -0.17em;
+}
+
+.hero-yap:focus-visible {
+  border-radius: 0.1em;
+}
+
+.hero-yap .yap-word-body {
+  --yap-dot: var(--foreground);
+  padding-bottom: 0.17em;
+  margin-bottom: -0.17em;
+  background:
+    linear-gradient(90deg, transparent 92.6%, var(--yap-dot) 92.6%),
+    linear-gradient(
+        102deg,
+        var(--foreground) 36%,
+        var(--yap) 48% 52%,
+        var(--foreground) 64%
+      )
+      100% 0 / 300% 100% var(--foreground);
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  transition:
+    translate 220ms var(--ease-out),
+    --yap-dot 200ms ease-out;
+}
+
+.hero-yap:focus-visible .yap-word-body {
+  --yap-dot: var(--yap);
+}
+
+@media (hover: hover) {
+  .hero-yap:hover .yap-word-body {
+    --yap-dot: var(--yap);
+    translate: 0 -0.022em;
+    background-position:
+      0 0,
+      0% 0;
+    transition:
+      translate 220ms var(--ease-out),
+      background-position 720ms cubic-bezier(0.45, 0.05, 0.45, 0.95),
+      --yap-dot 160ms ease-out 560ms;
+  }
+}
+
+/* Words fly out of the word in its own ems. The sticker inside has its own size. */
+.yap-pop {
+  position: absolute;
+  z-index: 1;
+  transform: translate(
+    calc(var(--throw-x) * var(--reach, 1) * 1em),
+    calc(var(--throw-y) * var(--reach, 1) * 1em)
+  );
+  animation: yap-throw 1100ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes yap-throw {
+  from {
+    transform: translate(0, 0.2em);
+  }
+  60% {
+    transform: translate(
+      calc(var(--throw-x) * var(--reach, 1) * 1em),
+      calc(var(--throw-y) * var(--reach, 1) * 1em)
+    );
+  }
+  to {
+    transform: translate(
+      calc(var(--throw-x) * var(--reach, 1) * 1.08em),
+      calc(var(--throw-y) * var(--reach, 1) * 1em - 8px)
+    );
+  }
+}
+
+.yap-sticker {
+  display: block;
+  padding: 8px 15px 9px;
+  border-radius: 18px 18px 18px 4px;
+  background: var(--yap);
+  color: #04110f;
+  font-family: var(--font-heading);
+  font-size: 23px;
+  font-weight: 660;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  white-space: nowrap;
+  -webkit-text-fill-color: currentcolor;
+  transform-origin: 0 100%;
+  transform: translate(-50%, -50%) rotate(var(--tilt));
+  animation: yap-sticker 1100ms ease-out both;
+}
+
+.yap-sticker[data-side="left"] {
+  border-radius: 18px 18px 4px;
+  background: var(--foreground);
+  transform-origin: 100% 100%;
+}
+
+@keyframes yap-sticker {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -50%) rotate(0deg) scale(0.2);
+  }
+  12% {
+    opacity: 1;
+    transform: translate(-50%, -50%) rotate(calc(var(--tilt) * 1.5)) scale(1.14);
+  }
+  24% {
+    transform: translate(-50%, -50%) rotate(calc(var(--tilt) * 0.8)) scale(0.96);
+  }
+  34% {
+    transform: translate(-50%, -50%) rotate(var(--tilt)) scale(1);
+  }
+  76% {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+    transform: translate(-50%, -50%) rotate(var(--tilt)) scale(0.94);
+  }
+}
+
+@media (max-width: 639px) {
+  .yap-sticker {
+    padding: 6px 11px 7px;
+    border-radius: 14px 14px 14px 3px;
+    font-size: 17px;
+  }
+  .yap-sticker[data-side="left"] {
+    border-radius: 14px 14px 3px;
+  }
+}
+
+/* ---------- Hero stage ---------- */
+
+.hero-stage {
+  position: relative;
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  align-items: center;
   gap: 14px;
-  padding: 20px 16px 68px;
+  padding: 14px 14px 66px;
+  border-radius: 20px;
   box-shadow: inset 0 0 0 1px rgb(255 255 255 / 10%);
 }
 
-@media (min-width: 800px) {
-  .hero-screen {
-    grid-template-columns: minmax(0, 600px) minmax(0, 34%);
-    justify-content: center;
-    gap: clamp(20px, 2.5vw, 36px);
-    padding: 40px 5% 80px;
-  }
+.hero-apps[data-slot="segmented-control"] {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  width: 100%;
+  border-color: rgb(255 255 255 / 12%);
+  background: rgb(0 0 0 / 55%);
+  backdrop-filter: blur(18px);
+}
+
+.hero-apps [data-slot="segmented-control-item"] {
+  height: 34px;
+  padding: 0 8px;
+  color: rgb(255 255 255 / 72%);
+}
+
+.hero-apps [data-slot="segmented-control-item"][data-checked] {
+  color: #fff;
+}
+
+/* Slides on a transform, because this one moves without anyone asking and `left` would
+   count as the page shifting. */
+.hero-apps [data-slot="segmented-control-indicator"] {
+  left: 0;
+  background: rgb(255 255 255 / 16%);
+  translate: var(--segmented-control-indicator-left) 0;
+  transition-property: translate, width;
+}
+
+/* All three apps share one cell of one height, so switching never moves the page. */
+.hero-windows {
+  display: grid;
 }
 
 .hero-window {
   position: relative;
+  z-index: 1;
+  grid-area: 1 / 1;
+  display: grid;
+  min-width: 0;
+  height: 312px;
+  transition:
+    opacity 180ms var(--ease-out),
+    transform 280ms var(--ease-out);
+}
+
+/* The last app stays put underneath until the next one has covered it. */
+.hero-window[data-active="false"] {
+  z-index: 0;
+  visibility: hidden;
+  opacity: 0;
+  transform: translateY(12px) scale(0.985);
+  transition:
+    opacity 0s 200ms,
+    transform 0s 200ms,
+    visibility 0s 200ms;
+}
+
+.app-window {
+  min-width: 0;
   overflow: hidden;
   border-radius: 12px;
-  background: #fdfcf9;
   box-shadow:
-    0 0 0 1px rgb(0 0 0 / 18%),
+    0 0 0 1px rgb(0 0 0 / 28%),
     0 24px 60px -12px rgb(0 0 0 / 60%);
   text-align: left;
 }
 
-@keyframes hero-caret-blink {
-  0%, 49% { opacity: 1; }
-  50%, 100% { opacity: 0; }
-}
-
-.hero-caret {
-  position: absolute;
-  left: 0;
-  top: 0;
-  width: 2px;
-  height: 1.15em;
-  margin-top: 0.28em;
-  background: #2b5bd7;
-  animation: hero-caret-blink 1.05s steps(1) infinite;
-}
-
-@keyframes hero-paste-in {
-  from { background: rgb(43 91 215 / 18%); }
-  to { background: rgb(43 91 215 / 0%); }
-}
-
-.hero-paste > span:last-child {
-  border-radius: 3px;
-  animation: hero-paste-in 1.4s var(--ease-out) both;
-}
-
-/* Speech bubble: what you are saying, word by word */
-.hero-bubble {
-  display: grid;
-  align-items: center;
-  padding: 12px 16px;
-  border-radius: 16px;
-  background: rgb(0 0 0 / 72%);
-  backdrop-filter: blur(14px);
-  color: var(--foreground);
-  font-family: var(--font-heading);
-  font-size: 17px;
-  font-weight: 500;
-  line-height: 1.4;
-  text-align: left;
-  opacity: 0;
-  transform: translateY(6px);
-  transition:
-    opacity 220ms var(--ease-out),
-    transform 220ms var(--ease-out);
-}
-
-.hero-bubble-on {
-  opacity: 1;
-  transform: translateY(0);
-}
-
-@media (min-width: 800px) {
-  .hero-bubble {
-    padding: 16px 18px;
-    font-size: clamp(17px, 1.7vw, 20px);
+@keyframes caret-blink {
+  0%,
+  49% {
+    opacity: 1;
+  }
+  50%,
+  100% {
+    opacity: 0;
   }
 }
 
-.hero-word {
-  opacity: 0.22;
+.app-caret {
+  display: inline-block;
+  width: 2px;
+  height: 1.2em;
+  margin-right: -2px;
+  border-radius: 1px;
+  background: #2b6cff;
+  vertical-align: -0.24em;
+}
+
+.app-caret-blink {
+  animation: caret-blink 1.05s steps(1) infinite;
+}
+
+/* Pasted text lights up like a selection, then lets go. */
+@keyframes just-landed {
+  from {
+    background-color: var(--flash, rgb(43 108 255 / 34%));
+  }
+}
+
+.just-landed {
+  border-radius: 3px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  animation: just-landed 1.3s var(--ease-out) both;
+}
+
+.hero-you {
+  display: grid;
+  gap: 12px;
+}
+
+.hero-bubble {
+  position: relative;
+  display: grid;
+  align-items: center;
+  padding: 13px 16px 14px;
+  border-radius: 16px;
+  background: #0a0913;
+  color: #fff;
+  font-family: var(--font-heading);
+  font-size: 17px;
+  font-weight: 500;
+  line-height: 1.38;
+  letter-spacing: -0.005em;
+  text-align: left;
+}
+
+/* The tail points at the key, because that's where you are. */
+.hero-bubble::after {
+  content: "";
+  position: absolute;
+  bottom: -6px;
+  left: 50%;
+  width: 14px;
+  height: 14px;
+  margin-left: -7px;
+  border-radius: 0 0 4px;
+  background: inherit;
+  clip-path: polygon(100% 0, 100% 100%, 0 100%);
+  transform: rotate(45deg);
+}
+
+.hero-bubble > p {
+  transition: opacity 180ms var(--ease-out);
+}
+
+.hero-bubble > p[data-shown="false"] {
+  opacity: 0;
+}
+
+.said-word {
+  opacity: 0.4;
   transition: opacity 160ms var(--ease-out);
 }
 
-.hero-word-on {
+.said-word-on {
   opacity: 1;
 }
 
-/* The words cleanup removes: struck through once as the section arrives. */
-.cleanup-cut {
-  color: rgb(161 161 161 / 72%);
-  text-decoration: none;
-  background: linear-gradient(var(--chart-2), var(--chart-2)) 0 54% / 0% 1.5px
+/* Words you took back. The line crosses them out, wrapped or not. */
+.cut {
+  background: linear-gradient(var(--chart-2), var(--chart-2)) 0 56% / 0% 2px
     no-repeat;
-  transition: background-size 420ms var(--ease-out) 380ms;
+  transition: background-size 320ms var(--ease-out);
 }
 
-.reveal[data-visible="true"] .cleanup-cut {
-  background-size: 100% 1.5px;
+.cut-on {
+  background-size: 100% 2px;
 }
 
-/* Where the cursor sits once the dictated text has landed. */
-.sample-caret {
+.cut-on .said-word-on {
+  opacity: 0.55;
+}
+
+/* The space bar from the hero line, big enough to lean on. */
+.yap-key {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 58px;
+  border-radius: 13px;
+  color: #fff;
+  cursor: pointer;
+  user-select: none;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
+}
+
+.yap-key-cap {
+  position: relative;
+  display: grid;
+  place-items: center;
+  height: 52px;
+  padding-bottom: 3px;
+  border-radius: 12px;
+  border: 1px solid rgb(255 255 255 / 14%);
+  background: linear-gradient(#3d3d43, #2a2a2e);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 18%),
+    0 6px 0 #131316,
+    0 6px 0 1px rgb(0 0 0 / 55%),
+    0 16px 26px -6px rgb(0 0 0 / 60%);
+  font-size: 16px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  transition:
+    transform 110ms var(--ease-out),
+    box-shadow 110ms var(--ease-out);
+}
+
+/* A little light in the corner, like Caps Lock. On means it's listening. */
+.yap-key-cap::after {
+  content: "";
+  position: absolute;
+  top: 9px;
+  right: 11px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #17171a;
+  box-shadow: inset 0 0 0 0.5px rgb(0 0 0 / 60%);
+  transition:
+    background-color 120ms ease-out,
+    box-shadow 120ms ease-out;
+}
+
+.yap-key[data-live] .yap-key-cap::after {
+  background: var(--yap);
+  box-shadow: 0 0 10px 1px rgb(45 212 191 / 75%);
+}
+
+.yap-key[data-down] .yap-key-cap {
+  transform: translateY(5px);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 12%),
+    0 1px 0 #131316,
+    0 1px 0 1px rgb(0 0 0 / 55%),
+    0 6px 14px -4px rgb(0 0 0 / 60%);
+}
+
+.hero-hint {
+  min-height: 20px;
+  color: rgb(255 255 255 / 78%);
+  font-size: 13.5px;
+  line-height: 20px;
+  text-align: center;
+}
+
+.hero-pill {
+  position: absolute;
+  inset: auto 0 18px;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+
+@media (min-width: 860px) {
+  .hero-stage {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 318px);
+    gap: 18px 40px;
+    padding: 20px 44px 70px;
+    align-items: center;
+  }
+  .hero-apps[data-slot="segmented-control"] {
+    grid-column: 1 / -1;
+    justify-self: center;
+    width: auto;
+  }
+  .hero-apps [data-slot="segmented-control-item"] {
+    padding: 0 16px;
+  }
+  .hero-window {
+    height: 326px;
+  }
+  .hero-you {
+    gap: 16px;
+  }
+  .hero-bubble {
+    padding: 17px 20px 18px;
+    font-size: 19px;
+  }
+}
+
+/* Dictated text landing on one of the page's own dark cards. */
+.just-landed-dark {
+  --flash: rgb(45 212 191 / 34%);
+  border-radius: 3px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  animation: just-landed 1.3s var(--ease-out) both;
+}
+
+@keyframes pill-enter {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.96);
+  }
+}
+
+.pill-enter {
+  animation: pill-enter 200ms var(--ease-out) both;
+}
+
+/* ---------- Flow: six moments and what Yap shows in each ---------- */
+
+.flow {
+  overflow: hidden;
+}
+
+.flow-moments[data-slot="segmented-control"] {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  padding: 8px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+}
+
+.flow-moments [data-slot="segmented-control-item"] {
+  position: relative;
+  overflow: hidden;
+  height: 40px;
+  padding: 0;
+}
+
+.flow-caption {
+  display: none;
+}
+
+@media (max-width: 359px) {
+  .flow-moments [data-slot="segmented-control-item"] {
+    font-size: 12px;
+    letter-spacing: -0.01em;
+  }
+}
+
+.flow-stage {
+  position: relative;
+  height: 336px;
+}
+
+.flow-stage-inner {
+  position: absolute;
+  inset: 0;
+}
+
+.flow-window {
+  position: absolute;
+  inset: 22px 16px auto;
+  height: 190px;
+  transition:
+    opacity 260ms var(--ease-out),
+    filter 260ms var(--ease-out),
+    transform 260ms var(--ease-out);
+}
+
+/* Nothing is selected, so the window steps back and the card has the floor. */
+.flow-window[data-away="true"] {
+  opacity: 0.35;
+  filter: blur(3px);
+  transform: scale(0.97);
+}
+
+.flow-voice {
+  position: absolute;
+  inset: auto 14px 20px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  animation: pill-enter 220ms var(--ease-out) both;
+}
+
+.flow-voice-card {
+  inset-block: 0;
+  justify-content: center;
+}
+
+.flow-heard,
+.flow-ticker {
+  color: #fff;
+  font-family: var(--font-heading);
+  font-size: 16px;
+  font-weight: 500;
+  line-height: 1.4;
+  letter-spacing: -0.005em;
+  text-shadow: 0 1px 10px rgb(10 6 30 / 45%);
+}
+
+@keyframes flow-word {
+  from {
+    opacity: 0.35;
+  }
+}
+
+.flow-heard > span {
+  animation: flow-word 180ms ease-out both;
+}
+
+@keyframes flow-ticker {
+  to {
+    transform: translateX(-50%);
+  }
+}
+
+.flow-ticker {
+  width: min(520px, 100%);
+  overflow: hidden;
+  white-space: pre;
+  mask-image: linear-gradient(
+    90deg,
+    transparent,
+    #000 22%,
+    #000 78%,
+    transparent
+  );
+}
+
+.flow-ticker > span {
   display: inline-block;
+  animation: flow-ticker 15s linear infinite;
+}
+
+.flow-keys {
+  display: none;
+}
+
+.flow-caption-below {
+  display: grid;
+  place-items: center;
+  min-height: 76px;
+  padding: 12px 20px;
+  border-top: 1px solid var(--border);
+  font-size: 14.5px;
+  line-height: 1.5;
+  text-align: center;
+  text-wrap: balance;
+}
+
+@keyframes flow-clock {
+  from {
+    transform: scaleX(0);
+  }
+}
+
+.flow-clock {
+  position: absolute;
+  inset: auto 0 0;
+  height: 2px;
+  background: var(--yap);
+  transform-origin: 0 50%;
+  animation: flow-clock linear both;
+}
+
+.flow[data-paused] .flow-clock {
+  animation-play-state: paused;
+}
+
+@media (min-width: 960px) {
+  .flow {
+    display: grid;
+    grid-template-columns: 372px minmax(0, 1fr);
+  }
+  .flow-moments[data-slot="segmented-control"] {
+    grid-template-columns: 1fr;
+    gap: 0;
+    padding: 10px;
+    border-right: 1px solid var(--border);
+    border-bottom: 0;
+  }
+  .flow-moments [data-slot="segmented-control-item"] {
+    display: grid;
+    justify-items: start;
+    align-content: center;
+    gap: 2px;
+    height: 74px;
+    padding: 0 16px;
+    border-radius: 10px;
+    text-align: left;
+    white-space: normal;
+  }
+  .flow-moments [data-slot="segmented-control-indicator"] {
+    border-radius: 10px;
+    background: rgb(255 255 255 / 7%);
+  }
+  .flow-label {
+    font-size: 15px;
+    letter-spacing: -0.01em;
+  }
+  .flow-caption {
+    display: block;
+    color: var(--muted-foreground);
+    font-size: 13.5px;
+    font-weight: 400;
+    line-height: 1.45;
+    text-wrap: balance;
+  }
+  .flow-stage {
+    height: auto;
+    min-height: 464px;
+  }
+  .flow-window {
+    inset: 44px 0 auto;
+    width: min(500px, 78%);
+    height: 214px;
+    margin-inline: auto;
+  }
+  .flow-voice {
+    bottom: 70px;
+    gap: 18px;
+  }
+  .flow-heard,
+  .flow-ticker {
+    font-size: 19px;
+  }
+  .flow-voice-card {
+    bottom: 40px;
+  }
+  .flow-keys {
+    position: absolute;
+    inset: auto 0 22px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 26px;
+  }
+  .flow-keys .text-muted-foreground {
+    color: rgb(255 255 255 / 80%);
+  }
+  .flow-caption-below {
+    display: none;
+  }
+}
+
+/* How long the offer stands: the app keeps Retry up for ten seconds. */
+@keyframes flow-countdown {
+  to {
+    stroke-dashoffset: 1;
+  }
+}
+
+.flow-countdown {
+  position: absolute;
+  inset: 0;
+  fill: none;
+  stroke: rgb(252 252 251 / 90%);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-dasharray: 1;
+  transform: rotate(-90deg);
+  animation: flow-countdown 10s linear both;
+}
+
+.flow[data-paused] .flow-countdown {
+  animation-play-state: paused;
+}
+
+/* ---------- Cleanup: cross it out, then close the gap ---------- */
+
+.cleanup-line {
+  background: linear-gradient(var(--chart-2), var(--chart-2)) 0 56% / 0% 1.5px
+    no-repeat;
+}
+
+.cleanup-line[data-on="true"] {
+  background-size: 100% 1.5px;
+  color: rgb(161 161 161 / 72%);
+  transition:
+    background-size 340ms var(--ease-out) calc(var(--order) * 70ms),
+    color 340ms var(--ease-out) calc(var(--order) * 70ms);
+}
+
+/* A one-column grid shrinks from its content's width to nothing, and `pre` keeps the
+   trailing space inside so the words either side end up one space apart. */
+.cleanup-gap {
+  display: inline-grid;
+  grid-template-columns: 1fr;
+  white-space: pre;
+  transition:
+    grid-template-columns 240ms var(--ease-out),
+    opacity 160ms var(--ease-out);
+}
+
+.cleanup-gap > span {
+  min-width: 0;
+  overflow: hidden;
+  overflow: clip;
+  overflow-clip-margin: 2px;
+}
+
+.cleanup-gap[data-gone="true"] {
+  grid-template-columns: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-columns 420ms var(--ease-in-out)
+      calc(var(--order) * 70ms + 420ms),
+    opacity 260ms var(--ease-out) calc(var(--order) * 70ms + 440ms);
+}
+
+.cleanup-gap[data-gone="true"] > span {
+  overflow: hidden;
+}
+
+/* "deploy" becomes "Deploy" the moment the "Um," before it closes, not sooner. */
+.cleanup-swap > .cleanup-gap[data-gone] {
+  transition:
+    grid-template-columns 90ms linear,
+    opacity 90ms linear;
+}
+
+.cleanup-swap[data-clean="true"] > .cleanup-gap[data-gone] {
+  transition-delay: calc(var(--order) * 70ms + 560ms);
+}
+
+/* ---------- Powers ---------- */
+
+.stereo {
+  position: relative;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 76px;
+  height: 148px;
+}
+
+.stereo-phones {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  display: grid;
+  place-items: center;
+  width: 76px;
+  height: 76px;
+  margin: -38px 0 0 -38px;
+  transition: opacity 300ms var(--ease-out);
+}
+
+.stereo-channel {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  mask-image: linear-gradient(90deg, transparent, #000 60%);
+}
+
+.stereo-channel + .stereo-channel {
+  mask-image: linear-gradient(270deg, transparent, #000 60%);
+}
+
+@keyframes stereo-bar {
+  0%,
+  100% {
+    scale: 1 0.42;
+  }
+  30% {
+    scale: 1 1;
+  }
+  55% {
+    scale: 1 0.62;
+  }
+  80% {
+    scale: 1 0.9;
+  }
+}
+
+.stereo-channel > span {
+  width: 4px;
+  border-radius: 4px;
+  background: var(--yap);
+  transition:
+    transform 420ms var(--ease-out),
+    background-color 300ms var(--ease-out);
+  animation: stereo-bar 1.3s var(--ease-in-out) infinite;
+}
+
+@media (max-width: 419px) {
+  .stereo-channel > span {
+    width: 3px;
+  }
+}
+
+/* Real music: every bar is a frequency band, so nothing here may animate itself. */
+.stereo[data-live] .stereo-channel > span {
+  height: 100% !important;
+  animation: none;
+  transition: background-color 300ms var(--ease-out);
+}
+
+/* Call quality: flat, gray and moving in big ugly steps. */
+.stereo[data-crisp="false"] .stereo-channel > span {
+  background: #6b6b6b;
+}
+
+.stereo[data-crisp="false"]:not([data-live]) .stereo-channel > span {
+  transform: scaleY(0.24);
+  animation-timing-function: steps(2);
+}
+
+.stereo[data-crisp="false"] .stereo-phones {
+  opacity: 0.45;
+}
+
+@keyframes music-bar {
+  0%,
+  100% {
+    transform: scaleY(0.25);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.music-bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  height: 24px;
+}
+
+.music-bars > span {
+  width: 3px;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--foreground);
+  transform-origin: 50% 100%;
+  animation: music-bar 0.9s ease-in-out infinite;
+  transition: scale 260ms var(--ease-out);
+}
+
+.music-bars[data-muted="true"] > span {
+  scale: 1 0.14;
+  background: rgb(255 255 255 / 40%);
+}
+
+.music-volume {
+  flex: 1;
+  min-width: 0;
+}
+
+.music-volume [data-slot="slider-control"] {
+  display: flex;
+  align-items: center;
+  height: 24px;
+  cursor: pointer;
+  touch-action: none;
+}
+
+.music-volume [data-slot="slider-track"] {
+  position: relative;
+  width: 100%;
+  height: 4px;
+  border-radius: 4px;
+  background: rgb(255 255 255 / 16%);
+}
+
+.music-volume [data-slot="slider-indicator"] {
+  height: 100%;
+  border-radius: 4px;
+  background: var(--foreground);
+}
+
+.music-volume [data-slot="slider-thumb"] {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--foreground);
+  box-shadow: 0 0 0 3px var(--background);
+}
+
+.music-volume [data-slot="slider-thumb"]:has(:focus-visible) {
+  box-shadow:
+    0 0 0 3px var(--background),
+    0 0 0 5px var(--ring);
+}
+
+/* It glides when Yap moves it, and sticks to the pointer when you do. */
+.music-volume:not([data-dragging])
+  :is([data-slot="slider-thumb"], [data-slot="slider-indicator"]) {
+  transition:
+    left 280ms var(--ease-out),
+    inset-inline-start 280ms var(--ease-out),
+    width 280ms var(--ease-out);
+}
+
+/* Where you had it, and where it's going back to. */
+.music-mark {
+  position: absolute;
+  top: -4px;
   width: 2px;
-  height: 1.1em;
-  margin-left: 2px;
+  height: 12px;
+  margin-left: -1px;
   border-radius: 1px;
   background: var(--yap);
-  vertical-align: -0.18em;
+  opacity: 0;
+  transition: opacity 160ms var(--ease-out);
+}
+
+.music-volume[data-talking] .music-mark {
+  opacity: 1;
+}
+
+.yap-key-small {
+  height: 48px;
+}
+
+.yap-key-small .yap-key-cap {
+  height: 43px;
+  font-size: 14.5px;
+}
+
+/* A gap in the sentence, waiting for you to drop the words in. */
+.spacing-slot {
+  position: relative;
+  display: inline-block;
+  width: 3px;
+  height: 1.24em;
+  margin-inline: 3px;
+  border-radius: 2px;
+  background: rgb(255 255 255 / 38%);
+  /* Not a baseline offset: Safari and Chrome disagree on an empty button's baseline. */
+  vertical-align: text-bottom;
+  cursor: pointer;
+  transition:
+    background-color 150ms var(--ease-out),
+    scale 150ms var(--ease-out);
+}
+
+.spacing-slot::after {
+  content: "";
+  position: absolute;
+  inset: -8px -14px;
+}
+
+@media (hover: hover) {
+  .spacing-slot:hover {
+    background: var(--yap);
+    scale: 1.3 1.1;
+  }
+}
+
+@keyframes history-progress {
+  from {
+    transform: scaleX(0);
+  }
+}
+
+.history-progress {
+  position: absolute;
+  inset: auto 0 0;
+  height: 2px;
+  background: var(--yap);
+  transform-origin: 0 50%;
+  animation: history-progress linear both;
+}
+
+@keyframes update-hop {
+  0% {
+    transform: none;
+  }
+  25% {
+    transform: scale(1.12, 0.86);
+  }
+  55% {
+    transform: translateY(-12px) scale(0.95, 1.06);
+  }
+  80% {
+    transform: translateY(0) scale(1.05, 0.95);
+  }
+  100% {
+    transform: none;
+  }
+}
+
+.update-icon {
+  transform-origin: 50% 100%;
+}
+
+.update-icon[data-state="new"] {
+  animation: update-hop 520ms var(--ease-out);
+}
+
+.update-progress {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--yap);
+  transform: translateX(-101%);
+}
+
+.update-progress[data-state="busy"] {
+  transform: translateX(-8%);
+  transition: transform 1250ms cubic-bezier(0.3, 0.1, 0.2, 1);
+}
+
+.update-progress[data-state="new"] {
+  transform: none;
+  transition: transform 160ms var(--ease-out);
+}
+
+/* ---------- Models: where your voice goes ---------- */
+
+@keyframes route-flow {
+  to {
+    background-position-x: 12px;
+  }
+}
+
+.route-line {
+  height: 2px;
+  background: repeating-linear-gradient(
+    90deg,
+    rgb(255 255 255 / 16%) 0 6px,
+    transparent 6px 12px
+  );
+  background-size: 12px 2px;
+}
+
+.route-line[data-on="true"] {
+  background-image: repeating-linear-gradient(
+    90deg,
+    var(--yap) 0 6px,
+    transparent 6px 12px
+  );
+  animation: route-flow 500ms linear infinite;
+}
+
+.route-line-left {
+  animation-direction: reverse !important;
+}
+
+/* ---------- Benchmarks ---------- */
+
+@keyframes bench-grow {
+  from {
+    transform: scaleX(0);
+  }
+}
+
+.bench-bars .recharts-bar-rectangle {
+  transform-box: fill-box;
+  transform-origin: 0 50%;
+  animation: bench-grow 520ms var(--ease-out) both;
+}
+
+/* ---------- Footer ---------- */
+
+.footer-live {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--yap);
+  box-shadow: 0 0 0 3px rgb(45 212 191 / 18%);
+}
+
+/* The letters rise out of the bottom edge of the page. */
+.footer-mark {
+  --lamp-x: 50%;
+  --lamp-y: 50%;
+  position: relative;
+  margin-top: 56px;
+  height: calc(var(--word) * 0.97);
+  --word: clamp(78px, (100vw - 40px) / 3.62, 306px);
+}
+
+@media (min-width: 768px) {
+  .footer-mark {
+    --word: clamp(78px, (100vw - 72px) / 3.62, 306px);
+  }
+}
+
+.footer-word {
+  display: block;
+  width: 100%;
+  font-family: var(--font-heading);
+  font-size: var(--word);
+  font-weight: 560;
+  line-height: 0.98;
+  letter-spacing: -0.05em;
+  text-align: center;
+  white-space: nowrap;
+  color: #141414;
+}
+
+.footer-word-text {
+  position: relative;
+  display: inline-block;
+}
+
+/* Only the outline, lit by a lamp that follows the pointer. The fill is painted over
+   the stroke, because a variable font's letters overlap themselves inside. */
+.footer-word-text::after {
+  content: attr(data-text);
+  position: absolute;
+  inset: 0;
+  color: #141414;
+  -webkit-text-stroke: 2.5px rgb(255 255 255 / 66%);
+  paint-order: stroke fill;
+  mask-image: radial-gradient(
+    circle calc(var(--word) * 0.75) at var(--lamp-x) var(--lamp-y),
+    #000,
+    transparent
+  );
+  opacity: 0;
+  transition: opacity 320ms var(--ease-out);
+}
+
+@media (hover: hover) {
+  .footer-mark:hover .footer-word-text::after {
+    opacity: 1;
+  }
+}
+
+.footer-word:focus-visible .footer-word-text::after {
+  opacity: 1;
+}
+
+/* It also passes over once as you arrive, so phones get to see it too. */
+@property --lamp-x {
+  syntax: "<length-percentage>";
+  inherits: true;
+  initial-value: 50%;
+}
+
+@keyframes footer-pass {
+  from {
+    --lamp-x: -10%;
+  }
+  to {
+    --lamp-x: 112%;
+  }
+}
+
+@keyframes footer-glow {
+  0%,
+  100% {
+    opacity: 0;
+  }
+  15%,
+  80% {
+    opacity: 1;
+  }
+}
+
+.footer-mark[data-arrived] {
+  animation: footer-pass 1900ms cubic-bezier(0.4, 0.1, 0.4, 1) 200ms;
+}
+
+.footer-mark[data-arrived] .footer-word-text::after {
+  animation: footer-glow 1900ms linear 200ms;
+}
+
+.footer-word .yap-pop {
+  --reach: 0.42;
 }

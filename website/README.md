@@ -45,8 +45,14 @@ shadcn on Base UI covers the rest: buttons, inputs, select, menus, alert dialogs
 ## Design rules
 
 - shadcn v4 neutral, dark only: `#000000` page, `#0a0a0a` cards, `#141414` popovers, 1px `white/10` borders. No blue-tinted grays. Color belongs to data, brand logos and the desktop wallpaper (`.desktop`).
-- Benchmark charts (`bench-charts.tsx`, numbers in `lib/benchmarks.ts`) are linear from zero, in the unit that was measured, with a value on every bar. `--yap` teal marks Yap and nothing else. Leave an app out of a chart rather than estimate its number.
-- The hero shortcut line runs on one spring: `hero-keys.tsx` writes `--p`, and the words, caps and mask all derive from it in `styles.css`. Giving any part its own timing makes the words lag behind the keys again.
+- Only `#benchmarks` is technical. Everywhere else, say what Yap does for someone, never what it's made of. A test fails on words like HUD, pill or ONNX outside that section.
+- Benchmark charts (`bench-charts.tsx`, numbers in `lib/benchmarks.ts`) are linear from zero, in the unit that was measured, with a value on every bar. `--yap` teal marks Yap and nothing else. Leave an app out of a chart rather than estimate its number, and keep the charts Yap loses. The e2e suite repeats every reading by hand, so a new measurement changes both files.
+- Every spoken correction on the page is the cleanup model's real output. `#cleanup` shows its four pairs, and the hero takes the rest from `Tests/cleanup.tsv` and `crates/yap-core/src/cleanup/mod.rs`. The model leaves some corrections alone, so a made-up pair can be false.
+- `lib/text-context.ts` and `lib/fuzzy.ts` are ports of `TextContextFormatter.swift` and `FuzzySearch.swift`. Change them together, or the demos stop behaving like the app.
+- Nothing makes a sound until someone clicks for it. Sounds (`lib/sounds.ts`) and music (`lib/jukebox.ts`) are synthesized, so there are no audio files, and the music stops when its section or the tab goes away.
+- The hero shortcut line runs on one spring: `hero-keys.tsx` writes `--p`, and the words, caps and mask all derive from it in `styles.css`. Giving any part its own timing makes the words lag behind the keys again. The vertical blur comes from the spring's speed on each frame and reaches exactly `0 0`, with the filter removed, before the caps settle.
+- The hero demo never shifts anything. A line that has landed keeps its own element and full windows scroll, because moving an element counts as layout shift. Demos that play on arrival (`useArrival`) rest on their finished state, so nothing is blank before you reach it.
+- `@property` is global. Registering a short name like `--x` changes every `--x` on the page, so give registered properties a specific name.
 - Geist for UI, Geist Mono for numbers. 14/20 base, 36px controls, 32px small.
 - Spacing (from prox / high-quality-leads): header and page share one centered 1440px container, so page content starts on the header title edge at every width; 24px page padding (16px on phones), 256px sidebar with 8px padding and 32px items, 16px between cards. Wide cards pad 16px top/bottom and 24px at the sides (12/16px on phones); narrow tiles pad evenly. List rows are at least 56px with 16/20px padding; table rows inset 16px; settings is a centered `max-w-3xl` column with sections 32px apart and the heading above the card.
 - Every control works from the keyboard with a visible focus ring; dialogs return focus.
@@ -55,4 +61,4 @@ shadcn on Base UI covers the rest: buttons, inputs, select, menus, alert dialogs
 
 ## Tests
 
-`apps/web/e2e/app.spec.ts` covers clean URLs and back/forward, the palette, chart keyboard inspection, persisted choices, table search/filter/sort, the archive flow (confirm, busy, removal), the plan select and row selection, form validation and server errors, density, shortcut help with focus return, 390px overflow on every page and reduced motion. A route guard fails any test that makes a non-localhost request.
+`apps/web/e2e/app.spec.ts` covers the hero demo by mouse, keyboard and by itself, layout shift across all nine dictations, the keycap spring and its blur, every sound, the cleanup switch, the six feature cards, every benchmark reading on all three systems at 320, 390, 768 and 1280px, tooltips, platform sync, overflow and reduced motion. A route guard fails any test that makes a non-localhost request.

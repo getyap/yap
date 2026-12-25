@@ -6,12 +6,12 @@ export function PlatformMeasurements() {
   return (
     <div className="mt-14">
       <h3 className="section-heading text-[22px] leading-[1.25] text-foreground sm:text-[26px]">
-        Measured on all three.
+        Checked before every release.
       </h3>
       <p className="mt-2 max-w-2xl text-[15px] leading-[1.6] text-muted-foreground">
-        A release ships only after 120 automated checks pass across macOS,
-        Windows and Linux: replayed dictations, injected faults, native UI, soak
-        tests and performance limits.
+        Nothing ships until 120 automated checks pass across macOS, Windows and
+        Linux: replayed dictations, injected faults, native UI, soak tests and
+        performance limits.
       </p>
 
       <div className="mt-6 grid grid-cols-1 gap-4 lg:grid-cols-2">
@@ -70,9 +70,9 @@ export function PlatformMeasurements() {
 
       <p className="footnote">
         v0.9.0 medians from CI machines, idle with no window open. Release to
-        paste uses a local test server, so it leaves out network and speech
-        recognition. Audio is AAC on macOS (about 10× smaller than WAV) and IMA
-        ADPCM on Windows and Linux (4× smaller).
+        paste is timed against a local test server that answers at once, so it
+        leaves out the network and the speech recognition. AAC is about 10×
+        smaller than WAV, IMA ADPCM 4×.
       </p>
     </div>
   )

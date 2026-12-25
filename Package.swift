@@ -36,7 +36,9 @@ let package = Package(
                 .linkedFramework("AVFoundation"),
                 .linkedFramework("Carbon"),
                 .linkedFramework("ApplicationServices"),
-                .linkedFramework("ServiceManagement")
+                .linkedFramework("ServiceManagement"),
+                // Nothing loads symbols from an app, and the table of their names was 0.7 MB.
+                .unsafeFlags(["-Xlinker", "-no_exported_symbols"])
             ]
         ),
         .executableTarget(

@@ -26,8 +26,13 @@ rm -rf "$APP_DIR"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 
 cp "$BIN_PATH" "$APP_DIR/Contents/MacOS/$BIN_NAME"
-# Drop local symbols (~40% of the binary once FluidAudio is linked); crash logs keep global symbols.
+# Drop the symbols (half of the binary once FluidAudio is linked). The dSYM beside the app names every
+# function in a crash log: atos -o dist/yap.dSYM -l <load address> <address>
 strip -x "$APP_DIR/Contents/MacOS/$BIN_NAME"
+if [[ -d "$BIN_PATH.dSYM" ]]; then
+  rm -rf "$ROOT/dist/$BIN_NAME.dSYM"
+  cp -R "$BIN_PATH.dSYM" "$ROOT/dist/$BIN_NAME.dSYM"
+fi
 # Stamp the real macOS SDK version into LC_BUILD_VERSION so macOS 26+ enables Liquid Glass UI
 # instead of falling back to legacy macOS 14 compatibility chrome.
 if command -v vtool >/dev/null 2>&1; then

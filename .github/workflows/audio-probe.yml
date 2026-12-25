@@ -16,9 +16,8 @@ jobs:
           brew install --cask blackhole-2ch
           sudo killall coreaudiod || true
           sleep 3
-          SwitchAudioSource -a
-          SwitchAudioSource -t output -s 'BlackHole 2ch'
-          SwitchAudioSource -t input -s 'BlackHole 2ch'
+          swiftc -O .github/setdev.swift -o /tmp/setdev
+          /tmp/setdev
       - name: Build both versions
         run: |
           git worktree add --detach ../old origin/main

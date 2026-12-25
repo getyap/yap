@@ -7,10 +7,7 @@ linux/target/
 crates/target/
 crates/yap-core/target/
 .qmlls.ini
-windows/YapUI/bin/
-windows/YapUI/obj/
-windows/YapUI.Tests/bin/
-windows/YapUI.Tests/obj/
+windows/YapUI/publish/
 testing/ui/windows/WinUiaHarness/bin/
 testing/ui/windows/WinUiaHarness/obj/
 testing/fixtures/audio/bench_10s.wav

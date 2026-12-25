@@ -1,5 +1,5 @@
-//! Pins what `yap.exe` and `YapUI.exe` must agree on to the files in `windows/YapUI.Tests/Golden`.
-//! The C# tests check the companion against the same files, so neither side can drift alone.
+//! Pins what `yap.exe` and `YapUI.exe` must agree on to the files in `windows/yap-ui/tests/golden`.
+//! The `yap-ui` tests check the companion against the same files, so neither side can drift alone.
 //!
 //! After an intended change, rewrite them with
 //! `YAP_UPDATE_GOLDEN=1 cargo test --manifest-path windows/Cargo.toml companion_contract`.
@@ -17,7 +17,7 @@ use crate::ui_proto::{
 };
 
 fn golden(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../YapUI.Tests/Golden").join(name)
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../yap-ui/tests/golden").join(name)
 }
 
 /// Compares as JSON, so line endings and formatting don't matter.

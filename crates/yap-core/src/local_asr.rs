@@ -491,22 +491,43 @@ pub fn download_model(
     let dir = model_dir(data_dir, id);
     let _active = ActiveDownload::start(&dir).ok_or(AsrError::AlreadyDownloading(id))?;
     let was_downloaded = is_downloaded(data_dir, id);
-    let result = fetch_files(model.files, &dir, &cancel, &|done| {
-        on_progress(done * DOWNLOAD_SHARE, "Downloading");
-    })
-    .and_then(|()| {
-        on_progress(DOWNLOAD_SHARE, "Preparing");
-        // Free the model in use, if idle, rather than holding two in memory.
-        unload();
-        let checked = LoadedAsr::load(&dir, model.arch)
-            .and_then(|mut loaded| loaded.transcribe(&[0; engine::SAMPLE_RATE]));
-        release_memory();
-        checked?;
-        if cancel.load(Ordering::Relaxed) {
-            return Err(AsrError::Cancelled);
-        }
+    let needs_ort = !crate::ort_runtime::is_available(data_dir);
+    let (ort_share, files_start) = if needs_ort { (0.12, 0.12) } else { (0.0, 0.0) };
+    let files_span = DOWNLOAD_SHARE - files_start;
+    let ort_result = if needs_ort {
+        crate::ort_runtime::ensure_downloaded_with_progress(data_dir, &cancel, |done| {
+            on_progress(done * ort_share, "Downloading");
+        })
+        .map_err(|err| {
+            if cancel.load(Ordering::Relaxed) {
+                AsrError::Cancelled
+            } else {
+                AsrError::Model(format!("{err:#}"))
+            }
+        })
+    } else {
         Ok(())
-    });
+    };
+    let result = ort_result
+        .and_then(|()| {
+            fetch_files(model.files, &dir, &cancel, &|done| {
+                on_progress(files_start + done * files_span, "Downloading");
+            })
+        })
+        .and_then(|()| {
+            on_progress(DOWNLOAD_SHARE, "Preparing");
+            // Free the model in use, if idle, rather than holding two in memory.
+            unload();
+            crate::ort_runtime::ensure_initialized(data_dir)?;
+            let checked = LoadedAsr::load(&dir, model.arch)
+                .and_then(|mut loaded| loaded.transcribe(&[0; engine::SAMPLE_RATE]));
+            release_memory();
+            checked?;
+            if cancel.load(Ordering::Relaxed) {
+                return Err(AsrError::Cancelled);
+            }
+            Ok(())
+        });
     match &result {
         Ok(()) => on_progress(1.0, "Ready"),
         // Files that can't be loaded are no use, and would make the model look downloaded.
@@ -680,6 +701,7 @@ fn with_model<T>(
     }
     if !is_loaded {
         *cache = None;
+        crate::ort_runtime::ensure_initialized(data_dir)?;
         let loaded = LoadedAsr::load(&dir, model.arch)?;
         *cache = Some((dir, loaded, Instant::now()));
         // Loading needs far more memory than the loaded model.

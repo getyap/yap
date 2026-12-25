@@ -1,5 +1,5 @@
 [workspace]
-members = ["yap-win"]
+members = ["yap-win", "yap-ui"]
 resolver = "2"
 
 [workspace.package]

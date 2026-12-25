@@ -17,7 +17,7 @@ use std::time::Instant;
 use serde_json::json;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::windows::named_pipe::ServerOptions;
-use tokio::runtime::Runtime;
+use tokio::runtime::Handle;
 use tokio::sync::broadcast::{self, error::RecvError};
 use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY};
 
@@ -97,7 +97,7 @@ pub struct UiIpcServer {
 }
 
 impl UiIpcServer {
-    pub fn start(rt: &Arc<Runtime>, dispatcher: AppDispatcher) -> Self {
+    pub fn start(rt: &Handle, dispatcher: AppDispatcher) -> Self {
         let (outbound_tx, _) = broadcast::channel(32);
         let companion = SharedCompanion::default();
         rt.spawn(run_pipe_loop(

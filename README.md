@@ -1,6 +1,6 @@
 # Yap
 
-Lightweight native macOS, Windows & Linux dictation app written in pure Swift/AppKit (macOS), Rust/Win32 + WinUI 3 (Windows), and Rust/Wayland + Qt6/Kirigami (Linux / KDE Plasma 6) — built as a fast, zero-Electron replacement for Wispr Flow.
+Lightweight native macOS, Windows & Linux dictation app written in pure Swift/AppKit (macOS), Rust/Win32 + Direct2D (Windows), and Rust/Wayland + Qt6/Kirigami (Linux / KDE Plasma 6) — built as a fast, zero-Electron replacement for Wispr Flow.
 
 Hold <kbd>Fn</kbd> on macOS, <kbd>Right Ctrl</kbd> on Windows, or <kbd>Ctrl+Space</kbd> on Linux (or any combo you bind) to dictate, release to paste at your cursor—or tap your hands-free shortcut (`Fn+Space` / `Ctrl+Space` / `Ctrl+Shift+Space`) to lock in without dropping a word.
 
@@ -98,18 +98,16 @@ On first launch, grant **Microphone** and **Accessibility** (required for global
 
 #### Windows
 
-Requires Windows 10/11 (x64), Rust (`rustup` / `cargo`, MSVC toolchain), and .NET 8 SDK (for the WinUI 3 Settings/History/Onboarding UI).
+Requires Windows 10/11 (x64) and Rust (`rustup` / `cargo`, MSVC toolchain). No .NET or WinUI runtime is needed.
 
 ```powershell
 cargo build --manifest-path windows/Cargo.toml --release
-dotnet publish windows/YapUI/YapUI.csproj -c Release -r win-x64 -o windows/target/release/ui
 .\windows\target\release\yap.exe
 ```
 
 Optional installer (requires Inno Setup 6):
 
 ```powershell
-dotnet publish windows/YapUI/YapUI.csproj -c Release -r win-x64 -o windows/YapUI/publish
 ./scripts/stage-windows-runtime.ps1
 iscc /DAppVersion=0.9.0 scripts\yap-installer.iss
 ```

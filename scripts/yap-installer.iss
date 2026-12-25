@@ -55,10 +55,11 @@ Source: "..\windows\target\release\concrt140.dll"; DestDir: "{app}"; Flags: igno
 Source: "..\ONNX-RUNTIME-LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\windows\target\release\{#AppExeName}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\favicon.ico"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\windows\YapUI\publish\*"; DestDir: "{app}\ui"; Excludes: "*.pdb"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\windows\target\release\YapUI.exe"; DestDir: "{app}\ui"; Flags: ignoreversion
 
 [InstallDelete]
-Type: files; Name: "{app}\ui\YapUI.pdb"
+; Remove legacy WinUI 3 / self-contained .NET payload from older installations.
+Type: filesandordirs; Name: "{app}\ui\*"
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExeName}"; IconFilename: "{app}\favicon.ico"
@@ -77,7 +78,7 @@ var
   ResultCode: Integer;
 begin
   Result := '';
-  // Close any open WinUI 3 companion window so {app}\ui\* files are never locked during upgrades.
+  // Close any open YapUI companion window so {app}\ui\YapUI.exe is never locked during upgrades.
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM YapUI.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
 
   if CheckForMutexes('{#AppMutexName}') then

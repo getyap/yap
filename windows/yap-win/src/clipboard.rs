@@ -33,12 +33,14 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClassNameW,
-    GetForegroundWindow, GetWindowLongPtrW, MsgWaitForMultipleObjects, PeekMessageW,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClassNameW,
+    GetForegroundWindow, GetWindowLongPtrW, IsWindow, MsgWaitForMultipleObjects, PeekMessageW,
     RegisterClassW, SetWindowLongPtrW, TranslateMessage, GWLP_USERDATA, HWND_MESSAGE, MSG,
     PM_REMOVE, QS_ALLINPUT, WM_DESTROYCLIPBOARD, WM_NCDESTROY, WM_RENDERALLFORMATS,
     WM_RENDERFORMAT, WNDCLASSW,
 };
+#[cfg(test)]
+use windows::Win32::UI::WindowsAndMessaging::DestroyWindow;
 
 use crate::test_seams::{self, Fault};
 
@@ -60,6 +62,8 @@ const MAX_SNAPSHOT_FORMAT_BYTES: usize = 32 * 1024 * 1024;
 const LEASE_WND_CLASS: PCWSTR = w!("YapClipboardLeaseWindow");
 static LEASE_WND_CLASS_INIT: OnceLock<Result<(), String>> = OnceLock::new();
 static PASTE_LOCK: Mutex<()> = Mutex::new(());
+// Reused across pastes while `PASTE_LOCK` is held so dictations skip repeated HWND churn.
+static PERSISTENT_LEASE_HWND: Mutex<Option<isize>> = Mutex::new(None);
 
 const VK_V: VIRTUAL_KEY = VIRTUAL_KEY(0x56);
 
@@ -177,8 +181,8 @@ impl ClipboardPaster {
         let text_to_paste =
             yap_core::text_context::format(text, before.as_deref(), after.as_deref());
 
-        // The message-only window owns and renders this paste on demand.
-        let Some(hwnd) = create_lease_window() else {
+        // The persistent message-only window owns and renders this paste on demand.
+        let Some(hwnd) = acquire_lease_window() else {
             crate::yap_log!("paste: failed to create hidden clipboard lease window");
             return false;
         };
@@ -202,7 +206,6 @@ impl ClipboardPaster {
                 crate::yap_log!("paste: OpenClipboard failed after retries");
                 unsafe {
                     SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-                    let _ = DestroyWindow(hwnd);
                 }
                 return false;
             };
@@ -242,7 +245,6 @@ impl ClipboardPaster {
         if !placed {
             unsafe {
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-                let _ = DestroyWindow(hwnd);
             }
             return false;
         }
@@ -306,9 +308,9 @@ impl ClipboardPaster {
             );
         }
 
-        // State stays alive on the stack until DestroyWindow returns.
+        // Detach stack-allocated LeaseState before releasing PASTE_LOCK; the HWND stays cached.
         unsafe {
-            let _ = DestroyWindow(hwnd);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
         }
 
         crate::yap_log!(
@@ -658,6 +660,22 @@ fn ensure_lease_window_class() -> Result<(), String> {
             Ok(())
         })
         .clone()
+}
+
+fn acquire_lease_window() -> Option<HWND> {
+    let mut slot = PERSISTENT_LEASE_HWND
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    if let Some(raw) = *slot {
+        let hwnd = HWND(raw as *mut c_void);
+        if unsafe { IsWindow(hwnd).as_bool() } {
+            return Some(hwnd);
+        }
+        *slot = None;
+    }
+    let hwnd = create_lease_window()?;
+    *slot = Some(hwnd.0 as isize);
+    Some(hwnd)
 }
 
 fn create_lease_window() -> Option<HWND> {

@@ -2,7 +2,7 @@
 
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use windows::core::{w, PCWSTR};
@@ -15,7 +15,7 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
     GetCursorPos, GetSystemMetrics, GetWindowLongPtrW, LoadIconW, LoadImageW, PostMessageW,
-    PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetForegroundWindow,
+    PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SendMessageW, SetForegroundWindow,
     SetWindowLongPtrW, TrackPopupMenuEx, GWLP_USERDATA, HICON, HMENU, IDI_APPLICATION, IMAGE_ICON,
     LR_DEFAULTCOLOR, LR_DEFAULTSIZE, LR_SHARED, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR,
     MF_STRING, MF_UNCHECKED, SM_CXSMICON, SM_CYSMICON, TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD,
@@ -81,6 +81,8 @@ struct TrayContext {
     on_action: Box<dyn Fn(TrayAction) + Send + Sync>,
     hicon: HICON,
     taskbar_created_msg: u32,
+    prepare_hwnd: AtomicIsize,
+    prepare_msg: u32,
 }
 
 pub struct TrayIcon {
@@ -137,6 +139,8 @@ impl TrayIcon {
             on_action,
             hicon,
             taskbar_created_msg,
+            prepare_hwnd: AtomicIsize::new(0),
+            prepare_msg: 0,
         });
         let ctx_ptr = Box::into_raw(ctx);
 
@@ -162,6 +166,18 @@ impl TrayIcon {
             last_tip: tip,
             destroyed: AtomicBool::new(false),
         })
+    }
+
+    /// Registers a coordinator window message sent synchronously right before the tray menu opens
+    /// so audio devices can be enumerated lazily instead of on startup.
+    pub fn set_prepare_target(&mut self, hwnd: HWND, msg: u32) {
+        if !self.ctx_ptr.is_null() {
+            unsafe {
+                let ctx = &mut *self.ctx_ptr;
+                ctx.prepare_msg = msg;
+                ctx.prepare_hwnd.store(hwnd.0 as isize, Ordering::Release);
+            }
+        }
     }
 
     pub fn update_state(
@@ -335,6 +351,15 @@ unsafe extern "system" fn tray_wnd_proc(
 }
 
 unsafe fn show_context_menu(hwnd: HWND, ctx: &TrayContext) {
+    let prepare_raw = ctx.prepare_hwnd.load(Ordering::Acquire);
+    if prepare_raw != 0 && ctx.prepare_msg != 0 {
+        let _ = SendMessageW(
+            HWND(prepare_raw as *mut _),
+            ctx.prepare_msg,
+            WPARAM(0),
+            LPARAM(0),
+        );
+    }
     let snapshot = match ctx.state.lock() {
         Ok(g) => g.clone(),
         Err(_) => return,

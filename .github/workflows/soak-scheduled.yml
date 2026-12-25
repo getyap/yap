@@ -213,20 +213,34 @@ jobs:
         with:
           workspaces: windows -> target
 
-      - name: Build release binary
+      - name: Build release binaries
         run: cargo build --manifest-path windows/Cargo.toml --release
 
       - name: Install the app-local MSVC runtime
         shell: pwsh
         run: ./scripts/stage-windows-runtime.ps1
 
-      - name: Setup .NET 8 SDK
-        uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: '8.0.x'
+      - name: Stage native YapUI companion for soak harness
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path windows/YapUI/publish | Out-Null
+          Copy-Item -Path windows/target/release/YapUI.exe -Destination windows/YapUI/publish/YapUI.exe -Force
 
-      - name: Publish WinUI 3 companion UI
-        run: dotnet publish windows/YapUI/YapUI.csproj -c Release -r win-x64 -o windows/YapUI/publish
+      - name: Download pinned ONNX Runtime for soak tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          ORT_DIR="$RUNNER_TEMP/ort"
+          mkdir -p "$ORT_DIR"
+          curl -fsSL --retry 3 \
+            https://github.com/microsoft/onnxruntime/releases/download/v1.24.2/onnxruntime-win-x64-1.24.2.zip \
+            -o "$ORT_DIR/ort.zip"
+          echo "8e3e9c826375352e29cb2614fe44f3d7a4b0ff7b8028ad7a456af9d949a7e8b0  $ORT_DIR/ort.zip" | sha256sum -c -
+          unzip -j -o "$ORT_DIR/ort.zip" \
+            "onnxruntime-win-x64-1.24.2/lib/onnxruntime.dll" \
+            "onnxruntime-win-x64-1.24.2/lib/onnxruntime_providers_shared.dll" \
+            -d "$ORT_DIR"
+          echo "ORT_DYLIB_PATH=$ORT_DIR/onnxruntime.dll" >> "$GITHUB_ENV"
 
       - name: Soak
         shell: bash

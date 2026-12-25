@@ -55,10 +55,16 @@ jobs:
             https://github.com/microsoft/onnxruntime/releases/download/v1.24.2/onnxruntime-win-x64-1.24.2.zip \
             -o "$ORT_DIR/ort.zip"
           echo "8e3e9c826375352e29cb2614fe44f3d7a4b0ff7b8028ad7a456af9d949a7e8b0  $ORT_DIR/ort.zip" | sha256sum -c -
-          unzip -j -o "$ORT_DIR/ort.zip" \
-            "onnxruntime-win-x64-1.24.2/lib/onnxruntime.dll" \
-            "onnxruntime-win-x64-1.24.2/lib/onnxruntime_providers_shared.dll" \
-            -d "$ORT_DIR"
+          python - "$ORT_DIR" <<'PY'
+          import pathlib, sys, zipfile
+          out = pathlib.Path(sys.argv[1])
+          with zipfile.ZipFile(out / "ort.zip") as zf:
+              for name in (
+                  "onnxruntime-win-x64-1.24.2/lib/onnxruntime.dll",
+                  "onnxruntime-win-x64-1.24.2/lib/onnxruntime_providers_shared.dll",
+              ):
+                  (out / pathlib.Path(name).name).write_bytes(zf.read(name))
+          PY
           echo "ORT_DYLIB_PATH=$ORT_DIR/onnxruntime.dll" >> "$GITHUB_ENV"
 
       - name: Exercise the pinned cleanup model on Windows

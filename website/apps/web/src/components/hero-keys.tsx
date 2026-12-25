@@ -1,5 +1,7 @@
-import { useEffect, useState, type CSSProperties } from "react"
+import { useEffect, useLayoutEffect, useRef, useState } from "react"
+import type { CSSProperties } from "react"
 import { Globe } from "lucide-react"
+import { animate, time } from "motion/react"
 
 const widths = {
   fn: 42,
@@ -59,6 +61,26 @@ function Key({ name }: { name: KeyName }) {
 }
 
 const GAP = 5
+/** How far apart two rows of caps sit on the drum. `--pitch` in styles.css reads it. */
+const PITCH = 48
+
+/* Arrives in about 200 ms, passes its mark by under 4% and is still by 320. */
+const SPRING = {
+  type: "spring",
+  stiffness: 520,
+  damping: 34,
+  mass: 1,
+} as const
+
+/* The smear a 60 fps camera would catch. During one frame a cap covers `v / 60` px,
+   and a streak of that length blurs like a Gaussian of streak / √12. The spring peaks
+   near 484 px/s, so the caps soften by about 2.2 px and are sharp again well before
+   they stop: below SHARP there is no blur left, so the tiny overshoot stays crisp. */
+const SHUTTER = 1 / 60
+const SHARP = 0.15
+const smear = (pxPerSecond: number) =>
+  Math.max(0, (Math.abs(pxPerSecond) * SHUTTER) / Math.sqrt(12) - SHARP)
+
 const combos = shortcuts.map((keys) => {
   const fixed = keys.reduce(
     (w, key) => w + (key === "Space" ? 0 : widths[key]),
@@ -67,7 +89,6 @@ const combos = shortcuts.map((keys) => {
   const space = keys.includes("Space")
   return {
     keys,
-    size: fixed + (space ? widths.Space : 0),
     width: space ? `calc(${fixed}px + var(--space))` : `${fixed}px`,
   }
 })
@@ -93,17 +114,68 @@ export function ComboKeys({
   const swapping = step > 0 && !reduced
   // The grid always reserves Command + Space. Move just the adjacent words
   // inward to meet the active caps without reflowing anything below the line.
+  const inset = (i: number) =>
+    `(var(--space) + ${widths.command + GAP}px - ${combos[i].width}) / 2`
   const style = {
-    "--inset": `calc((var(--space) + ${widths.command + GAP}px - ${combos[current].width}) / 2)`,
+    "--from": `calc(${inset(swapping ? previous : current)})`,
+    "--to": `calc(${inset(current)})`,
     "--key-gap": `${GAP}px`,
+    "--pitch": `${PITCH}px`,
   } as CSSProperties
 
+  // No Motion components here, so MotionConfig would have nothing to gate:
+  // `reduced` keeps the first shortcut on screen and never starts a spring.
+  const line = useRef<HTMLSpanElement>(null)
+  const blur = useRef<SVGFEGaussianBlurElement>(null)
+  useLayoutEffect(() => {
+    const node = line.current
+    const lens = blur.current
+    if (!node || !lens) return
+    const set = (p: number) => node.style.setProperty("--p", String(p))
+    // Only the vertical axis ever blurs, so the sides of the caps stay sharp. At rest
+    // the filter comes off entirely instead of running with nothing to do.
+    const focus = (y: number) => {
+      lens.setStdDeviation(0, y)
+      node.toggleAttribute("data-smear", y > 0)
+    }
+    focus(0)
+    if (!swapping) return set(1)
+    set(0)
+    let last = 0
+    let at = time.now()
+    const spring = animate(0, 1, {
+      ...SPRING,
+      onUpdate: (p) => {
+        const now = time.now()
+        // Two updates in one frame have no time between them to measure.
+        if (now > at) focus(smear(((p - last) * PITCH * 1000) / (now - at)))
+        last = p
+        at = now
+        set(p)
+      },
+      onComplete: () => focus(0),
+    })
+    return () => {
+      spring.stop()
+      focus(0)
+    }
+  }, [step, swapping])
+
   return (
-    <span
-      className="combo-phrase"
-      style={style}
-      data-shrinking={combos[current].size < combos[previous].size || undefined}
-    >
+    <span ref={line} className="combo-phrase" style={style}>
+      <svg aria-hidden="true" className="absolute size-0">
+        {/* The default region adds 10%, which would slice the smear off a 40px cap. */}
+        <filter
+          id="key-motion-blur"
+          x="-5%"
+          y="-40%"
+          width="110%"
+          height="180%"
+          colorInterpolationFilters="sRGB"
+        >
+          <feGaussianBlur ref={blur} stdDeviation="0 0" />
+        </filter>
+      </svg>
       <span className="combo-start">Hold</span>
       <span className="combo">
         {combos.map(({ keys }, i) => (

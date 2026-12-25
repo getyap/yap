@@ -19,9 +19,11 @@
     "@workspace/ui": "*",
     "d3-shape": "^3.2.1",
     "lucide-react": "^1.74.0",
+    "motion": "^15.0.3",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "react-router": "^7.18.5"
+    "react-router": "^7.18.5",
+    "recharts": "^3.11.3"
   },
   "devDependencies": {
     "@eslint/js": "^10",

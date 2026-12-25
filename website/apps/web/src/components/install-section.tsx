@@ -65,7 +65,7 @@ function CommandBar({ label, command }: { label: string; command: string }) {
         >
           {copied ? (
             <>
-              <Check className="size-3.5 text-chart-2" aria-hidden="true" />
+              <Check className="size-3.5 text-yap" aria-hidden="true" />
               <span>Copied</span>
             </>
           ) : (
@@ -95,12 +95,9 @@ export function InstallSection({
   onPlatformChange,
 }: InstallSectionProps) {
   return (
-    <section
-      id="install"
-      className="border-t border-white/[0.06] py-24 sm:py-28"
-    >
+    <section id="install" className="section">
       <div className="site-container">
-        <div className="rounded-[16px] border border-border bg-card p-7 sm:p-10">
+        <div className="panel p-5 min-[360px]:p-7 sm:p-10">
           <Tabs
             value={platform}
             onValueChange={(value) => {
@@ -109,11 +106,12 @@ export function InstallSection({
           >
             <div className="flex flex-col justify-between gap-6 sm:flex-row sm:items-end">
               <div className="max-w-xl">
-                <h2 className="section-heading text-[28px] leading-[1.15] text-foreground sm:text-[36px]">
+                <h2 className="section-heading section-title">
                   Ready in thirty seconds.
                 </h2>
                 <p className="mt-3 text-[15px] leading-[1.6] text-muted-foreground">
-                  Native on macOS, Windows and Linux. Free and open source.
+                  Download it, open it, say hello. Free and open source, on all
+                  three.
                 </p>
               </div>
 
@@ -144,16 +142,12 @@ export function InstallSection({
                         <span className="font-medium text-foreground/90">
                           {info.requirements}
                         </span>
-                        <span aria-hidden="true" className="text-white/20">
-                          ·
-                        </span>
-                        <span>{info.stack}</span>
                         {detected === id && (
                           <Badge
                             variant="outline"
-                            className="border-chart-2/30 bg-chart-2/10 text-chart-2"
+                            className="border-yap/30 bg-yap/10 text-yap"
                           >
-                            Detected
+                            That's you
                           </Badge>
                         )}
                       </div>
@@ -176,14 +170,14 @@ export function InstallSection({
 
                     <div className="flex shrink-0 flex-col gap-2.5 lg:items-end">
                       <div className="flex flex-wrap items-center gap-3">
-                        <Cta href={info.downloadUrl} icon="download" download>
+                        <Cta href={info.downloadUrl} download>
                           {info.downloadLabel}
                         </Cta>
-                        <Cta href={RELEASE_URL} variant="link">
+                        <Cta href={RELEASE_URL} variant="outline">
                           {VERSION} release notes
                         </Cta>
                       </div>
-                      <span className="text-[12.5px] text-muted-foreground lg:pr-3">
+                      <span className="text-[12.5px] text-muted-foreground">
                         {VERSION} · {info.size} · {info.memory}
                       </span>
                     </div>

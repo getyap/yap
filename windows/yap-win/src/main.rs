@@ -77,13 +77,6 @@ fn main() {
         std::process::exit(test_control::run_client(command));
     }
 
-    log::init();
-    yap_log!(
-        "yap v{} starting (pid={}, log={})",
-        updater::CURRENT_VERSION,
-        std::process::id(),
-        log::log_path().display()
-    );
     if let Err(err) = run_windows(&args) {
         yap_log!("fatal error: {err}");
     }
@@ -102,9 +95,6 @@ fn run_windows(args: &[String]) -> std::result::Result<(), String> {
     use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::System::Threading::CreateMutexW;
-    use windows::Win32::UI::Controls::{
-        InitCommonControlsEx, ICC_STANDARD_CLASSES, ICC_TAB_CLASSES, INITCOMMONCONTROLSEX,
-    };
     use windows::Win32::UI::HiDpi::{
         SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
     };
@@ -190,17 +180,20 @@ fn run_windows(args: &[String]) -> std::result::Result<(), String> {
         return Ok(());
     }
 
+    // Secondary launcher processes only signal the existing instance.
+    log::init();
+    yap_log!(
+        "yap v{} starting (pid={}, log={})",
+        updater::CURRENT_VERSION,
+        std::process::id(),
+        log::log_path().display()
+    );
     test_seams::init();
 
-    // 2. Per-Monitor V2 DPI awareness, COM, Common Controls.
+    // 2. Per-Monitor V2 DPI awareness and COM.
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        let icc = INITCOMMONCONTROLSEX {
-            dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
-            dwICC: ICC_STANDARD_CLASSES | ICC_TAB_CLASSES,
-        };
-        let _ = InitCommonControlsEx(&icc);
     }
 
     // 3. Create hidden coordinator message window.

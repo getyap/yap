@@ -18,3 +18,15 @@ foreach ($name in 'vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll') {
     if (!(Test-Path (Join-Path $crt.FullName $name))) { throw "Missing $name in $crt" }
 }
 Copy-Item -Path "$($crt.FullName)\*.dll" -Destination $dest -Force
+
+# Both workflows call this after publish. Report installed file bytes separately
+# from the compressed installer size emitted by ISCC.
+$ui = Join-Path $PSScriptRoot '..\windows\YapUI\publish'
+if (Test-Path (Join-Path $ui 'YapUI.exe')) {
+    $payload = Get-ChildItem -LiteralPath $ui -File -Recurse | Where-Object { $_.Extension -ne '.pdb' }
+    $bytes = ($payload | Measure-Object -Property Length -Sum).Sum
+    Write-Host ("YapUI installer payload: {0:N0} bytes across {1} files" -f $bytes, $payload.Count)
+    $payload | Sort-Object Length -Descending | Select-Object -First 10 | ForEach-Object {
+        Write-Host ("  {0,12:N0}  {1}" -f $_.Length, $_.Name)
+    }
+}

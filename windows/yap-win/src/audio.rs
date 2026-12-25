@@ -62,7 +62,7 @@ const TARGET_SAMPLE_RATE: u32 = 16_000;
 #[cfg(windows)]
 const CHUNK_SAMPLES: usize = 1_600;
 
-/// 100 ms WASAPI shared-mode capture buffer in 100-nanosecond REFERENCE_TIME units.
+/// 100 ms buffer for the polling fallback, in 100-nanosecond units.
 #[cfg(windows)]
 const CAPTURE_BUFFER_DURATION_HNS: i64 = 1_000_000;
 
@@ -114,8 +114,8 @@ impl AudioDeviceManager {
         mgr
     }
 
-    pub fn devices(&self) -> Vec<AudioInputDevice> {
-        self.devices.clone()
+    pub fn devices(&self) -> &[AudioInputDevice] {
+        &self.devices
     }
 
     pub fn active_device(&self) -> Option<AudioInputDevice> {
@@ -164,7 +164,7 @@ pub struct AudioRecorder {
 impl AudioRecorder {
     pub fn start(
         device_id: Option<&str>,
-        on_chunk: Box<dyn Fn(Vec<u8>) + Send + 'static>,
+        on_chunk: Box<dyn Fn(&[i16]) + Send + 'static>,
         on_level: Box<dyn Fn(f32) + Send + 'static>,
     ) -> Result<Self, String> {
         #[cfg(windows)]
@@ -175,6 +175,7 @@ impl AudioRecorder {
             if let Some(samples) = test_seams::injected_audio() {
                 return Self::start_injected(samples?, on_chunk, on_level);
             }
+            let started = Instant::now();
             let stop_flag = Arc::new(AtomicBool::new(false));
             let thread_stop = Arc::clone(&stop_flag);
             let wake = CaptureEvent::new().map(Arc::new);
@@ -187,6 +188,7 @@ impl AudioRecorder {
                 .spawn(move || {
                     capture_thread_main(
                         requested_id,
+                        started,
                         thread_stop,
                         thread_wake,
                         init_tx,
@@ -224,7 +226,7 @@ impl AudioRecorder {
     #[cfg(windows)]
     fn start_injected(
         samples: Vec<i16>,
-        on_chunk: Box<dyn Fn(Vec<u8>) + Send + 'static>,
+        on_chunk: Box<dyn Fn(&[i16]) + Send + 'static>,
         on_level: Box<dyn Fn(f32) + Send + 'static>,
     ) -> Result<Self, String> {
         let stop_flag = Arc::new(AtomicBool::new(false));
@@ -1067,16 +1069,17 @@ fn open_audio_client(
     let _mix_guard = CoTaskMemGuard(mix_ptr);
     let fmt = unsafe { parse_capture_format(mix_ptr) }?;
 
-    let flags = if event.is_some() {
-        AUDCLNT_STREAMFLAGS_EVENTCALLBACK
+    let (flags, buffer_duration) = if event.is_some() {
+        // Let the shared engine use its own buffer size when it signals each period.
+        (AUDCLNT_STREAMFLAGS_EVENTCALLBACK, 0)
     } else {
-        0
+        (0, CAPTURE_BUFFER_DURATION_HNS)
     };
     unsafe {
         audio_client.Initialize(
             AUDCLNT_SHAREMODE_SHARED,
             flags,
-            CAPTURE_BUFFER_DURATION_HNS,
+            buffer_duration,
             0,
             mix_ptr,
             None,
@@ -1099,10 +1102,11 @@ fn open_audio_client(
 #[cfg(windows)]
 fn capture_thread_main(
     requested_id: Option<String>,
+    started: Instant,
     stop_flag: Arc<AtomicBool>,
     wake: Option<Arc<CaptureEvent>>,
     init_tx: mpsc::SyncSender<Result<(), String>>,
-    on_chunk: Box<dyn Fn(Vec<u8>) + Send + 'static>,
+    on_chunk: Box<dyn Fn(&[i16]) + Send + 'static>,
     on_level: Box<dyn Fn(f32) + Send + 'static>,
 ) -> Vec<i16> {
     let _com = match ComGuard::new() {
@@ -1149,10 +1153,15 @@ fn capture_thread_main(
     };
 
     let mut resampler = LinearResampler::new(fmt.sample_rate, TARGET_SAMPLE_RATE);
-    let mut mono_buf: Vec<f32> = Vec::with_capacity(2048);
-    let mut resampled_buf: Vec<i16> = Vec::with_capacity(1024);
-    let mut pending_chunk: Vec<i16> = Vec::with_capacity(CHUNK_SAMPLES * 2);
+    let buffer_frames = unsafe { audio_client.GetBufferSize() }.unwrap_or(2048) as usize;
+    let output_frames =
+        (buffer_frames * TARGET_SAMPLE_RATE as usize).div_ceil(fmt.sample_rate as usize) + 1;
+    let mut mono_buf: Vec<f32> = Vec::with_capacity(buffer_frames);
+    let mut resampled_buf: Vec<i16> = Vec::with_capacity(output_frames);
+    let mut pending_chunk: Vec<i16> = Vec::with_capacity(CHUNK_SAMPLES + output_frames);
     let mut recorded: Vec<i16> = Vec::with_capacity(TARGET_SAMPLE_RATE as usize * 5);
+
+    let mut first_packet = true;
 
     // Reads every waiting packet. Returns `false` once the stream is dead.
     let mut drain_packets = |stop_early: bool| -> bool {
@@ -1189,7 +1198,20 @@ fn capture_thread_main(
                     let raw_bytes = unsafe { std::slice::from_raw_parts(data_ptr, byte_len) };
                     decode_to_mono_f32(raw_bytes, frames, fmt, &mut mono_buf);
                 }
+            }
+            let _ = unsafe { capture_client.ReleaseBuffer(num_frames) };
 
+            if frames > 0 {
+                if first_packet {
+                    first_packet = false;
+                    test_seams::emit("audio_first_packet", || {
+                        serde_json::json!({
+                            "ms_from_capture_start": test_seams::millis(started.elapsed()),
+                            "event_driven": event.is_some(),
+                            "frames": frames,
+                        })
+                    });
+                }
                 resampled_buf.clear();
                 resampler.push(&mono_buf, &mut resampled_buf);
                 if !resampled_buf.is_empty() {
@@ -1199,14 +1221,12 @@ fn capture_thread_main(
                     let mut sent = 0;
                     for chunk in pending_chunk.chunks_exact(CHUNK_SAMPLES) {
                         on_level(yap_core::audio_utils::level(chunk));
-                        on_chunk(yap_core::audio_utils::to_little_endian_bytes(chunk));
+                        on_chunk(chunk);
                         sent += CHUNK_SAMPLES;
                     }
                     pending_chunk.drain(..sent);
                 }
             }
-
-            let _ = unsafe { capture_client.ReleaseBuffer(num_frames) };
 
             if stop_early && stop_flag.load(Ordering::Acquire) {
                 return true;
@@ -1237,7 +1257,7 @@ fn capture_thread_main(
 
     if !pending_chunk.is_empty() {
         on_level(yap_core::audio_utils::level(&pending_chunk));
-        on_chunk(yap_core::audio_utils::to_little_endian_bytes(&pending_chunk));
+        on_chunk(&pending_chunk);
         pending_chunk.clear();
     }
 
@@ -1250,7 +1270,7 @@ fn injected_capture_main(
     mut samples: Vec<i16>,
     stop_flag: Arc<AtomicBool>,
     wake: Option<Arc<CaptureEvent>>,
-    on_chunk: Box<dyn Fn(Vec<u8>) + Send + 'static>,
+    on_chunk: Box<dyn Fn(&[i16]) + Send + 'static>,
     on_level: Box<dyn Fn(f32) + Send + 'static>,
 ) -> Vec<i16> {
     let mic_fault = test_seams::mic_fault();
@@ -1263,7 +1283,7 @@ fn injected_capture_main(
         while due - sent >= CHUNK_SAMPLES || (stopping && due > sent) {
             let chunk = &samples[sent..due.min(sent + CHUNK_SAMPLES)];
             on_level(yap_core::audio_utils::level(chunk));
-            on_chunk(yap_core::audio_utils::to_little_endian_bytes(chunk));
+            on_chunk(chunk);
             sent += chunk.len();
         }
         let disconnected =

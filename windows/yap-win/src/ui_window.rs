@@ -25,8 +25,9 @@ use windows::Win32::System::Registry::{
     REG_VALUE_TYPE,
 };
 use windows::Win32::UI::Controls::{
-    BST_CHECKED, BST_UNCHECKED, EM_SETCUEBANNER, NMHDR, TCIF_TEXT, TCITEMW, TCM_GETCURSEL,
-    TCM_INSERTITEMW, TCM_SETCURSEL, TCN_SELCHANGE, TCS_FOCUSNEVER, TCS_TABS, WC_TABCONTROLW,
+    InitCommonControlsEx, BST_CHECKED, BST_UNCHECKED, EM_SETCUEBANNER, ICC_STANDARD_CLASSES,
+    ICC_TAB_CLASSES, INITCOMMONCONTROLSEX, NMHDR, TCIF_TEXT, TCITEMW, TCM_GETCURSEL, TCM_INSERTITEMW,
+    TCM_SETCURSEL, TCN_SELCHANGE, TCS_FOCUSNEVER, TCS_TABS, WC_TABCONTROLW,
 };
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -512,6 +513,11 @@ fn ensure_classes_registered(inner: &Rc<RefCell<UiInner>>, hinstance: HMODULE) {
         return;
     }
     unsafe {
+        let controls = INITCOMMONCONTROLSEX {
+            dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
+            dwICC: ICC_STANDARD_CLASSES | ICC_TAB_CLASSES,
+        };
+        let _ = InitCommonControlsEx(&controls);
         let icon = load_app_icon(hinstance);
         let bg = GetSysColorBrush(COLOR_WINDOW);
 

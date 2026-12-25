@@ -148,7 +148,8 @@ pub struct StateSnapshot<'a> {
     pub launch_at_login: bool,
     pub version: &'a str,
     pub devices: Vec<IpcDevice<'a>>,
-    pub history: Vec<IpcHistoryEntry<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub history: Option<Vec<IpcHistoryEntry<'a>>>,
     pub playing_id: Option<&'a str>,
     pub update_state: IpcUpdateState<'a>,
 }
@@ -233,7 +234,7 @@ mod tests {
             launch_at_login: false,
             version: "1.0.0",
             devices: Vec::new(),
-            history: Vec::new(),
+            history: Some(Vec::new()),
             playing_id: None,
             update_state: IpcUpdateState::Idle,
         })

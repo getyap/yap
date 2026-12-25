@@ -238,18 +238,19 @@ impl AppController {
             false,
             last_transcript.is_some(),
             &config,
-            &devices,
+            devices,
             active_mic_name.as_deref(),
         );
 
         let d_ui = dispatcher.clone();
         let mut ui = UiWindows::new(config.clone(), Box::new(move |act| d_ui.send(AppMsg::Ui(act))));
-        ui.set_devices(devices);
+        ui.set_devices(devices.to_vec());
 
         let ui_ipc = UiIpcServer::start(&rt, dispatcher.clone());
 
         let d_sc = dispatcher.clone();
         let shortcuts = match ShortcutManager::start(
+            &rt,
             &config,
             Box::new(move |ev| d_sc.send(AppMsg::Event(ev))),
         ) {
@@ -337,10 +338,10 @@ impl AppController {
                         }
                         self.failed_samples = None;
                         self.last_transcript = Some(trimmed.clone());
-                        self.sync_tray();
+                        let text_for_hist = trimmed.clone();
+                        self.deliver(trimmed);
 
                         // Save to history on a background worker thread.
-                        let text_for_hist = trimmed.clone();
                         let d_hist = self.dispatcher.clone();
                         self.rt.spawn_blocking(move || {
                             match HistoryStore::save_in(&text_for_hist, &samples, &paths::history_dir()) {
@@ -351,8 +352,6 @@ impl AppController {
                                 Err(err) => crate::yap_log!("history: save failed: {err}"),
                             }
                         });
-
-                        self.deliver(trimmed);
                     }
                     Err(TranscriptionFailure::NoSpeech) => {
                         crate::yap_log!("transcription: no speech detected");
@@ -492,6 +491,7 @@ impl AppController {
             }
             AppMsg::UiDisconnected => {
                 self.ui_ready = false;
+                self.ui_ipc.invalidate_history();
                 // The stop button went away with the window. This also frees a decoded clip.
                 self.stop_history_playback();
                 if !self.ui.is_main_open() {
@@ -508,7 +508,7 @@ impl AppController {
                 if let Some(watcher) = &self.device_watcher {
                     watcher.rearm();
                 }
-                let prev_devices = self.audio_devices.devices();
+                let prev_devices = self.audio_devices.devices().to_vec();
                 let (devices, switched) = self.audio_devices.refresh();
                 let devices_changed = prev_devices.len() != devices.len()
                     || prev_devices.iter().zip(devices.iter()).any(|(a, b)| {
@@ -585,6 +585,7 @@ impl AppController {
 
     /// Shows an edited `history_entries` in whichever window is open.
     fn history_changed(&mut self) {
+        self.ui_ipc.invalidate_history();
         if self.ui.is_main_open() {
             self.ui.set_history(self.history_entries.clone());
         }
@@ -600,7 +601,7 @@ impl AppController {
             config: &self.config,
             models: &self.models,
             cleanup: &self.cleanup,
-            devices: &devices,
+            devices,
             history: &self.history_entries,
             playing_id: self.playing_id.as_deref(),
             update_state: &self.update_state,
@@ -794,7 +795,7 @@ impl AppController {
             is_busy,
             self.last_transcript.is_some(),
             &self.config,
-            &devices,
+            devices,
             active_name.as_deref(),
         );
     }
@@ -912,7 +913,7 @@ impl AppController {
             target_device_id.as_deref(),
             Box::new(move |chunk| {
                 if let Some(tx) = &session_tx {
-                    tx.send(chunk);
+                    tx.send(audio_utils::to_little_endian_bytes(chunk));
                 }
             }),
             Box::new(move |lvl| {
@@ -1357,12 +1358,17 @@ async fn clean_transcript(data_dir: PathBuf, text: String, model: TranscriptionM
     }
     let raw = text.clone();
     let started = Instant::now();
-    let work = tokio::task::spawn_blocking(move || {
+    let mut work = tokio::task::spawn_blocking(move || {
         cleanup::clean_for(&data_dir, &text, model.cleanup_asr())
     });
-    let cleaned = match tokio::time::timeout(CLEANUP_TIMEOUT, work).await {
+    let cleaned = match tokio::time::timeout(CLEANUP_TIMEOUT, &mut work).await {
         Ok(Ok(cleaned)) => Some(cleaned),
-        _ => None,
+        Ok(Err(_)) => None,
+        Err(_) => {
+            // Drop queued work after the deadline. In-flight ONNX calls finish on their worker.
+            work.abort();
+            None
+        }
     };
     test_seams::emit("cleanup_done", || {
         json!({

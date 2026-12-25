@@ -60,13 +60,13 @@ mod win32_impl {
         COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
     };
     use windows::Win32::Graphics::Gdi::{
-        AC_SRC_ALPHA, AC_SRC_OVER, ANTIALIASED_QUALITY, BI_RGB, BITMAPINFO, BITMAPINFOHEADER,
-        BLENDFUNCTION, CLIP_DEFAULT_PRECIS, CreateCompatibleDC, CreateDIBSection, CreateFontW,
-        DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, DRAW_TEXT_FORMAT, DT_CENTER,
-        DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteDC, DeleteObject,
-        DrawTextW, FF_DONTCARE, FW_NORMAL, FW_SEMIBOLD, GdiFlush, GetDC, GetMonitorInfoW, HBITMAP,
-        HDC, HFONT, HGDIOBJ, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
-        OUT_DEFAULT_PRECIS, ReleaseDC, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+        CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, DrawTextW,
+        GdiFlush, GetMonitorInfoW, MonitorFromPoint, SelectObject, SetBkMode, SetTextColor,
+        AC_SRC_ALPHA, AC_SRC_OVER, ANTIALIASED_QUALITY, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+        BLENDFUNCTION, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS,
+        DRAW_TEXT_FORMAT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE,
+        DT_VCENTER, FF_DONTCARE, FW_NORMAL, FW_SEMIBOLD, HBITMAP, HDC, HFONT, HGDIOBJ, MONITORINFO,
+        MONITOR_DEFAULTTONEAREST, OUT_DEFAULT_PRECIS, TRANSPARENT,
     };
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::System::Threading::GetCurrentThreadId;
@@ -162,6 +162,7 @@ mod win32_impl {
                     main_dib: None,
                     scratch_dib: None,
                     font_cache: FontCache::new(),
+                    wide_text: Vec::new(),
                     render_cache: HudRenderCache::default(),
                     still_frame_shown: false,
                 });
@@ -284,6 +285,7 @@ mod win32_impl {
         main_dib: Option<DibSurface>,
         scratch_dib: Option<DibSurface>,
         font_cache: FontCache,
+        wide_text: Vec<u16>,
         render_cache: HudRenderCache,
         /// The window already shows the picture every further frame would repeat.
         still_frame_shown: bool,
@@ -415,6 +417,7 @@ mod win32_impl {
             }
             self.main_dib = None;
             self.scratch_dib = None;
+            self.wide_text = Vec::new();
             self.render_cache = HudRenderCache::default();
             self.still_frame_shown = false;
             self.report_visibility(false);
@@ -499,22 +502,16 @@ mod win32_impl {
         /// Returns `true` once the frame is on screen.
         fn update_layered_surface(&mut self, frame: &HudFrame) -> bool {
             unsafe {
-                let screen_dc = GetDC(None);
-                if screen_dc.is_invalid() {
-                    return false;
-                }
-
                 // Ensure main 32-bit top-down DIB matches the rendered frame size.
                 let need_realloc = self
                     .main_dib
                     .as_ref()
                     .map_or(true, |d| d.width != frame.width || d.height != frame.height);
                 if need_realloc {
-                    self.main_dib = DibSurface::new(screen_dc, frame.width, frame.height);
+                    self.main_dib = DibSurface::new(frame.width, frame.height);
                 }
 
                 let Some(main_dib) = self.main_dib.as_mut() else {
-                    ReleaseDC(None, screen_dc);
                     return false;
                 };
 
@@ -535,7 +532,7 @@ mod win32_impl {
                         .as_ref()
                         .map_or(true, |d| d.width != frame.width || d.height != frame.height);
                     if need_scratch {
-                        self.scratch_dib = DibSurface::new(screen_dc, frame.width, frame.height);
+                        self.scratch_dib = DibSurface::new(frame.width, frame.height);
                     }
 
                     if let Some(scratch_dib) = self.scratch_dib.as_mut() {
@@ -544,6 +541,7 @@ mod win32_impl {
                                 main_dib,
                                 scratch_dib,
                                 &mut self.font_cache,
+                                &mut self.wide_text,
                                 op,
                                 self.dpi_scale,
                             );
@@ -574,9 +572,10 @@ mod win32_impl {
                     AlphaFormat: AC_SRC_ALPHA as u8,
                 };
 
-                let presented = UpdateLayeredWindow(
+                // Use the default palette for the 32-bit DIB.
+                UpdateLayeredWindow(
                     self.hwnd,
-                    screen_dc,
+                    HDC::default(),
                     Some(&pt_dst),
                     Some(&size),
                     main_dib.hdc,
@@ -585,10 +584,7 @@ mod win32_impl {
                     Some(&blend),
                     ULW_ALPHA,
                 )
-                .is_ok();
-
-                ReleaseDC(None, screen_dc);
-                presented
+                .is_ok()
             }
         }
 
@@ -813,10 +809,10 @@ mod win32_impl {
     }
 
     impl DibSurface {
-        unsafe fn new(screen_dc: HDC, width: u32, height: u32) -> Option<Self> {
+        unsafe fn new(width: u32, height: u32) -> Option<Self> {
             let width = width.max(1);
             let height = height.max(1);
-            let hdc = CreateCompatibleDC(screen_dc);
+            let hdc = CreateCompatibleDC(HDC::default());
             if hdc.is_invalid() {
                 return None;
             }
@@ -930,6 +926,7 @@ mod win32_impl {
         main_dib: &mut DibSurface,
         scratch_dib: &mut DibSurface,
         font_cache: &mut FontCache,
+        wide_text: &mut Vec<u16>,
         op: &TextDrawOp,
         dpi_scale: f32,
     ) {
@@ -963,7 +960,8 @@ mod win32_impl {
         SetBkMode(scratch_dib.hdc, TRANSPARENT);
         SetTextColor(scratch_dib.hdc, COLORREF(0x00FF_FFFF));
 
-        let mut wide: Vec<u16> = op.text.encode_utf16().collect();
+        wide_text.clear();
+        wide_text.extend(op.text.encode_utf16());
         let mut draw_rect = RECT {
             left: x0,
             top: y0,
@@ -973,7 +971,7 @@ mod win32_impl {
         let align_flag = if op.align_center { DT_CENTER } else { DT_LEFT };
         let flags: DRAW_TEXT_FORMAT =
             DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS | align_flag;
-        let _ = DrawTextW(scratch_dib.hdc, &mut wide, &mut draw_rect, flags);
+        let _ = DrawTextW(scratch_dib.hdc, wide_text, &mut draw_rect, flags);
         SelectObject(scratch_dib.hdc, old_font);
         let _ = GdiFlush();
 

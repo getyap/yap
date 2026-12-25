@@ -26,8 +26,7 @@ public sealed partial class MainWindow : Window
     private string? _copiedId;
     private string? _lastPlayingId;
     private string _searchQuery = "";
-    private ulong _lastHistoryHash;
-    private bool _hasHistoryHash;
+    private List<IpcHistoryEntry>? _lastHistory;
     private ulong _lastDevicesHash;
     private bool _hasDevicesHash;
     private readonly ObservableCollection<HistoryRowItem> _historyRows = [];
@@ -202,12 +201,10 @@ public sealed partial class MainWindow : Window
             _suppressEvents = false;
         }
 
-        // Only rebuild virtualized History list when entries or search query actually changed.
-        // Playback state changes update only the 1-2 affected rows in O(1) without rebuilding.
-        ulong historyHash = ComputeHistorySignature(state, _searchQuery);
-        if (!_hasHistoryHash || historyHash != _lastHistoryHash)
+        // The pipe client reuses the list on updates with unchanged history.
+        if (!ReferenceEquals(_lastHistory, state.History))
         {
-            RebuildHistoryList(historyHash);
+            RebuildHistoryList();
         }
         else if (_lastPlayingId != state.PlayingId)
         {
@@ -240,8 +237,10 @@ public sealed partial class MainWindow : Window
 
     private void SearchBox_TextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
     {
-        _searchQuery = sender.Text.Trim();
-        RebuildHistoryList(ComputeHistorySignature(_state, _searchQuery));
+        var query = sender.Text.Trim();
+        if (query == _searchQuery) return;
+        _searchQuery = query;
+        RebuildHistoryList();
     }
 
     // 64-bit FNV-1a, fed one UTF-16 code unit at a time.
@@ -256,18 +255,6 @@ public sealed partial class MainWindow : Window
         hash = HashValue(hash, (uint)(value?.Length ?? 0));
         foreach (char c in value.AsSpan())
             hash = HashValue(hash, c);
-        return hash;
-    }
-
-    private static ulong ComputeHistorySignature(StateSnapshot state, string query)
-    {
-        ulong hash = HashString(FnvOffsetBasis, query);
-        foreach (var entry in state.History)
-        {
-            hash = HashString(hash, entry.Id);
-            hash = HashValue(hash, (uint)entry.Text.Length);
-            hash = HashValue(hash, entry.HasAudio ? 1u : 0u);
-        }
         return hash;
     }
 
@@ -341,10 +328,9 @@ public sealed partial class MainWindow : Window
         HistoryEmptyHint.Text = $"Hold {primary} and speak — your dictations will appear here.";
     }
 
-    private void RebuildHistoryList(ulong historyHash)
+    private void RebuildHistoryList()
     {
-        _lastHistoryHash = historyHash;
-        _hasHistoryHash = true;
+        _lastHistory = _state.History;
 
         var filtered = FilterHistory(out var matches);
 

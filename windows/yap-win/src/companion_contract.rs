@@ -66,7 +66,7 @@ fn state_snapshot() {
             name: "Desk mic",
             is_default: true,
         }],
-        history: vec![IpcHistoryEntry {
+        history: Some(vec![IpcHistoryEntry {
             id: "2026-10-06_14-03-22",
             text: "naïve 日本語 😀",
             audio_path: "clip.wav".into(),
@@ -74,7 +74,7 @@ fn state_snapshot() {
             date_key: "2026-10-06",
             time_string: "14:03".into(),
             day_name: "Today".into(),
-        }],
+        }]),
         playing_id: Some("2026-10-06_14-03-22"),
         update_state: IpcUpdateState::Available {
             version: "9.9.9",

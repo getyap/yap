@@ -347,8 +347,16 @@ public class StateSnapshot
     [JsonPropertyName("devices")]
     public List<IpcDevice> Devices { get; set; } = new();
 
+    private List<IpcHistoryEntry>? _history;
+
     [JsonPropertyName("history")]
-    public List<IpcHistoryEntry> History { get; set; } = new();
+    public List<IpcHistoryEntry> History
+    {
+        get => _history ??= [];
+        set => _history = value;
+    }
+
+    internal void ReuseHistoryFrom(StateSnapshot previous) => _history ??= previous.History;
 
     [JsonPropertyName("playing_id")]
     public string? PlayingId { get; set; }

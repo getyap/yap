@@ -76,17 +76,23 @@ final class ClipboardPaster {
         }
     }
 
-    /// How long another app gets to react to the borrowed clipboard before Cmd+V. One that takes the
+    /// How long other apps get to react to the borrowed clipboard before Cmd+V. One that takes the
     /// clipboard as soon as it changes is noticed, and its text is never pasted.
-    private static let settleMilliseconds = 5
+    private static let settleMilliseconds = 60
+    /// The same once a paste has shown that no open app reacts.
+    private static let quietSettleMilliseconds = 5
     /// How long the text stays after an app has read it, for apps that read more than once.
     private static let lingerMilliseconds = 180
 
     /// Gathered while the transcript is on its way, so that none of it delays the paste.
     private var cursor: Task<CursorContext?, Never>?
     private var clipboard: (changeCount: Int, items: [SavedClipboardItem])?
-    /// The user's clipboard while the transcript is in its place.
-    private var borrowed: (items: [SavedClipboardItem], changeCount: Int)?
+    private var openApps: Int?
+    /// The user's clipboard while the transcript is in its place, and how many apps are there to react.
+    private var borrowed: (items: [SavedClipboardItem], changeCount: Int, openApps: Int)?
+    /// How many apps were open during the last paste, if none of them touched the clipboard before Yap gave
+    /// it back. As long as no other app is opened, none of them can be expected to.
+    private var quietApps: Int?
     /// Finishes when the previous paste has given the clipboard back.
     private var lease: Task<Void, Never>?
     private var isPasting = false
@@ -104,6 +110,7 @@ final class ClipboardPaster {
             guard let self, self.lease == nil, !self.isPasting else { return }
             let pasteboard = NSPasteboard.yap
             self.clipboard = (pasteboard.changeCount, self.snapshot(pasteboard))
+            self.openApps = Self.countOpenApps()
         }
     }
 
@@ -112,6 +119,7 @@ final class ClipboardPaster {
         cursor?.cancel()
         cursor = nil
         clipboard = nil
+        openApps = nil
     }
 
     /// Pastes `text` into the focused app and returns once an app has read it: `true` if one did, `false`
@@ -161,14 +169,17 @@ final class ClipboardPaster {
         // 4. Borrow the clipboard.
         let pasteboard = NSPasteboard.yap
         let saved = clipboard.flatMap { $0.changeCount == pasteboard.changeCount ? $0.items : nil } ?? snapshot(pasteboard)
+        let apps = openApps ?? Self.countOpenApps()
+        let isQuiet = apps == quietApps
+        quietApps = nil // Until this paste, too, has gone by.
         var (provider, lent) = lend(textToPaste, on: pasteboard)
-        borrowed = (saved, lent)
-        await Self.pause(milliseconds: Self.settleMilliseconds)
+        borrowed = (saved, lent, apps)
+        await Self.pause(milliseconds: isQuiet ? Self.quietSettleMilliseconds : Self.settleMilliseconds)
         if provider.fetchedAt != nil, pasteboard.changeCount == lent {
             // A clipboard manager read it already. macOS would answer the target app from its own copy,
             // and Yap couldn't tell whether the paste arrived, so offer it afresh.
             (provider, lent) = lend(textToPaste, on: pasteboard)
-            borrowed = (saved, lent)
+            borrowed = (saved, lent, apps)
         }
         if TestFaults.trips(.clipboardBusy) {
             pasteboard.clearContents()
@@ -224,11 +235,14 @@ final class ClipboardPaster {
     /// Restores the user's clipboard, unless another app has put something newer there. Also called when
     /// Yap quits, because the transcript on the clipboard is a promise that ends with it.
     func giveBack() {
-        guard let (items, changeCount) = borrowed else { return }
+        guard let (items, changeCount, openApps) = borrowed else { return }
         borrowed = nil
         let pasteboard = NSPasteboard.yap
         let stillOwned = pasteboard.changeCount == changeCount
-        if stillOwned { restore(items, to: pasteboard) }
+        if stillOwned {
+            restore(items, to: pasteboard)
+            quietApps = openApps
+        }
         TestTelemetry.emit(event: "clipboard_restored", data: ["restored": stillOwned])
     }
 
@@ -239,6 +253,8 @@ final class ClipboardPaster {
     }
 
     // MARK: - Helpers
+
+    private static func countOpenApps() -> Int { NSWorkspace.shared.runningApplications.count }
 
     /// Puts the text on the clipboard as a promise, marked so that clipboard managers leave it alone.
     private func lend(_ text: String, on pasteboard: NSPasteboard) -> (provider: LeaseProvider, changeCount: Int) {

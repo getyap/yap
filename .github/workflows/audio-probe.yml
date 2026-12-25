@@ -5,21 +5,39 @@ on:
 permissions:
   contents: read
 jobs:
-  probe:
+  paste:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15]
+        os: [macos-26, macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
+    env: { YAP_TEST_ACTIVATE_UI: '1' }
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
       - name: Newest Xcode on this image
         run: |
-          ls -d /Applications/Xcode*.app
           sudo xcode-select -s "$(ls -d /Applications/Xcode_2*.app | sort -V | tail -1)"
           swift --version
+      - name: Build
+        run: |
+          git worktree add --detach ../old origin/main
+          keep() { mkdir -p ../bins/$1 && cp -R .build/release/yap .build/release/yap_Yap.bundle ../bins/$1/; }
+          swift build -c release --product yap 2>&1 | tail -1 && keep new
+          python3 .github/trace_patch.py . && swift build -c release --product yap 2>&1 | grep -E "error|Compiling|Build" | tail -3 && keep traced && git checkout Sources
+          (cd ../old && swift build -c release --product yap 2>&1 | tail -1)
+          swiftc -O .github/livetarget.swift -o /tmp/livetarget
+      - name: Live paste
+        run: python3 .github/live_paste.py old=../old/.build/release/yap new=../bins/new/yap traced=../bins/traced/yap old=../old/.build/release/yap new=../bins/new/yap
+  audio:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - name: Newest Xcode on this image
+        run: sudo xcode-select -s "$(ls -d /Applications/Xcode_2*.app | sort -V | tail -1)"
       - name: Virtual audio device
         run: |
           brew install --cask blackhole-2ch
@@ -29,25 +47,14 @@ jobs:
           /tmp/setdev
           swiftc -O .github/streams.swift -o /tmp/streams
           /tmp/streams
-      - name: Build both versions
+      - name: Build
         run: |
           git worktree add --detach ../old origin/main
           keep() { mkdir -p ../bins/$1 && cp -R .build/release/yap .build/release/yap_Yap.bundle ../bins/$1/; }
           swift build -c release --product yap 2>&1 | tail -2 && keep new
-          # Fallback 1: no device counts as one that can be read directly.
-          sed -i '' 's/case .builtIn, .usb, .virtual: return true/case .builtIn, .usb, .virtual: return false/' Sources/Yap/AudioRecorder.swift
-          swift build -c release --product yap 2>&1 | tail -1 && keep engine && git checkout Sources
-          # Fallback 2: the device opens and stays silent.
-          sed -i '' 's/guard let data = buffer.mData, buffer.mNumberChannels > 0 else { return }/guard let data = buffer.mData, buffer.mNumberChannels > 99 else { return }/' Sources/YapCore/DeviceInput.swift
-          swift build -c release --product yap 2>&1 | tail -1 && keep silent && git checkout Sources
+          # The same without leaving the outputs alone.
+          sed -i '' 's/^        leaveOutputsAlone()$//' Sources/YapCore/DeviceInput.swift
+          swift build -c release --product yap 2>&1 | tail -1 && keep both && git checkout Sources
           (cd ../old && swift build -c release --product yap 2>&1 | tail -2)
-      - name: Unit tests
-        run: swift run -c release YapTests | tail -3
       - name: Probe
-        run: python3 .github/audio_probe.py old=../old/.build/release/yap new=../bins/new/yap engine=../bins/engine/yap silent=../bins/silent/yap
-      - name: Replay and faults on this macOS
-        if: ${{ !cancelled() }}
-        env: { YAP_TEST_ACTIVATE_UI: '1' }
-        run: |
-          python3 testing/replay/run_replay.py --platform macos | grep -E "passed|failed|PASSED|FAILED|  - "
-          python3 testing/faults/run_faults.py --platform macos | grep -E "passed|failed|PASSED|FAILED|  - "
+        run: python3 .github/audio_probe.py old=../old/.build/release/yap new=../bins/new/yap both=../bins/both/yap

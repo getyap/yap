@@ -16,6 +16,11 @@ Thread.detachNewThread {
     while let line = readLine() {
         DispatchQueue.main.sync {
             if line == "reset" { view.string = "said that"; view.setSelectedRange(NSRange(location: 9, length: 0)); if !window.isKeyWindow { app.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil) } }
+            // The shortcut, as a keyboard would send it.
+            if line == "down" || line == "up" {
+                let event = CGEvent(keyboardEventSource: CGEventSource(stateID: .hidSystemState), virtualKey: 105, keyDown: line == "down")
+                event?.flags = []; event?.post(tap: .cghidEventTap)
+            }
             print(view.string)
         }
     }

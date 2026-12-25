@@ -21,22 +21,22 @@ real_target, real_spawn = runner.Target, runner.spawn_yap
 def live_spawn(command, env, **rest): return real_spawn(command, env={k: v for k, v in env.items() if k != "YAP_TEST_PASTEBOARD"}, **rest)
 
 def quantiles(values):
-    v = sorted(values); return f"median {statistics.median(v):6.1f}  p95 {v[int(len(v) * .95)]:6.1f}  max {v[-1]:6.1f} ms"
+    v = sorted(x for x in values if x == x) or [float("nan")]; return f"median {statistics.median(v):6.1f}  p95 {v[int(len(v) * .95)]:6.1f}  max {v[-1]:6.1f} ms"
 
 builds = [a.split("=", 1) for a in sys.argv[1:]]
 with MockServer() as server:
     for name, binary in builds:
         runner.Target, runner.spawn_yap = LiveTarget, live_spawn
-        work = runner.work_dir(); runner.prepare_data(work, runner.app_config())
+        work = runner.work_dir(); runner.prepare_data(work, {**runner.app_config(), "smartContextFormatting": True})
         yap = runner.Yap(runner.staged(Path(binary)), work, runner.Cloud(server.base_url))
         try:
             yap.send("close_window"); time.sleep(1); times, modes, wrong = [], collections.Counter(), []
-            for i in range(41):
-                yap.target.ask("reset"); time.sleep(0.05); yap.record("context_continuation.wav"); done = yap.outcome()
+            for i in range(31):
+                yap.target.ask("reset"); time.sleep(0.05); yap.drain(); yap.target.ask("down"); yap.wait("record_start"); time.sleep(0.1); yap.target.ask("up"); done = yap.outcome()
                 text = yap.target.ask("get"); modes[(done.get("pasted"), done.get("smart_context"), done.get("paste_mode"))] += 1
                 if text != "said that and then deploy it.": wrong.append(text)
                 times.append(done.get("release_to_paste_ms") or float("nan")); time.sleep(0.05)
-            print(f"{name:7} live: first {times[0]:.1f} ms, then {quantiles(times[1:])}  {dict(modes)}  wrong texts: {len(wrong)} {wrong[:2]}")
+            print(yap.log.read_text()[-300:] if name != "traced" else ""); print(f"{name:7} live: first {times[0]:.1f} ms, then {quantiles(times[1:])}  {dict(modes)}  wrong texts: {len(wrong)} {wrong[:2]}")
             steps = collections.defaultdict(list)
             for line in yap.log.read_text().splitlines():
                 if line.startswith("STEPS "):
@@ -49,7 +49,7 @@ with MockServer() as server:
     # A new instance every time, as in the harness: another process takes the clipboard before the paste.
     for name, binary in builds:
         seen, noticed = collections.Counter(), []
-        for i in range(30):
+        for i in range(20):
             work = runner.work_dir(); runner.prepare_data(work, runner.app_config())
             yap = runner.Yap(runner.staged(Path(binary)), work, runner.Cloud(server.base_url))
             try:

@@ -43,13 +43,16 @@ for build in sys.argv[1:]:
                   f"audio missing at the end: median {statistics.median(missing):6.1f} ms, worst {max(missing):.1f}")
             # A steady tone, to see that nothing is dropped, repeated or played at the wrong speed.
             clip = work / "tone.wav"; tone(clip, 2.0)
-            before = len(yap.history()); yap.drain(); yap.send("start_recording", mode="hold"); player = subprocess.Popen(["afplay", str(clip)]); player.wait(); yap.send("stop_recording")
+            before = len(yap.history()); yap.drain(); yap.send("start_recording", mode="hold"); time.sleep(0.6 if name == "silent" else 0.2)
+            print(f"{name:6} while recording (pid {yap.pid}):", subprocess.run(["/tmp/streams"], capture_output=True, text=True).stdout.strip())
+            player = subprocess.Popen(["afplay", str(clip)]); player.wait(); yap.send("stop_recording")
             yap.wait("paste_done", "transcribe_failed", timeout=30); saved = pcm(yap.history_after(before + 1)[0]["audio"])
             loud = [i for i in range(0, len(saved) - 160, 160) if max(abs(v) for v in saved[i:i + 160]) > 3000]
             inside = saved[loud[0] + 1600:loud[-1] - 1600]; ups = [i - inside[i - 1] / (inside[i] - inside[i - 1]) for i in range(1, len(inside)) if inside[i - 1] < 0 <= inside[i]]
             periods = [b - a for a, b in zip(ups, ups[1:])]; hz = 16000 / statistics.fmean(periods); odd = sum(abs(p - 16) > 1.5 for p in periods)
             print(f"{name:6} tone: {(loud[-1] - loud[0]) / 16:.0f} ms heard of 2000, {hz:.2f} Hz, {odd} irregular periods of {len(periods)}"); ok = ok and abs(hz - 1000) < 5 and (odd == 0 or name == "old")
             for _ in range(5): time.sleep(1)
+            print(f"{name:6} afterwards:", subprocess.run(["/tmp/streams"], capture_output=True, text=True).stdout.strip())
             u = runner.usage(yap.pid); print(f"{name:6} idle afterwards: footprint {u['footprint_mb']:.1f} MB, rss {u['rss_mb']:.1f} MB, threads {u['threads']}")
             print(yap.log.read_text()[-800:])
         finally: yap.close(); shutil.rmtree(work, ignore_errors=True)

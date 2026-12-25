@@ -69,6 +69,7 @@ public final class DeviceInput: @unchecked Sendable {
             )
             arrivals.add(data: 1)
         })
+        leaveOutputsAlone()
         // Another app can change the device's sample rate while it is recording.
         let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in self?.sampleRateChanged() }
         var address = Self.nominalRate
@@ -78,6 +79,31 @@ public final class DeviceInput: @unchecked Sendable {
         } catch {
             close()
             throw error
+        }
+    }
+
+    /// A headset is one device, and by default an app that reads its microphone turns on its speakers too.
+    private func leaveOutputsAlone() {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyIOProcStreamUsage, mScope: kAudioDevicePropertyScopeOutput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var size: UInt32 = 0
+        guard let procID, AudioObjectGetPropertyDataSize(device, &address, 0, nil, &size) == noErr,
+              Int(size) >= MemoryLayout<AudioHardwareIOProcStreamUsage>.size
+        else { return }
+        withUnsafeTemporaryAllocation(
+            byteCount: Int(size), alignment: MemoryLayout<AudioHardwareIOProcStreamUsage>.alignment
+        ) { bytes in
+            let usage = bytes.baseAddress!.bindMemory(to: AudioHardwareIOProcStreamUsage.self, capacity: 1)
+            usage.pointee.mIOProc = unsafeBitCast(procID, to: UnsafeMutableRawPointer.self)
+            guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, usage) == noErr else { return }
+            // The last member is the first of `mNumberStreams` flags.
+            let flags = MemoryLayout<AudioHardwareIOProcStreamUsage>.offset(of: \.mStreamIsOn)!
+            for i in 0..<Int(usage.pointee.mNumberStreams) {
+                bytes.storeBytes(of: 0, toByteOffset: flags + i * MemoryLayout<UInt32>.size, as: UInt32.self)
+            }
+            AudioObjectSetPropertyData(device, &address, 0, nil, size, usage)
         }
     }
 

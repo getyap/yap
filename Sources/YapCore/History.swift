@@ -192,6 +192,10 @@ public enum HistoryStore {
         )
     }
 
+    /// One entry at a time. Encoding a long recording can outlast the short dictation after it, and the
+    /// note about the newest entry has to be right whichever of them is done first.
+    private static let saving = NSLock()
+
     /// Saves `<id>.m4a` (AAC compressed, falling back to `<id>.wav` if encoding fails) and `<id>.txt` atomically.
     @discardableResult
     public static func save(
@@ -200,6 +204,8 @@ public enum HistoryStore {
         in directory: URL = AppPaths.historyDir(),
         now: Date = Date()
     ) throws -> HistoryEntry {
+        saving.lock()
+        defer { saving.unlock() }
         let fm = FileManager.default
         try fm.createDirectory(at: directory, withIntermediateDirectories: true)
         let folder = open(directory.path, O_RDONLY | O_CLOEXEC)

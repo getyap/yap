@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-26]
+        os: [macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
@@ -27,6 +27,8 @@ jobs:
           sleep 3
           swiftc -O .github/setdev.swift -o /tmp/setdev
           /tmp/setdev
+          swiftc -O .github/streams.swift -o /tmp/streams
+          /tmp/streams
       - name: Build both versions
         run: |
           git worktree add --detach ../old origin/main

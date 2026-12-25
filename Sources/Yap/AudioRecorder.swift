@@ -133,7 +133,7 @@ final class AudioRecorder: @unchecked Sendable {
         use(.device(input))
         // A device can open and then stay silent. Rather than record nothing, open it the other way.
         DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + Self.firstAudioTimeout) { [weak self] in
-            Self.hardwareQueue.addOperation {
+            Self.hardwareQueue.addOperation { [weak self] in
                 guard let self, !self.hasStopped, !input.hasDelivered else { return }
                 fputs("yap: the microphone opened but delivered nothing, using AVAudioEngine\n", stderr)
                 input.close()

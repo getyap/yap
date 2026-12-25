@@ -421,6 +421,24 @@ runTest("latest() notices every change to the folder, by Yap or anyone else") {
     expect(HistoryStore.latest(in: dir)?.text == "SAME second", "an edited transcript is read afresh")
 }
 
+runTest("latest() is right after two overlapping saves") {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let start = Date(timeIntervalSince1970: 1_780_000_000)
+    try HistoryStore.save(text: "before", samples: [0, 1, 2], in: dir, now: start)
+    expect(HistoryStore.latest(in: dir)?.text == "before", "one entry")
+    // A long recording is still being encoded when the short one after it is saved.
+    let long = DispatchGroup()
+    DispatchQueue.global().async(group: long) {
+        _ = try? HistoryStore.save(text: "long", samples: [Int16](repeating: 100, count: 16_000 * 120), in: dir, now: start + 1)
+    }
+    while try FileManager.default.contentsOfDirectory(atPath: dir.path).count < 3 { usleep(200) }
+    try HistoryStore.save(text: "short", samples: [0, 1, 2], in: dir, now: start + 2)
+    long.wait()
+    expect(HistoryStore.latest(in: dir)?.text == "short", "the newest, not the one saved last")
+    expect(HistoryStore.list(in: dir).map(\.text) == ["short", "long", "before"], "all three are there")
+}
+
 runTest("history entries compare by what they are, not how they were made") {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: dir) }

@@ -149,7 +149,7 @@ public final class DeviceInput: @unchecked Sendable {
 
 /// Carries the first channel from a real-time writer to one reader. Neither allocates or waits for the
 /// other's work; the lock covers two integers.
-final class SampleRing: @unchecked Sendable {
+public final class SampleRing: @unchecked Sendable {
     private struct Position {
         /// Frames since the start. They only grow, so their difference is what is waiting.
         var written = 0
@@ -159,17 +159,17 @@ final class SampleRing: @unchecked Sendable {
     private let frames: UnsafeMutableBufferPointer<Float>
     private let position = OSAllocatedUnfairLock(initialState: Position())
 
-    init(frames count: Int) {
+    public init(frames count: Int) {
         frames = .allocate(capacity: max(1, count))
         frames.initialize(repeating: 0)
     }
 
     deinit { frames.deallocate() }
 
-    var hasDelivered: Bool { position.withLock { $0.written > 0 } }
+    public var hasDelivered: Bool { position.withLock { $0.written > 0 } }
 
     /// Takes one sample out of every `stride`. Drops what doesn't fit, rather than wait or overwrite.
-    func write(_ source: UnsafePointer<Float>, stride: Int, frames count: Int) {
+    public func write(_ source: UnsafePointer<Float>, stride: Int, frames count: Int) {
         let now = position.withLock { $0 }
         let count = min(count, frames.count - (now.written - now.read))
         guard count > 0 else { return }
@@ -183,7 +183,7 @@ final class SampleRing: @unchecked Sendable {
     }
 
     /// Calls `body` with everything waiting: once, or twice where the buffer wraps around.
-    func read(_ body: (UnsafeBufferPointer<Float>) -> Void) {
+    public func read(_ body: (UnsafeBufferPointer<Float>) -> Void) {
         while true {
             let now = position.withLock { $0 }
             let start = now.read % frames.count

@@ -1155,8 +1155,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     private func currentTranscriptionPlan() -> TranscriptionPlan {
-        localModels.refresh()
-        return TranscriptionPlan.make(config: config, downloaded: localModels.downloaded)
+        let choices: Set = [config.transcriptionModel, config.fallbackModel]
+        return TranscriptionPlan.make(config: config, downloaded: choices.filter(localModels.isReady))
     }
 
     private func transcribe(

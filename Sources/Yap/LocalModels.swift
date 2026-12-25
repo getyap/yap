@@ -57,9 +57,10 @@ final class LocalModelManager: ObservableObject {
         refresh()
     }
 
-    /// Models whose files are on disk and ready to load.
-    var downloaded: Set<TranscriptionModelID> {
-        Set(status.compactMap { $0.value == .downloaded ? $0.key : nil })
+    /// Whether the model can be used now. Looks at the disk, but only for this model's files.
+    func isReady(_ id: TranscriptionModelID) -> Bool {
+        if case .downloading = status[id] { return false }
+        return Self.isOnDisk(id)
     }
 
     func status(of id: TranscriptionModelID) -> LocalModelStatus {
@@ -180,7 +181,7 @@ final class LocalModelManager: ObservableObject {
 
     /// Starts loading the model in the background so it is warm by the time recording ends.
     func prewarm(_ id: TranscriptionModelID) {
-        guard id.needsDownload, status(of: id) == .downloaded else { return }
+        guard id.needsDownload, isReady(id) else { return }
         let dir = Self.directory(for: id)
         Task { await engine.prewarm(id: id, directory: dir) }
     }

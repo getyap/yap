@@ -21,8 +21,7 @@ jobs:
       - name: Build both versions
         run: |
           git worktree add --detach ../old origin/main
-          (cd ../old && swift build -c release --product yap 2>&1 | tail -2) &
           swift build -c release --product yap 2>&1 | tail -2
-          wait
+          (cd ../old && swift build -c release --product yap 2>&1 | tail -2)
       - name: Probe
         run: python3 .github/audio_probe.py old=../old/.build/release/yap new=.build/release/yap

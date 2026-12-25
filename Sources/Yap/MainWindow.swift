@@ -563,6 +563,29 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     }
 }
 
+/// One tab's SwiftUI view, made when the tab is first shown. Most visits to the window look at one tab,
+/// and what SwiftUI allocates for the others would stay for as long as Yap runs.
+private final class TabContentController<Content: View>: NSHostingController<Content?> {
+    private let makeContent: () -> Content
+
+    init(_ tab: MainTab, makeContent: @escaping () -> Content) {
+        self.makeContent = makeContent
+        super.init(rootView: nil)
+        sizingOptions = []
+        title = tab.title
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewWillAppear() {
+        if rootView == nil { rootView = makeContent() }
+        super.viewWillAppear()
+    }
+}
+
 /// Native AppKit `NSTabViewController` with `.toolbar` style so macOS renders the
 /// classic Preferences top icon-tab bar (History · Settings · About) with smooth
 /// crossfade + top-anchored animated window resize between tabs (matching Safari / Maccy).
@@ -584,38 +607,18 @@ final class MainTabViewController: NSTabViewController {
         self.tabStyle = .toolbar
         self.transitionOptions = []
 
-        let historyHC = NSHostingController(rootView: HistoryView(vm: vm))
-        historyHC.sizingOptions = []
-        historyHC.title = MainTab.history.title
-        let historyItem = NSTabViewItem(viewController: historyHC)
-        historyItem.label = MainTab.history.title
-        historyItem.image = NSImage(systemSymbolName: MainTab.history.icon, accessibilityDescription: MainTab.history.title)
-
-        let modelsHC = NSHostingController(rootView: ModelsView(vm: vm, models: vm.localModels))
-        modelsHC.sizingOptions = []
-        modelsHC.title = MainTab.models.title
-        let modelsItem = NSTabViewItem(viewController: modelsHC)
-        modelsItem.label = MainTab.models.title
-        modelsItem.image = NSImage(systemSymbolName: MainTab.models.icon, accessibilityDescription: MainTab.models.title)
-
-        let settingsHC = NSHostingController(rootView: SettingsView(vm: vm))
-        settingsHC.sizingOptions = []
-        settingsHC.title = MainTab.settings.title
-        let settingsItem = NSTabViewItem(viewController: settingsHC)
-        settingsItem.label = MainTab.settings.title
-        settingsItem.image = NSImage(systemSymbolName: MainTab.settings.icon, accessibilityDescription: MainTab.settings.title)
-
-        let aboutHC = NSHostingController(rootView: AboutView(vm: vm))
-        aboutHC.sizingOptions = []
-        aboutHC.title = MainTab.about.title
-        let aboutItem = NSTabViewItem(viewController: aboutHC)
-        aboutItem.label = MainTab.about.title
-        aboutItem.image = NSImage(systemSymbolName: MainTab.about.icon, accessibilityDescription: MainTab.about.title)
-
-        addTabViewItem(historyItem)
-        addTabViewItem(modelsItem)
-        addTabViewItem(settingsItem)
-        addTabViewItem(aboutItem)
+        for tab in MainTab.allCases {
+            let content: NSViewController = switch tab {
+            case .history: TabContentController(tab) { HistoryView(vm: vm) }
+            case .models: TabContentController(tab) { ModelsView(vm: vm, models: vm.localModels) }
+            case .settings: TabContentController(tab) { SettingsView(vm: vm) }
+            case .about: TabContentController(tab) { AboutView(vm: vm) }
+            }
+            let item = NSTabViewItem(viewController: content)
+            item.label = tab.title
+            item.image = NSImage(systemSymbolName: tab.icon, accessibilityDescription: tab.title)
+            addTabViewItem(item)
+        }
         self.title = vm.selectedTab.title
     }
 

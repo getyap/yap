@@ -34,7 +34,7 @@ for build in sys.argv[1:]:
             opening, missing, first_level = [], [], []
             for i in range(24):
                 yap.drain(); a = time.perf_counter(); yap.send("start_recording", mode="hold"); opened = (time.perf_counter() - a) * 1000
-                started = yap.wait("record_start"); time.sleep(0.55 + 0.037 * (i % 7)); yap.send("stop_recording")
+                started = yap.wait("record_start"); time.sleep((1.1 if name == "silent" else 0.55) + 0.037 * (i % 7)); yap.send("stop_recording")
                 stopped = yap.wait("record_stop", "record_failed")
                 if stopped["event"] == "record_failed": print("   failed:", stopped); ok = False; continue
                 yap.wait("transcribe_failed", "paste_done", timeout=30); yap.send("event", name="dismiss"); time.sleep(0.25)
@@ -48,7 +48,7 @@ for build in sys.argv[1:]:
             loud = [i for i in range(0, len(saved) - 160, 160) if max(abs(v) for v in saved[i:i + 160]) > 3000]
             inside = saved[loud[0] + 1600:loud[-1] - 1600]; ups = [i - inside[i - 1] / (inside[i] - inside[i - 1]) for i in range(1, len(inside)) if inside[i - 1] < 0 <= inside[i]]
             periods = [b - a for a, b in zip(ups, ups[1:])]; hz = 16000 / statistics.fmean(periods); odd = sum(abs(p - 16) > 1.5 for p in periods)
-            print(f"{name:6} tone: {(loud[-1] - loud[0]) / 16:.0f} ms heard of 2000, {hz:.2f} Hz, {odd} irregular periods of {len(periods)}"); ok = ok and abs(hz - 1000) < 5 and odd == 0
+            print(f"{name:6} tone: {(loud[-1] - loud[0]) / 16:.0f} ms heard of 2000, {hz:.2f} Hz, {odd} irregular periods of {len(periods)}"); ok = ok and abs(hz - 1000) < 5 and (odd == 0 or name == "old")
             for _ in range(5): time.sleep(1)
             u = runner.usage(yap.pid); print(f"{name:6} idle afterwards: footprint {u['footprint_mb']:.1f} MB, rss {u['rss_mb']:.1f} MB, threads {u['threads']}")
             print(yap.log.read_text()[-800:])

@@ -69,6 +69,10 @@ final class AudioRecorder: @unchecked Sendable {
         self.onChunk = onChunk
     }
 
+    static var isAuthorized: Bool {
+        AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+    }
+
     static func checkPermission() async -> Bool {
         if TestFaults.trips(.permissionDenied) { return false }
         if TestAudio.wavPath != nil { return true }

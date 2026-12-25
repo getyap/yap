@@ -21,7 +21,14 @@ jobs:
       - name: Build both versions
         run: |
           git worktree add --detach ../old origin/main
-          swift build -c release --product yap 2>&1 | tail -2
+          keep() { mkdir -p ../bins/$1 && cp -R .build/release/yap .build/release/yap_Yap.bundle ../bins/$1/; }
+          swift build -c release --product yap 2>&1 | tail -2 && keep new
+          # Fallback 1: no device counts as one that can be read directly.
+          sed -i '' 's/case .builtIn, .usb, .virtual: return true/case .builtIn, .usb, .virtual: return false/' Sources/Yap/AudioRecorder.swift
+          swift build -c release --product yap 2>&1 | tail -1 && keep engine && git checkout Sources
+          # Fallback 2: the device opens and stays silent.
+          sed -i '' 's/guard let data = buffer.mData, buffer.mNumberChannels > 0 else { return }/guard let data = buffer.mData, buffer.mNumberChannels > 99 else { return }/' Sources/YapCore/DeviceInput.swift
+          swift build -c release --product yap 2>&1 | tail -1 && keep silent && git checkout Sources
           (cd ../old && swift build -c release --product yap 2>&1 | tail -2)
       - name: Probe
-        run: python3 .github/audio_probe.py old=../old/.build/release/yap new=.build/release/yap
+        run: python3 .github/audio_probe.py old=../old/.build/release/yap new=../bins/new/yap engine=../bins/engine/yap silent=../bins/silent/yap

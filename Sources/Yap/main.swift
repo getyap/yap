@@ -70,10 +70,12 @@ func runCLI() {
 
     AppPaths.migrateLegacyDataIfNeeded()
 
-    let permissions = HeadStart { Permissions.current() }
+    // Loads the camera and microphone framework, too. The Accessibility check stays on the main thread:
+    // macOS caches its answer and keeps it up to date from wherever it was first asked.
+    let hasMicrophone = HeadStart { AudioRecorder.isAuthorized }
     FirstLaunch.prepareWelcomeWindow()
     let app = NSApplication.shared
-    let delegate = AppDelegate(permissions: permissions)
+    let delegate = AppDelegate(hasMicrophone: hasMicrophone)
     app.delegate = delegate
     app.run()
 }

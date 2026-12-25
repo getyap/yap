@@ -73,6 +73,7 @@ enum OfflineSpeechTranscriber {
                 let lock = NSLock()
                 var resumed = false
                 var task: SFSpeechRecognitionTask?
+                var deadline: Deadline?
                 let cont: CheckedContinuation<String, Error>
                 init(_ cont: CheckedContinuation<String, Error>) { self.cont = cont }
                 func finish(_ result: Result<String, Error>) {
@@ -81,6 +82,8 @@ enum OfflineSpeechTranscriber {
                     resumed = true
                     let t = task
                     task = nil
+                    deadline?.cancel()
+                    deadline = nil
                     lock.unlock()
                     if shouldResume {
                         t?.cancel()
@@ -92,9 +95,7 @@ enum OfflineSpeechTranscriber {
             let box = Box(cont)
 
             // Safety timeout (12s) so offline recognition never hangs the HUD.
-            DispatchQueue.global().asyncAfter(deadline: .now() + 12.0) {
-                box.finish(.failure(FallbackError.emptyResult))
-            }
+            box.deadline = Deadline(after: 12) { box.finish(.failure(FallbackError.emptyResult)) }
 
             let recognitionTask = recognizer.recognitionTask(with: request) { result, error in
                 if let error {

@@ -68,6 +68,9 @@ final class HudController {
         view.onHideFinished = { [weak self] in
             self?.finishHide()
         }
+        view.onStandstill = { [weak self] in
+            self?.stopRunning()
+        }
         view.onInteractivityChanged = { [weak self] interactive in
             self?.panel.ignoresMouseEvents = !interactive || TestSeams.isInvisible
         }
@@ -119,6 +122,7 @@ final class HudController {
 
     func hide() {
         guard isVisible else { return }
+        ensureRunning()
         view.beginHide()
         reportVisible(false)
     }
@@ -167,6 +171,7 @@ final class HudController {
 
     private func ensureRunning() {
         guard timer == nil else { return }
+        view.willRun()
         let t = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.view.tick() }
         }
@@ -174,9 +179,13 @@ final class HudController {
         timer = t
     }
 
-    private func finishHide() {
+    private func stopRunning() {
         timer?.invalidate()
         timer = nil
+    }
+
+    private func finishHide() {
+        stopRunning()
         panel.orderOut(nil)
         panel.ignoresMouseEvents = true
         view.releaseContents()
@@ -323,6 +332,8 @@ private final class HudCanvasView: NSView {
     var onRetry: (() -> Void)?
     var onCopy: (() -> Void)?
     var onHideFinished: (() -> Void)?
+    /// Nothing will change until the next call, so frames can stop.
+    var onStandstill: (() -> Void)?
     var onInteractivityChanged: ((Bool) -> Void)?
     var onDesiredSizeChanged: ((CGSize) -> Void)?
 
@@ -440,6 +451,7 @@ private final class HudCanvasView: NSView {
             frozenBarHeights = nil
         }
 
+        if newMode != mode { show(.none) } // The panel can change size before the next frame.
         mode = newMode
         copiedAt = nil
 
@@ -565,6 +577,11 @@ private final class HudCanvasView: NSView {
         NSCursor.arrow.set()
     }
 
+    /// Frames are about to start. Time spent without them mustn't count as one long frame.
+    func willRun() {
+        lastFrame = CFAbsoluteTimeGetCurrent()
+    }
+
     func tick() {
         guard phase != .hidden else { return }
         if let levelSource, mode == .recording { targetLevel = CGFloat(levelSource()) }
@@ -617,6 +634,7 @@ private final class HudCanvasView: NSView {
         }
         if mode == .busy, isSettled(popo: 0, busy: 1) {
             show(.spinner) // Turns by itself, in the window server.
+            onStandstill?()
             return
         }
         show(.none)

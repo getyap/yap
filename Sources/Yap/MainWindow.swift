@@ -101,7 +101,7 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
 
     @Published var config: AppConfig
     @Published var inputDevices: [AudioInputDevice] = []
-    @Published var hasAccessibility: Bool
+    @Published var hasAccessibility = ShortcutManager.hasAccessibilityPermission(prompt: false)
     @Published var hasMicrophone: Bool
     /// Read when a window opens; asking takes a round trip to another process.
     @Published var launchAtLogin = false
@@ -130,7 +130,7 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
 
     init(
         config: AppConfig,
-        permissions: Permissions,
+        hasMicrophone: Bool,
         appIconProvider: @escaping () -> NSImage? = { nil },
         localModels: LocalModelManager,
         onConfigChanged: @escaping (AppConfig) -> Void,
@@ -140,8 +140,7 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
         onPermissionsRead: @escaping () -> Void = {}
     ) {
         self.config = config
-        hasAccessibility = permissions.accessibility
-        hasMicrophone = permissions.microphone
+        self.hasMicrophone = hasMicrophone
         lastPermissionRead = .now
         self.appIconProvider = appIconProvider
         self.localModels = localModels
@@ -238,10 +237,11 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     /// Only the two permissions, without the login item and the microphones.
     func readPermissions(coalesced: Bool = false) {
         if coalesced, .now - lastPermissionRead < .milliseconds(250) { return }
-        let now = Permissions.current()
+        let ax = ShortcutManager.hasAccessibilityPermission(prompt: false)
+        let mic = AudioRecorder.isAuthorized
         lastPermissionRead = .now
-        if hasAccessibility != now.accessibility { hasAccessibility = now.accessibility }
-        if hasMicrophone != now.microphone { hasMicrophone = now.microphone }
+        if hasAccessibility != ax { hasAccessibility = ax }
+        if hasMicrophone != mic { hasMicrophone = mic }
         onPermissionsRead()
     }
 

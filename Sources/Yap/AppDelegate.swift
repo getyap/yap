@@ -50,6 +50,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private lazy var permissionWatcher = PermissionWatcher { [weak self] in self?.viewModel.readPermissions() }
     private var shortcutRetry: Task<Void, Never>?
     private var isMenuOpen = false
+    private var hasMainMenu = false
     /// The app icon trimmed to its artwork: `icon.png` without its transparent border, at 256 px.
     private var appLogo: NSImage?
     private var isSnapshotMode = false
@@ -60,10 +61,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var testControl: TestControlServer?
     private var testTrace = TestTrace()
 
-    private let launchPermissions: HeadStart<Permissions>
+    private let hadMicrophoneAtLaunch: HeadStart<Bool>
 
-    init(permissions: HeadStart<Permissions>) {
-        launchPermissions = permissions
+    init(hasMicrophone: HeadStart<Bool>) {
+        hadMicrophoneAtLaunch = hasMicrophone
         super.init()
     }
 
@@ -97,7 +98,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         viewModel = AppViewModel(
             config: config,
-            permissions: launchPermissions.value,
+            hasMicrophone: hadMicrophoneAtLaunch.value,
             appIconProvider: { [weak self] in
                 self?.ensureAppLogo()
             },
@@ -136,9 +137,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         // Off the main thread so a cold disk can't delay the menu bar icon and shortcuts.
         Task { @MainActor [weak self] in
             let text = await Task.detached(priority: .userInitiated) {
-                // Keeps linked frameworks from collecting HTTP responses in RAM or Cache.db on disk.
-                // Yap's own sessions have no cache.
-                URLCache.shared = URLCache(memoryCapacity: 0, diskCapacity: 0)
+                Self.disableResponseCache()
                 return HistoryStore.latest()?.text
             }.value
             if let self, self.lastTranscript == nil { self.lastTranscript = text }
@@ -222,6 +221,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             "startup_ms": TestProcessInfo.millisecondsSinceLaunch(),
             "rss_kb": TestProcessInfo.memoryKB().rss,
         ])
+    }
+
+    /// Keeps linked frameworks from collecting HTTP responses in memory or on disk (Yap's own sessions have
+    /// no cache), and deletes the ones that versions before 0.9 collected. Nothing ever read those.
+    nonisolated private static func disableResponseCache() {
+        URLCache.shared = URLCache(memoryCapacity: 0, diskCapacity: 0)
+        guard TestSeams.dataDir == nil, let id = Bundle.main.bundleIdentifier,
+              let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+        else { return }
+        for name in ["Cache.db", "Cache.db-shm", "Cache.db-wal", "fsCachedData"] {
+            try? FileManager.default.removeItem(at: caches.appendingPathComponent(id).appendingPathComponent(name))
+        }
     }
 
     /// Checks for an update once, shortly after launch. Never repeats, so an idle Yap has no timer.
@@ -371,7 +382,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// Only once there's a window. AppKit adds Writing Tools to any Edit menu, and loads about 480
     /// frameworks for it (28 MB of resident memory) even in an app whose menus never show.
     private func setupMainMenu() {
-        guard NSApp.mainMenu == nil else { return }
+        guard !hasMainMenu else { return }
+        hasMainMenu = true
         let mainMenu = NSMenu()
 
         let appMenuItem = NSMenuItem()

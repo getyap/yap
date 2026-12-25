@@ -70,8 +70,10 @@ func runCLI() {
 
     AppPaths.migrateLegacyDataIfNeeded()
 
+    let permissions = HeadStart { Permissions.current() }
+    FirstLaunch.prepareWelcomeWindow()
     let app = NSApplication.shared
-    let delegate = AppDelegate()
+    let delegate = AppDelegate(permissions: permissions)
     app.delegate = delegate
     app.run()
 }

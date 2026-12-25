@@ -205,7 +205,7 @@ struct OnboardingView: View {
         }
         .frame(width: 420, height: 486)
         .onAppear {
-            vm.refreshPermissions(coalesced: true)
+            vm.readPermissions(coalesced: true)
         }
     }
 }

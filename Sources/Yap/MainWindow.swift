@@ -101,8 +101,8 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
 
     @Published var config: AppConfig
     @Published var inputDevices: [AudioInputDevice] = []
-    @Published var hasAccessibility: Bool = ShortcutManager.hasAccessibilityPermission(prompt: false)
-    @Published var hasMicrophone: Bool = (AVCaptureDevice.authorizationStatus(for: .audio) == .authorized)
+    @Published var hasAccessibility: Bool
+    @Published var hasMicrophone: Bool
     /// Read when a window opens; asking takes a round trip to another process.
     @Published var launchAtLogin = false
     @Published var recordingTarget: ShortcutTarget?
@@ -117,6 +117,7 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     private var hasLoadedHistory = false
     private var historyLoadTask: Task<Void, Never>?
     private var pendingSavedEntries: [HistoryEntry] = []
+    private var lastPermissionRead: ContinuousClock.Instant
     private var lastPermissionRefresh: ContinuousClock.Instant?
     private let onConfigChanged: (AppConfig) -> Void
     private let onShortcutCaptureChanged: (Bool) -> Void
@@ -129,6 +130,7 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
 
     init(
         config: AppConfig,
+        permissions: Permissions,
         appIconProvider: @escaping () -> NSImage? = { nil },
         localModels: LocalModelManager,
         onConfigChanged: @escaping (AppConfig) -> Void,
@@ -138,6 +140,9 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
         onPermissionsRead: @escaping () -> Void = {}
     ) {
         self.config = config
+        hasAccessibility = permissions.accessibility
+        hasMicrophone = permissions.microphone
+        lastPermissionRead = .now
         self.appIconProvider = appIconProvider
         self.localModels = localModels
         self.onConfigChanged = onConfigChanged
@@ -227,15 +232,16 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
         let login = (SMAppService.mainApp.status == .enabled)
         if launchAtLogin != login { launchAtLogin = login }
         onRefreshDevices()
-        readPermissions()
+        readPermissions(coalesced: coalesced)
     }
 
     /// Only the two permissions, without the login item and the microphones.
-    func readPermissions() {
-        let ax = ShortcutManager.hasAccessibilityPermission(prompt: false)
-        let mic = (AVCaptureDevice.authorizationStatus(for: .audio) == .authorized)
-        if hasAccessibility != ax { hasAccessibility = ax }
-        if hasMicrophone != mic { hasMicrophone = mic }
+    func readPermissions(coalesced: Bool = false) {
+        if coalesced, .now - lastPermissionRead < .milliseconds(250) { return }
+        let now = Permissions.current()
+        lastPermissionRead = .now
+        if hasAccessibility != now.accessibility { hasAccessibility = now.accessibility }
+        if hasMicrophone != now.microphone { hasMicrophone = now.microphone }
         onPermissionsRead()
     }
 

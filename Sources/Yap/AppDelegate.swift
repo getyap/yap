@@ -60,6 +60,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var testControl: TestControlServer?
     private var testTrace = TestTrace()
 
+    private let launchPermissions: HeadStart<Permissions>
+
+    init(permissions: HeadStart<Permissions>) {
+        launchPermissions = permissions
+        super.init()
+    }
+
     @MainActor
     private final class TestTrace {
         var releasedAt: Date?
@@ -90,6 +97,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         viewModel = AppViewModel(
             config: config,
+            permissions: launchPermissions.value,
             appIconProvider: { [weak self] in
                 self?.ensureAppLogo()
             },
@@ -194,7 +202,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         // Onboarding: show the dedicated welcome window on first launch; if a returning
         // user later revokes Microphone or Accessibility, fall back to Settings.
         let defaults = AppPaths.defaults
-        let hasCompletedOnboarding = defaults.bool(forKey: "yap.hasCompletedOnboarding")
+        let hasCompletedOnboarding = defaults.bool(forKey: FirstLaunch.completedKey)
         let needsPermissions = !viewModel.hasMicrophone || !viewModel.hasAccessibility
         if !hasCompletedOnboarding {
             openOnboardingWindow()
@@ -715,7 +723,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             showInDockAndActivate()
             window.makeKeyAndOrderFront(nil)
         }
-        DispatchQueue.main.async { [weak self] in self?.setupMainMenu() }
+        // After the window's first frame, which it would otherwise hold up.
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(100)) { [weak self] in self?.setupMainMenu() }
         TestTelemetry.emit(event: "window_opened", data: [
             "window": window === onboardingWindow ? "onboarding" : "main",
             "tab": viewModel.selectedTab.title,
@@ -734,7 +743,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     // MARK: - Onboarding Window
 
     func openOnboardingWindow() {
-        viewModel.refreshPermissions()
+        viewModel.readPermissions(coalesced: true)
         if let existing = onboardingWindow {
             present(existing)
             return
@@ -745,14 +754,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             onOpenSettings: { [weak self] in
                 guard let self else { return }
                 if self.viewModel.hasMicrophone && self.viewModel.hasAccessibility {
-                    AppPaths.defaults.set(true, forKey: "yap.hasCompletedOnboarding")
+                    AppPaths.defaults.set(true, forKey: FirstLaunch.completedKey)
                 }
                 self.openMainWindow(tab: .settings)
                 self.onboardingWindow?.close()
             },
             onFinish: { [weak self] in
                 guard let self else { return }
-                AppPaths.defaults.set(true, forKey: "yap.hasCompletedOnboarding")
+                AppPaths.defaults.set(true, forKey: FirstLaunch.completedKey)
                 let ready = self.viewModel.hasMicrophone && self.viewModel.hasAccessibility
                 let shortcut = (self.config.pushToTalk ?? self.config.handsFree)?.displayString ?? "Fn"
                 self.onboardingWindow?.close()
@@ -762,15 +771,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             }
         )
         let hc = NSHostingController(rootView: content)
-        let window = NSWindow(contentViewController: hc)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 420, height: 486),
+            styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false
+        )
         window.title = "Welcome to Yap"
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
-        window.styleMask = [.titled, .closable, .fullSizeContentView]
         window.isMovableByWindowBackground = true
         window.isReleasedWhenClosed = false
         window.delegate = self
-        window.setContentSize(NSSize(width: 420, height: 486))
+        window.contentViewController = hc
+        window.setContentSize(NSSize(width: 420, height: 486)) // Plus the title bar, which SwiftUI adds.
         window.center()
         onboardingWindow = window
 
@@ -840,7 +852,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         ])
         if closed === onboardingWindow {
             if viewModel.hasMicrophone && viewModel.hasAccessibility {
-                AppPaths.defaults.set(true, forKey: "yap.hasCompletedOnboarding")
+                AppPaths.defaults.set(true, forKey: FirstLaunch.completedKey)
             }
             if !isSnapshotMode {
                 onboardingWindow = nil
@@ -1587,7 +1599,7 @@ extension AppDelegate {
             "retry_available": failedSamples != nil,
             "hud_visible": hud.isVisible,
             "window": visibleWindow?.title ?? NSNull(),
-            "onboarding_completed": AppPaths.defaults.bool(forKey: "yap.hasCompletedOnboarding"),
+            "onboarding_completed": AppPaths.defaults.bool(forKey: FirstLaunch.completedKey),
             "ax_trusted": ShortcutManager.hasAccessibilityPermission(prompt: false),
             "audio_source": TestAudio.wavPath != nil ? "injected_wav" : "microphone",
             "paste_mode": SimulatedPasteTarget.shared != nil ? "simulated_cmd_v" : "live_cmd_v",

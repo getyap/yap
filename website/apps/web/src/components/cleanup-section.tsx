@@ -20,7 +20,7 @@ const EXAMPLES: Example[] = [
     heard: [
       { text: "Hey, can we meet tomorrow at " },
       { text: "5 pm? No,", cut: true },
-      { text: " 6 pm." },
+      { text: " 6\u00a0pm." },
     ],
     pasted: "Hey, can we meet tomorrow at 6 pm.",
   },
@@ -56,31 +56,28 @@ const FACTS = [
 
 export function CleanupSection() {
   return (
-    <section
-      id="cleanup"
-      className="border-t border-white/[0.06] py-24 sm:py-28"
-    >
+    <section id="cleanup" className="section">
       <div className="site-container">
         <div className="max-w-2xl">
-          <h2 className="section-heading text-[30px] leading-[1.15] text-balance text-foreground sm:text-[38px]">
+          <h2 className="section-heading section-title">
             Change your mind mid-sentence.
           </h2>
-          <p className="mt-3 text-[15.5px] leading-[1.6] text-muted-foreground">
+          <p className="section-lede">
             Yap drops the “um” and keeps the correction you meant. Built for
             English, and it can miss one.
           </p>
         </div>
 
-        <div className="mt-10 overflow-hidden rounded-[16px] border border-white/[0.09] bg-[#090b10]">
+        <div className="panel mt-10 overflow-hidden">
           <div
             aria-hidden="true"
-            className="hidden grid-cols-[1fr_20px_1fr] gap-6 border-b border-white/[0.07] px-7 py-3 text-[12.5px] text-muted-foreground md:grid"
+            className="hidden grid-cols-[1fr_20px_1fr] gap-6 border-b border-border px-7 py-3 text-[12.5px] text-muted-foreground md:grid"
           >
             <span>You say</span>
             <span />
             <span>Yap pastes</span>
           </div>
-          <ul className="divide-y divide-white/[0.07]">
+          <ul className="divide-y divide-border">
             {EXAMPLES.map((example) => (
               <li
                 key={example.pasted}

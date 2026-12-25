@@ -29,30 +29,27 @@ type Props = {
 
 export function ModelsSection({ platform, onPlatformChange }: Props) {
   return (
-    <section
-      id="models"
-      className="border-t border-white/[0.06] py-24 sm:py-28"
-    >
+    <section id="models" className="section">
       <div className="site-container">
         <div className="max-w-2xl">
-          <h2 className="section-heading text-[30px] leading-[1.15] text-balance text-foreground sm:text-[38px]">
+          <h2 className="section-heading section-title">
             Free in the cloud, or private on your computer.
           </h2>
-          <p className="mt-3 text-[15.5px] leading-[1.6] text-muted-foreground">
+          <p className="section-lede">
             Yap Cloud works the moment you install. Download a model when you
             want your audio to stay with you.
           </p>
         </div>
 
         <div className="mt-10 grid grid-cols-1 gap-4 lg:grid-cols-12">
-          <div className="flex flex-col rounded-[16px] border border-white/[0.09] bg-[#090b10] p-6 sm:p-7 lg:col-span-4">
+          <div className="panel flex flex-col p-6 sm:p-7 lg:col-span-4">
             <div className="flex items-center gap-2.5">
               <h3 className="text-[16.5px] font-medium tracking-[-0.01em] text-foreground">
                 Yap Cloud
               </h3>
               <Badge
                 variant="outline"
-                className="border-white/10 bg-white/[0.04] font-normal text-muted-foreground"
+                className="border-border font-normal text-muted-foreground"
               >
                 Default
               </Badge>
@@ -61,7 +58,7 @@ export function ModelsSection({ platform, onPlatformChange }: Props) {
               Streams while you talk, so most of the work is done when you let
               go.
             </p>
-            <dl className="mt-6 divide-y divide-white/[0.07] border-y border-white/[0.07] text-[14px]">
+            <dl className="mt-6 divide-y divide-border border-y border-border text-[14px]">
               {[
                 ["Price", "Free"],
                 ["Text after release", "0.7–1.0 s"],
@@ -87,7 +84,7 @@ export function ModelsSection({ platform, onPlatformChange }: Props) {
             onValueChange={(value) => {
               if (value) onPlatformChange(value as Platform)
             }}
-            className="flex flex-col rounded-[16px] border border-white/[0.09] bg-[#090b10] p-6 sm:p-7 lg:col-span-8"
+            className="panel flex flex-col p-6 sm:p-7 lg:col-span-8"
           >
             <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-start">
               <div>
@@ -116,7 +113,7 @@ export function ModelsSection({ platform, onPlatformChange }: Props) {
             <div className="mt-5 min-h-[577px] min-[380px]:min-h-[469px] sm:min-h-[391px]">
               {PLATFORM_ORDER.map((id) => (
                 <TabsPanel key={id} value={id} className="outline-none">
-                  <ul className="divide-y divide-white/[0.07] border-t border-white/[0.07]">
+                  <ul className="divide-y divide-border border-t border-border">
                     {MODEL_LINEUPS[id].models.map((model) => (
                       <li
                         key={model.name}
@@ -129,7 +126,7 @@ export function ModelsSection({ platform, onPlatformChange }: Props) {
                             {model.recommended && (
                               <Badge
                                 variant="outline"
-                                className="border-chart-2/30 bg-chart-2/10 font-normal text-chart-2"
+                                className="border-yap/30 bg-yap/10 font-normal text-yap"
                               >
                                 Recommended
                               </Badge>
@@ -149,9 +146,11 @@ export function ModelsSection({ platform, onPlatformChange }: Props) {
                     ))}
                   </ul>
                   {MODEL_LINEUPS[id].note && (
-                    <p className="max-w-[56ch] border-t border-white/[0.07] pt-5 text-[14px] leading-[1.6] text-muted-foreground">
-                      {MODEL_LINEUPS[id].note}
-                    </p>
+                    <div className="border-t border-border pt-5">
+                      <p className="max-w-[56ch] text-[14px] leading-[1.6] text-muted-foreground">
+                        {MODEL_LINEUPS[id].note}
+                      </p>
+                    </div>
                   )}
                 </TabsPanel>
               ))}

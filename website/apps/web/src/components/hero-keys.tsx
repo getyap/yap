@@ -1,5 +1,7 @@
-import { useEffect, useState, type CSSProperties } from "react"
+import { useEffect, useLayoutEffect, useRef, useState } from "react"
+import type { CSSProperties } from "react"
 import { Globe } from "lucide-react"
+import { animate } from "motion/react"
 
 const widths = {
   fn: 42,
@@ -59,6 +61,15 @@ function Key({ name }: { name: KeyName }) {
 }
 
 const GAP = 5
+
+/* Arrives in about 200 ms, passes its mark by under 4% and is still by 320. */
+const SPRING = {
+  type: "spring",
+  stiffness: 520,
+  damping: 34,
+  mass: 1,
+} as const
+
 const combos = shortcuts.map((keys) => {
   const fixed = keys.reduce(
     (w, key) => w + (key === "Space" ? 0 : widths[key]),
@@ -67,7 +78,6 @@ const combos = shortcuts.map((keys) => {
   const space = keys.includes("Space")
   return {
     keys,
-    size: fixed + (space ? widths.Space : 0),
     width: space ? `calc(${fixed}px + var(--space))` : `${fixed}px`,
   }
 })
@@ -93,17 +103,29 @@ export function ComboKeys({
   const swapping = step > 0 && !reduced
   // The grid always reserves Command + Space. Move just the adjacent words
   // inward to meet the active caps without reflowing anything below the line.
+  const inset = (i: number) =>
+    `(var(--space) + ${widths.command + GAP}px - ${combos[i].width}) / 2`
   const style = {
-    "--inset": `calc((var(--space) + ${widths.command + GAP}px - ${combos[current].width}) / 2)`,
+    "--from": `calc(${inset(swapping ? previous : current)})`,
+    "--to": `calc(${inset(current)})`,
     "--key-gap": `${GAP}px`,
   } as CSSProperties
 
+  // No Motion components here, so MotionConfig would have nothing to gate:
+  // `reduced` keeps the first shortcut on screen and never starts a spring.
+  const line = useRef<HTMLSpanElement>(null)
+  useLayoutEffect(() => {
+    const node = line.current
+    if (!node) return
+    const set = (p: number) => node.style.setProperty("--p", String(p))
+    if (!swapping) return set(1)
+    set(0)
+    const spring = animate(0, 1, { ...SPRING, onUpdate: set })
+    return () => spring.stop()
+  }, [step, swapping])
+
   return (
-    <span
-      className="combo-phrase"
-      style={style}
-      data-shrinking={combos[current].size < combos[previous].size || undefined}
-    >
+    <span ref={line} className="combo-phrase" style={style}>
       <span className="combo-start">Hold</span>
       <span className="combo">
         {combos.map(({ keys }, i) => (

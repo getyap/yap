@@ -44,7 +44,9 @@ shadcn on Base UI covers the rest: buttons, inputs, select, menus, alert dialogs
 
 ## Design rules
 
-- shadcn v4 neutral, dark only: `#0a0a0a` page, `#101010` cards, 1px borders. Color belongs to data.
+- shadcn v4 neutral, dark only: `#000000` page, `#0a0a0a` cards, `#141414` popovers, 1px `white/10` borders. No blue-tinted grays. Color belongs to data, brand logos and the desktop wallpaper (`.desktop`).
+- Benchmark charts (`bench-charts.tsx`, numbers in `lib/benchmarks.ts`) are linear from zero, in the unit that was measured, with a value on every bar. `--yap` teal marks Yap and nothing else. Leave an app out of a chart rather than estimate its number.
+- The hero shortcut line runs on one spring: `hero-keys.tsx` writes `--p`, and the words, caps and mask all derive from it in `styles.css`. Giving any part its own timing makes the words lag behind the keys again.
 - Geist for UI, Geist Mono for numbers. 14/20 base, 36px controls, 32px small.
 - Spacing (from prox / high-quality-leads): header and page share one centered 1440px container, so page content starts on the header title edge at every width; 24px page padding (16px on phones), 256px sidebar with 8px padding and 32px items, 16px between cards. Wide cards pad 16px top/bottom and 24px at the sides (12/16px on phones); narrow tiles pad evenly. List rows are at least 56px with 16/20px padding; table rows inset 16px; settings is a centered `max-w-3xl` column with sections 32px apart and the heading above the card.
 - Every control works from the keyboard with a visible focus ring; dialogs return focus.

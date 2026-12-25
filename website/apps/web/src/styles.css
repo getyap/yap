@@ -27,24 +27,49 @@
   letter-spacing: -0.022em;
 }
 
-/* Calm opening animation on load (single short lift, zero word-by-word gimmickry) */
-@keyframes calm-enter {
-  from {
-    opacity: 0;
-    transform: translateY(10px);
+.section {
+  border-top: 1px solid var(--border);
+  padding-block: 80px;
+}
+
+.section-title {
+  font-size: 32px;
+  line-height: 1.1;
+  text-wrap: balance;
+  color: var(--foreground);
+}
+
+.section-lede {
+  margin-top: 14px;
+  font-size: 16px;
+  line-height: 1.6;
+  text-wrap: balance;
+  color: var(--muted-foreground);
+}
+
+.footnote {
+  margin-top: 16px;
+  max-width: 820px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  text-wrap: pretty;
+  color: var(--muted-foreground);
+}
+
+@media (min-width: 640px) {
+  .section {
+    padding-block: 104px;
   }
-  to {
-    opacity: 1;
-    transform: translateY(0);
+  .section-title {
+    font-size: 44px;
+    letter-spacing: -0.028em;
   }
 }
 
-.hero-enter {
-  animation: calm-enter 560ms var(--ease-out) both;
-}
-
-.hero-enter-delay {
-  animation: calm-enter 600ms var(--ease-out) 90ms both;
+.panel {
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--card);
 }
 
 /* Calm scroll-linked reveal for sections */
@@ -123,14 +148,14 @@
   height: 24px;
   padding: 0 7px;
   border-radius: 6px;
-  border: 1px solid rgb(255 255 255 / 13%);
-  background: rgb(255 255 255 / 5%);
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 8%);
+  border: 1px solid rgb(255 255 255 / 16%);
+  background: #141414;
+  box-shadow: inset 0 -1.5px 0 rgb(255 255 255 / 9%);
   font-family: var(--font-sans);
   font-size: 12px;
   font-weight: 500;
   line-height: 1;
-  color: #e8ecf5;
+  color: var(--foreground);
 }
 
 @keyframes hud-stage-enter {
@@ -153,8 +178,6 @@
     opacity: 1;
     transform: none;
   }
-  .hero-enter,
-  .hero-enter-delay,
   .hud-stage-enter {
     animation: none;
   }
@@ -203,15 +226,38 @@
   }
 }
 
-.combo-start { transform: translateX(var(--inset)); }
-.combo-end { transform: translateX(calc(-1 * var(--inset))); }
+/* One spring drives the whole line. hero-keys.tsx writes its progress to --p,
+   and the words, the window between them and both rows of caps derive from it,
+   so nothing can drift out of step. */
+.combo-phrase {
+  --p: 1;
+  --pitch: 48px;
+  --x: calc(var(--from) + (var(--to) - var(--from)) * var(--p));
+}
 
+.combo-start { transform: translateX(var(--x)); }
+.combo-end { transform: translateX(calc(-1 * var(--x))); }
+
+/* A window whose sides are the words: caps roll through it and never pass
+   under the text. Its edges are soft while they travel and sit clear of the
+   caps once they stop. */
 .combo {
+  --edge: calc(var(--x) - 6px);
+  --soft: calc(5px + 88px * max(0, var(--p) * (1 - var(--p))));
   display: grid;
   place-items: center;
-  padding-block: 14px;
-  margin-block: -14px;
-  mask-image: linear-gradient(transparent, black 12px, black calc(100% - 12px), transparent);
+  padding-block: 12px;
+  margin-block: -12px;
+  mask-image:
+    linear-gradient(transparent, black 10px, black calc(100% - 10px), transparent),
+    linear-gradient(
+      90deg,
+      transparent var(--edge),
+      black calc(var(--edge) + var(--soft)),
+      black calc(100% - var(--edge) - var(--soft)),
+      transparent calc(100% - var(--edge))
+    );
+  mask-composite: intersect;
   line-height: 1;
 }
 
@@ -224,48 +270,15 @@
 
 .combo-row[data-current] { opacity: 1; }
 
-@media (prefers-reduced-motion: no-preference) {
-  .combo-start, .combo-end {
-    transition: transform 270ms cubic-bezier(.38, 0, .52, 1);
-  }
-
-  .combo-phrase[data-shrinking] :is(.combo-start, .combo-end) {
-    transition-delay: 320ms;
-  }
-
-  .combo-row[data-exit] {
-    animation: wheel-out 650ms linear both;
-  }
-
-  .combo-row[data-enter] {
-    animation: wheel-in 650ms linear both;
-  }
-
-  .combo-row[data-enter] .key::after {
-    animation: key-reflection 650ms linear both;
-  }
+/* Consecutive rows sit one pitch apart, like caps on a drum. */
+.combo-row[data-enter] {
+  opacity: calc(var(--p) * 4);
+  transform: translateY(calc((var(--p) - 1) * var(--pitch)));
 }
 
-/* The two rows follow the same arc. A small overshoot on arrival softens the stop. */
-@keyframes wheel-out {
-  0% { opacity: 1; transform: perspective(310px) translateY(0) rotateX(0) scale(1); filter: blur(0); animation-timing-function: cubic-bezier(.33,0,.66,.38); }
-  28% { opacity: 1; transform: perspective(310px) translateY(12px) rotateX(-16deg) scale(.99); filter: blur(.5px); }
-  42% { transform: perspective(310px) translateY(26px) rotateX(-37deg) scale(.96); }
-  58%, 100% { opacity: 0; transform: perspective(310px) translateY(42px) rotateX(-73deg) scale(.84); filter: blur(2px); }
-}
-
-@keyframes wheel-in {
-  0%, 23% { opacity: 0; transform: perspective(310px) translateY(-42px) rotateX(73deg) scale(.84); filter: blur(2px); }
-  42% { opacity: .54; transform: perspective(310px) translateY(-29px) rotateX(43deg) scale(.94); }
-  58% { opacity: 1; transform: perspective(310px) translateY(-9px) rotateX(12deg) scale(.99); filter: blur(.4px); animation-timing-function: cubic-bezier(.33,.51,.67,1); }
-  71% { transform: perspective(310px) translateY(1.9px) rotateX(-2.5deg) scale(1); filter: blur(0); animation-timing-function: ease-in-out; }
-  88% { transform: perspective(310px) translateY(-.25px) rotateX(.3deg) scale(1); animation-timing-function: ease-out; }
-  100% { opacity: 1; transform: perspective(310px) translateY(0) rotateX(0) scale(1); filter: blur(0); }
-}
-
-@keyframes key-reflection {
-  0%, 23%, 70%, 100% { opacity: 0; }
-  43% { opacity: .82; }
+.combo-row[data-exit] {
+  opacity: calc((1 - var(--p)) * 4);
+  transform: translateY(calc(var(--p) * var(--pitch)));
 }
 
 .key {
@@ -276,7 +289,6 @@
   color: white;
   font-weight: 420;
   text-shadow: 0 .6px 1px black;
-  filter: drop-shadow(0 3px 3px #000b);
 }
 
 .key[data-size="42"] { background-image: url("./assets/keys/42.webp"); }
@@ -285,15 +297,6 @@
 .key[data-size="64"] { background-image: url("./assets/keys/64.webp"); }
 .key[data-size="94"] { background-image: url("./assets/keys/94.webp"); }
 .key[data-size="232"] { background-image: url("./assets/keys/232.webp"); }
-
-.key::after {
-  content: "";
-  position: absolute;
-  inset: 2px 2px 5px;
-  border-radius: 6px;
-  background: linear-gradient(150deg, #e3f0ff55, transparent 65%);
-  opacity: 0;
-}
 
 .key-symbol {
   position: absolute;
@@ -315,7 +318,15 @@
 .key-symbol + .key-label { font-size: 10.5px; }
 .key-globe { width: 13px; height: 13px; }
 
-/* The desktop the demo runs on: a dusk wallpaper keeps colour inside the screen */
+/* The desktop Yap floats over, in the hero and the HUD demo. It is the one
+   place the page itself carries color. */
+.desktop {
+  background:
+    radial-gradient(70% 60% at 78% 108%, #ff9d5c 0%, rgb(255 157 92 / 0%) 60%),
+    radial-gradient(90% 80% at 20% 110%, #7c4dff 0%, rgb(124 77 255 / 0%) 70%),
+    linear-gradient(170deg, #07061a 0%, #1c1862 44%, #5a32b4 80%, #c0607f 100%);
+}
+
 .hero-screen {
   position: relative;
   overflow: hidden;
@@ -325,11 +336,7 @@
   align-items: center;
   gap: 14px;
   padding: 20px 16px 68px;
-  background:
-    radial-gradient(70% 60% at 78% 108%, #f0a46a 0%, rgb(240 164 106 / 0%) 60%),
-    radial-gradient(90% 80% at 20% 110%, #7a58c9 0%, rgb(122 88 201 / 0%) 70%),
-    linear-gradient(170deg, #0f1636 0%, #23296a 46%, #5a3f9c 82%, #b06f86 100%);
-  box-shadow: 0 28px 72px -32px rgb(90 63 156 / 45%);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 10%);
 }
 
 @media (min-width: 800px) {
@@ -348,7 +355,7 @@
   background: #fdfcf9;
   box-shadow:
     0 0 0 1px rgb(0 0 0 / 18%),
-    0 24px 60px -12px rgb(8 10 30 / 60%);
+    0 24px 60px -12px rgb(0 0 0 / 60%);
   text-align: left;
 }
 
@@ -384,9 +391,9 @@
   align-items: center;
   padding: 12px 16px;
   border-radius: 16px;
-  background: rgb(10 12 24 / 78%);
+  background: rgb(0 0 0 / 72%);
   backdrop-filter: blur(14px);
-  color: #f6f4ff;
+  color: var(--foreground);
   font-family: var(--font-heading);
   font-size: 17px;
   font-weight: 500;
@@ -422,7 +429,7 @@
 
 /* The words cleanup removes: struck through once as the section arrives. */
 .cleanup-cut {
-  color: rgb(150 155 168 / 72%);
+  color: rgb(161 161 161 / 72%);
   text-decoration: none;
   background: linear-gradient(var(--chart-2), var(--chart-2)) 0 54% / 0% 1.5px
     no-repeat;
@@ -431,4 +438,15 @@
 
 .reveal[data-visible="true"] .cleanup-cut {
   background-size: 100% 1.5px;
+}
+
+/* Where the cursor sits once the dictated text has landed. */
+.sample-caret {
+  display: inline-block;
+  width: 2px;
+  height: 1.1em;
+  margin-left: 2px;
+  border-radius: 1px;
+  background: var(--yap);
+  vertical-align: -0.18em;
 }

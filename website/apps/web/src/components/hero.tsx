@@ -162,7 +162,7 @@ function DemoScreen({
   const justPasted = phase === "pasted" ? line : -1
 
   return (
-    <div className="hero-screen">
+    <div className="desktop hero-screen">
       {/* the app the user is typing in */}
       <div className="hero-window">
         <WindowChrome platform={platform} />
@@ -267,7 +267,7 @@ export function Hero({
         <h1 className="display-heading hero-title text-foreground">
           Just yap.
         </h1>
-        <p className="hero-description mt-6 text-foreground/70">
+        <p className="hero-description mt-6 text-muted-foreground">
           <span className="sr-only">
             Hold {keys.join(" + ")} and talk. Yap does the typing.
           </span>
@@ -276,21 +276,21 @@ export function Hero({
           </span>
         </p>
 
-        <div className="mt-8 flex flex-wrap items-center justify-center gap-3.5">
+        <div className="mt-8 flex w-full flex-wrap items-center justify-center gap-3">
           {detected ? (
-            <Cta
-              href={PLATFORMS[detected].downloadUrl}
-              icon="download"
-              download
-            >
+            <Cta href={PLATFORMS[detected].downloadUrl} download>
               Download for {PLATFORMS[detected].label}
             </Cta>
           ) : (
-            <Cta href="#install" icon="download">
-              Download Yap
-            </Cta>
+            <Cta href="#install">Download Yap</Cta>
           )}
-          <Cta href={REPO_URL} variant="link">
+          <Cta
+            href={REPO_URL}
+            variant="outline"
+            icon={
+              <img src="/logos/github_dark.svg" alt="" width={18} height={18} />
+            }
+          >
             View on GitHub
           </Cta>
         </div>

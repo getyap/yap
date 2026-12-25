@@ -84,6 +84,19 @@ const CRAFT_NOTES = [
   },
 ]
 
+/** Quiet lines, bright words, and teal only where the path is heading. */
+function ink(text: string) {
+  return text.split(/([─-╿]+|[▼>])/).map((part, i) => {
+    if (i % 2 === 0) return part
+    const arrow = part === "▼" || part === ">"
+    return (
+      <span key={i} className={arrow ? "text-yap" : "text-[#5c5c5c]"}>
+        {part}
+      </span>
+    )
+  })
+}
+
 function AsciiDiagram({
   lines,
   className,
@@ -172,42 +185,36 @@ function AsciiDiagram({
       role="img"
       aria-label="Your voice goes from the pinned microphone to Yap Cloud or an on-device model, through optional local cleanup, then to your cursor and History"
       className={cn(
-        "mx-auto w-fit font-mono text-[12.5px] leading-[1.5] text-foreground/85",
+        "mx-auto w-fit font-mono text-[12.5px] leading-[1.25] text-foreground",
         className
       )}
     >
-      {rendered}
+      {ink(rendered)}
     </pre>
   )
 }
 
 export function AsciiPipeline() {
   return (
-    <section
-      id="features"
-      className="border-t border-white/[0.06] py-24 sm:py-28"
-    >
+    <section id="features" className="section">
       <div className="site-container">
         <div className="max-w-2xl">
-          <h2 className="section-heading text-[30px] leading-[1.15] text-balance text-foreground sm:text-[38px]">
+          <h2 className="section-heading section-title">
             From your voice to your cursor.
           </h2>
-          <p className="mt-3 text-[15.5px] leading-[1.6] text-muted-foreground">
+          <p className="section-lede">
             The same path on macOS, Windows and Linux.
           </p>
         </div>
 
-        <div className="mt-10 rounded-[16px] border border-white/[0.09] bg-[#090b10] px-3 py-7 sm:px-8 sm:py-9">
+        <div className="panel mt-10 px-3 py-7 sm:px-8 sm:py-9">
           <AsciiDiagram lines={NARROW_DIAGRAM} className="md:hidden" />
           <AsciiDiagram lines={WIDE_DIAGRAM} className="hidden md:block" />
         </div>
 
-        <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+        <div className="mt-4 grid grid-cols-1 gap-px overflow-hidden rounded-[14px] border border-border bg-border bg-clip-padding md:grid-cols-2 lg:grid-cols-3">
           {CRAFT_NOTES.map((note) => (
-            <div
-              key={note.title}
-              className="rounded-xl border border-border bg-card p-6"
-            >
+            <div key={note.title} className="bg-card p-6">
               <h3 className="text-[15.5px] font-medium tracking-[-0.01em] text-foreground">
                 {note.title}
               </h3>

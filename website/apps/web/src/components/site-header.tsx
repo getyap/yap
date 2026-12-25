@@ -15,7 +15,7 @@ const NAV_LINKS = [
 
 export function SiteHeader() {
   return (
-    <header className="sticky top-0 z-40 border-b border-white/[0.06] bg-background/75 backdrop-blur-md">
+    <header className="sticky top-0 z-40 border-b border-border bg-background/75 backdrop-blur-md">
       <div className="site-container flex h-15 items-center justify-between gap-4">
         <a
           href="#top"
@@ -31,7 +31,7 @@ export function SiteHeader() {
           <span className="font-heading font-medium">Yap</span>
           <Badge
             variant="outline"
-            className="hidden border-white/10 bg-white/[0.04] text-[11.5px] font-normal text-muted-foreground sm:inline-flex"
+            className="hidden border-border text-[11.5px] font-normal text-muted-foreground sm:inline-flex"
           >
             {VERSION}
           </Badge>

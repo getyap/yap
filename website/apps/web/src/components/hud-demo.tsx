@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useRef, useState, type ReactNode } from "react"
 import {
   SegmentedControl,
   SegmentedControlIndicator,
@@ -11,13 +11,7 @@ import { cn } from "@workspace/ui/lib/utils"
 import { KeyCombo } from "@/components/key-combo"
 import { PLATFORMS, type Platform } from "@/lib/release"
 
-type HudState =
-  | "ptt"
-  | "handsfree"
-  | "transcribing"
-  | "offer"
-  | "mic"
-  | "retry"
+type HudState = "ptt" | "handsfree" | "transcribing" | "offer" | "mic" | "retry"
 
 const HUD_ITEMS: {
   value: HudState
@@ -95,6 +89,50 @@ export function HudDemo({ platform }: { platform: Platform }) {
   )
   const activeMeta = HUD_ITEMS[activeIndex] ?? HUD_ITEMS[0]
 
+  const steps: {
+    state: HudState
+    title: string
+    how: ReactNode
+    body: string
+  }[] = [
+    {
+      state: "ptt",
+      title: "Hold",
+      how: <KeyCombo keys={workflow.hold} />,
+      body: "Start speaking right away. Release to paste.",
+    },
+    {
+      state: "handsfree",
+      title: "Lock hands-free",
+      how: (
+        <>
+          <span className="text-[12px] text-muted-foreground">
+            {workflow.lockPrefix}
+          </span>
+          <KeyCombo keys={workflow.lockKeys} />
+        </>
+      ),
+      body: "Tap while holding when a thought runs long.",
+    },
+    {
+      state: "handsfree",
+      title: "Keep talking",
+      how: (
+        <span className="inline-flex items-center gap-2 text-[13px] font-medium text-foreground">
+          <span aria-hidden="true" className="size-1.5 rounded-full bg-yap" />
+          Recording stays live
+        </span>
+      ),
+      body: "Lift your hands and talk normally. Cancel or stop anytime.",
+    },
+    {
+      state: "transcribing",
+      title: "Finish",
+      how: <KeyCombo keys={workflow.finish} />,
+      body: "Tap again when you're done, and the text lands at your cursor.",
+    },
+  ]
+
   useEffect(() => {
     return () => {
       if (copyTimerRef.current !== null) {
@@ -141,17 +179,13 @@ export function HudDemo({ platform }: { platform: Platform }) {
   }
 
   return (
-    <section
-      id="hud"
-      ref={sectionRef}
-      className="border-t border-white/[0.06] py-24 sm:py-28"
-    >
+    <section id="hud" ref={sectionRef} className="section">
       <div className="site-container">
         <div className="max-w-2xl">
-          <h2 className="section-heading text-[30px] leading-[1.15] text-balance text-foreground sm:text-[38px]">
+          <h2 className="section-heading section-title">
             A quiet floating pill, never a heavy window.
           </h2>
-          <p className="mt-3 text-[15.5px] leading-[1.6] text-muted-foreground">
+          <p className="section-lede">
             Floats quietly above your screen without stealing focus from
             whatever you're typing in.
           </p>
@@ -167,18 +201,22 @@ export function HudDemo({ platform }: { platform: Platform }) {
             }
           }}
         >
-          <div className="mt-8 flex justify-start overflow-x-auto pb-1">
+          <div className="mt-8">
             <SegmentedControl
               value={state}
               onValueChange={(v) => {
                 if (v) setState(v as HudState)
               }}
               aria-label="Inspect HUD states"
-              className="flex-nowrap"
+              className="grid w-full grid-cols-3 sm:inline-flex sm:w-fit"
             >
               <SegmentedControlIndicator />
               {HUD_ITEMS.map((item) => (
-                <SegmentedControlItem key={item.value} value={item.value}>
+                <SegmentedControlItem
+                  key={item.value}
+                  value={item.value}
+                  className="px-0 sm:px-[13px]"
+                >
                   {item.label}
                 </SegmentedControlItem>
               ))}
@@ -186,277 +224,242 @@ export function HudDemo({ platform }: { platform: Platform }) {
           </div>
 
           {/* Interactive HUD Stage */}
-          <div className="mt-4 overflow-hidden rounded-[16px] border border-white/[0.09] bg-[#090b10]">
-            <div
-              className="relative flex min-h-[270px] flex-col items-center justify-center px-6 py-14"
-              style={{
-                backgroundImage:
-                  "radial-gradient(60% 70% at 50% 52%, rgb(28 38 60 / 26%) 0%, rgb(9 11 16 / 0%) 100%)",
-              }}
-            >
+          <div className="panel mt-4 overflow-hidden">
+            <div className="desktop flex h-[272px] items-center justify-center px-4 sm:px-6">
               <div
                 key={state}
                 className="hud-stage-enter flex w-full flex-col items-center"
               >
-            {/* Live HUD preview */}
-            {state === "ptt" && (
-              <div
-                role="group"
-                aria-label="Push to talk HUD pill"
-                className="flex h-[30px] w-[73px] items-center justify-center rounded-full border border-[#30302f] bg-black shadow-[0_6px_22px_rgb(0_0_0/60%)]"
-              >
-                <div className="flex h-[16px] items-center gap-[2px]" aria-hidden="true">
-                  {BAR_HEIGHTS.map((h, i) => (
-                    <span
-                      key={i}
-                      className="hud-bar block w-[2px] rounded-[0.75px] bg-[#fcfcfb]"
-                      style={{
-                        height: `${h}px`,
-                        animationDelay: `${BAR_DELAYS[i]}s`,
-                      }}
-                    />
-                  ))}
-                </div>
-              </div>
-            )}
+                {/* Live HUD preview */}
+                {state === "ptt" && (
+                  <div
+                    role="group"
+                    aria-label="Push to talk HUD pill"
+                    className="flex h-[30px] w-[73px] items-center justify-center rounded-full border border-[#30302f] bg-black shadow-[0_6px_22px_rgb(0_0_0/60%)]"
+                  >
+                    <div
+                      className="flex h-[16px] items-center gap-[2px]"
+                      aria-hidden="true"
+                    >
+                      {BAR_HEIGHTS.map((h, i) => (
+                        <span
+                          key={i}
+                          className="hud-bar block w-[2px] rounded-[0.75px] bg-[#fcfcfb]"
+                          style={{
+                            height: `${h}px`,
+                            animationDelay: `${BAR_DELAYS[i]}s`,
+                          }}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                )}
 
-            {state === "handsfree" && (
-              <div
-                role="group"
-                aria-label="Hands-free HUD pill"
-                className="flex h-[30px] w-[102.5px] items-center justify-between rounded-full border border-[#30302f] bg-black px-[6px] shadow-[0_6px_22px_rgb(0_0_0/60%)]"
-              >
-                <button
-                  type="button"
-                  onClick={() => setState("retry")}
-                  aria-label="Cancel recording"
-                  className="inline-flex size-[18px] cursor-pointer items-center justify-center rounded-full bg-[#4d4a42] text-[#fcfcfb] transition-opacity hover:opacity-90"
-                >
-                  <X className="size-2.5" strokeWidth={2.5} aria-hidden="true" />
-                </button>
-                <div className="flex h-[16px] items-center gap-[2px]" aria-hidden="true">
-                  {BAR_HEIGHTS.map((h, i) => (
-                    <span
-                      key={i}
-                      className="hud-bar block w-[2px] rounded-[0.75px] bg-[#fcfcfb]"
-                      style={{
-                        height: `${h}px`,
-                        animationDelay: `${BAR_DELAYS[i]}s`,
-                      }}
-                    />
-                  ))}
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setState("transcribing")}
-                  aria-label="Stop and transcribe"
-                  className="inline-flex size-[18px] cursor-pointer items-center justify-center rounded-full bg-[#fcfcfb] transition-opacity hover:opacity-90"
-                >
-                  <span aria-hidden="true" className="block size-[6px] rounded-[1.5px] bg-[#1a1a1a]" />
-                </button>
-              </div>
-            )}
+                {state === "handsfree" && (
+                  <div
+                    role="group"
+                    aria-label="Hands-free HUD pill"
+                    className="flex h-[30px] w-[102.5px] items-center justify-between rounded-full border border-[#30302f] bg-black px-[6px] shadow-[0_6px_22px_rgb(0_0_0/60%)]"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setState("retry")}
+                      aria-label="Cancel recording"
+                      className="inline-flex size-[18px] cursor-pointer items-center justify-center rounded-full bg-[#4d4a42] text-[#fcfcfb] transition-opacity hover:opacity-90"
+                    >
+                      <X
+                        className="size-2.5"
+                        strokeWidth={2.5}
+                        aria-hidden="true"
+                      />
+                    </button>
+                    <div
+                      className="flex h-[16px] items-center gap-[2px]"
+                      aria-hidden="true"
+                    >
+                      {BAR_HEIGHTS.map((h, i) => (
+                        <span
+                          key={i}
+                          className="hud-bar block w-[2px] rounded-[0.75px] bg-[#fcfcfb]"
+                          style={{
+                            height: `${h}px`,
+                            animationDelay: `${BAR_DELAYS[i]}s`,
+                          }}
+                        />
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setState("transcribing")}
+                      aria-label="Stop and transcribe"
+                      className="inline-flex size-[18px] cursor-pointer items-center justify-center rounded-full bg-[#fcfcfb] transition-opacity hover:opacity-90"
+                    >
+                      <span
+                        aria-hidden="true"
+                        className="block size-[6px] rounded-[1.5px] bg-[#1a1a1a]"
+                      />
+                    </button>
+                  </div>
+                )}
 
-            {state === "transcribing" && (
-              <div
-                role="group"
-                aria-label="Transcribing HUD pill"
-                className="flex h-[30px] w-[84px] items-center justify-between rounded-full border border-[#30302f] bg-black pr-[8px] pl-[12px] shadow-[0_6px_22px_rgb(0_0_0/60%)]"
-              >
-                <div className="flex h-[16px] items-center gap-[2px] opacity-35" aria-hidden="true">
-                  {BAR_HEIGHTS.map((h, i) => (
-                    <span
-                      key={i}
-                      className="block w-[2px] rounded-[0.75px] bg-[#fcfcfb]"
-                      style={{ height: `${Math.max(4, Math.round(h * 0.55))}px` }}
-                    />
-                  ))}
-                </div>
-                <span className="hud-spinner block" aria-hidden="true" />
-              </div>
-            )}
+                {state === "transcribing" && (
+                  <div
+                    role="group"
+                    aria-label="Transcribing HUD pill"
+                    className="flex h-[30px] w-[84px] items-center justify-between rounded-full border border-[#30302f] bg-black pr-[8px] pl-[12px] shadow-[0_6px_22px_rgb(0_0_0/60%)]"
+                  >
+                    <div
+                      className="flex h-[16px] items-center gap-[2px] opacity-35"
+                      aria-hidden="true"
+                    >
+                      {BAR_HEIGHTS.map((h, i) => (
+                        <span
+                          key={i}
+                          className="block w-[2px] rounded-[0.75px] bg-[#fcfcfb]"
+                          style={{
+                            height: `${Math.max(4, Math.round(h * 0.55))}px`,
+                          }}
+                        />
+                      ))}
+                    </div>
+                    <span className="hud-spinner block" aria-hidden="true" />
+                  </div>
+                )}
 
-            {state === "offer" && (
-              <div
-                role="group"
-                aria-label="Copy card HUD"
-                className="w-full max-w-[380px] rounded-[24px] border border-[#30302f] bg-black p-4 shadow-[0_12px_36px_rgb(0_0_0/65%)]"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <img
-                      src="/icon.png"
-                      alt=""
-                      width={16}
-                      height={16}
-                      className="size-4 object-contain"
+                {state === "offer" && (
+                  <div
+                    role="group"
+                    aria-label="Copy card HUD"
+                    className="w-full max-w-[380px] rounded-[24px] border border-[#30302f] bg-black p-4 shadow-[0_12px_36px_rgb(0_0_0/65%)]"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <img
+                          src="/icon.png"
+                          alt=""
+                          width={16}
+                          height={16}
+                          className="size-4 object-contain"
+                        />
+                        <span className="text-[12px] text-[#fcfcfb]/50">
+                          No text field focused — copy instead
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setState("ptt")}
+                        aria-label="Dismiss card"
+                        className="inline-flex size-6 cursor-pointer items-center justify-center rounded-full border border-[#fcfcfb]/60 bg-white/15 text-[#fcfcfb] transition-colors hover:bg-white/25"
+                      >
+                        <X
+                          className="size-3"
+                          strokeWidth={2.2}
+                          aria-hidden="true"
+                        />
+                      </button>
+                    </div>
+                    <p className="mt-2.5 text-[14px] leading-[20px] text-[#b3b2ad]">
+                      {SAMPLE_TRANSCRIPT}
+                    </p>
+                    <div className="mt-3.5 flex justify-end">
+                      <button
+                        type="button"
+                        onClick={handleCopySample}
+                        className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[8px] bg-[#71716e] px-3 text-[14px] font-semibold text-[#eeebe3] transition-colors hover:bg-[#5b5b59]"
+                      >
+                        {copied ? (
+                          <Check
+                            className="size-3.5"
+                            strokeWidth={2.4}
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <Copy
+                            className="size-3.5"
+                            strokeWidth={2.1}
+                            aria-hidden="true"
+                          />
+                        )}
+                        <span>{copied ? "Copied" : "Copy"}</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {state === "mic" && (
+                  <div
+                    role="group"
+                    aria-label="Microphone switched HUD notice"
+                    className="inline-flex h-[44px] max-w-[440px] items-center gap-2 rounded-[20px] border border-[#30302f] bg-black px-4 text-[14px] text-[#fcfcfb] shadow-[0_8px_28px_rgb(0_0_0/60%)]"
+                  >
+                    <Mic
+                      className="size-4 shrink-0 text-[#fcfcfb]"
+                      strokeWidth={2}
+                      aria-hidden="true"
                     />
-                    <span className="text-[12px] text-[#fcfcfb]/50">
-                      No text field focused — copy instead
+                    <span className="truncate">
+                      Using {MIC_NAMES[platform]}
                     </span>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setState("ptt")}
-                    aria-label="Dismiss card"
-                    className="inline-flex size-6 cursor-pointer items-center justify-center rounded-full border border-[#fcfcfb]/60 bg-white/15 text-[#fcfcfb] transition-colors hover:bg-white/25"
+                )}
+
+                {state === "retry" && (
+                  <div
+                    role="group"
+                    aria-label="Retry HUD pill"
+                    className="inline-flex h-[30px] items-center gap-2 rounded-full border border-[#30302f] bg-black pr-[6px] pl-[14px] text-[12px] font-medium text-[#fcfcfb] shadow-[0_6px_22px_rgb(0_0_0/60%)]"
                   >
-                    <X className="size-3" strokeWidth={2.2} aria-hidden="true" />
-                  </button>
-                </div>
-                <p className="mt-2.5 text-[14px] leading-[20px] text-[#b3b2ad]">
-                  {SAMPLE_TRANSCRIPT}
-                </p>
-                <div className="mt-3.5 flex justify-end">
-                  <button
-                    type="button"
-                    onClick={handleCopySample}
-                    className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[8px] bg-[#71716e] px-3 text-[14px] font-semibold text-[#eeebe3] transition-colors hover:bg-[#5b5b59]"
-                  >
-                    {copied ? (
-                      <Check className="size-3.5" strokeWidth={2.4} aria-hidden="true" />
-                    ) : (
-                      <Copy className="size-3.5" strokeWidth={2.1} aria-hidden="true" />
+                    <span>No speech detected</span>
+                    <button
+                      type="button"
+                      onClick={() => setState("transcribing")}
+                      aria-label="Retry transcription"
+                      className="inline-flex size-[18px] cursor-pointer items-center justify-center rounded-full border border-[#fcfcfb]/60 bg-[#4d4a42] text-[#fcfcfb] transition-opacity hover:opacity-90"
+                    >
+                      <RotateCcw
+                        className="size-2.5"
+                        strokeWidth={2.3}
+                        aria-hidden="true"
+                      />
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+            <p className="flex min-h-[72px] items-center justify-center border-t border-border px-5 py-3 text-center text-[14px] leading-[1.55] text-balance text-foreground">
+              {activeMeta.caption}
+            </p>
+
+            {/* Dual-shortcut lock-in workflow */}
+            <ol className="grid grid-cols-1 divide-y divide-border border-t border-border md:grid-cols-4 md:divide-x md:divide-y-0">
+              {steps.map((step, i) => {
+                const active = step.state === state
+                return (
+                  <li
+                    key={step.title}
+                    className={cn(
+                      "p-5 transition-colors duration-200",
+                      active && "bg-white/[0.05]"
                     )}
-                    <span>{copied ? "Copied" : "Copy"}</span>
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {state === "mic" && (
-              <div
-                role="group"
-                aria-label="Microphone switched HUD notice"
-                className="inline-flex h-[44px] max-w-[440px] items-center gap-2 rounded-[20px] border border-[#30302f] bg-black px-4 text-[14px] text-[#fcfcfb] shadow-[0_8px_28px_rgb(0_0_0/60%)]"
-              >
-                <Mic className="size-4 shrink-0 text-[#fcfcfb]" strokeWidth={2} aria-hidden="true" />
-                <span className="truncate">Using {MIC_NAMES[platform]}</span>
-              </div>
-            )}
-
-            {state === "retry" && (
-              <div
-                role="group"
-                aria-label="Retry HUD pill"
-                className="inline-flex h-[30px] items-center gap-2 rounded-full border border-[#30302f] bg-black pr-[6px] pl-[14px] text-[12px] font-medium text-[#fcfcfb] shadow-[0_6px_22px_rgb(0_0_0/60%)]"
-              >
-                <span>No speech detected</span>
-                <button
-                  type="button"
-                  onClick={() => setState("transcribing")}
-                  aria-label="Retry transcription"
-                  className="inline-flex size-[18px] cursor-pointer items-center justify-center rounded-full border border-[#fcfcfb]/60 bg-[#4d4a42] text-[#fcfcfb] transition-opacity hover:opacity-90"
-                >
-                  <RotateCcw className="size-2.5" strokeWidth={2.3} aria-hidden="true" />
-                </button>
-              </div>
-            )}
-
-              <p className="mt-8 max-w-md text-center text-[13px] leading-[1.55] text-muted-foreground">
-                {activeMeta.caption}
-              </p>
-              </div>
-            </div>
-
-            {/* Dual-shortcut seamless lock-in workflow strip */}
-            <div className="grid grid-cols-1 divide-y divide-white/[0.07] border-t border-white/[0.07] md:grid-cols-4 md:divide-x md:divide-y-0">
-              <div
-                className={cn(
-                  "p-5 transition-colors duration-300",
-                  state === "ptt" && "bg-white/[0.025]"
-                )}
-              >
-                <div
-                  className={cn(
-                    "text-[12.5px] font-medium transition-colors duration-300",
-                    state === "ptt"
-                      ? "text-foreground"
-                      : "text-muted-foreground"
-                  )}
-                >
-                  01 · Hold
-                </div>
-                <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                  <KeyCombo keys={workflow.hold} />
-                </div>
-                <p className="mt-2 text-[13px] text-muted-foreground">
-                  Start speaking right away. Release to paste.
-                </p>
-              </div>
-              <div
-                className={cn(
-                  "p-5 transition-colors duration-300",
-                  state === "handsfree" && "bg-white/[0.025]"
-                )}
-              >
-                <div
-                  className={cn(
-                    "text-[12.5px] font-medium transition-colors duration-300",
-                    state === "handsfree"
-                      ? "text-foreground"
-                      : "text-muted-foreground"
-                  )}
-                >
-                  02 · Lock hands-free
-                </div>
-                <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                  <span className="text-[12px] text-muted-foreground">
-                    {workflow.lockPrefix}
-                  </span>
-                  <KeyCombo keys={workflow.lockKeys} />
-                </div>
-                <p className="mt-2 text-[13px] text-muted-foreground">
-                  Tap while holding when a thought runs long.
-                </p>
-              </div>
-              <div
-                className={cn(
-                  "p-5 transition-colors duration-300",
-                  state === "handsfree" && "bg-white/[0.025]"
-                )}
-              >
-                <div
-                  className={cn(
-                    "text-[12.5px] font-medium transition-colors duration-300",
-                    state === "handsfree"
-                      ? "text-foreground"
-                      : "text-muted-foreground"
-                  )}
-                >
-                  03 · Keep talking
-                </div>
-                <div className="mt-2 flex items-center gap-1.5 text-[12.5px] font-medium text-chart-2">
-                  Recording stays live
-                </div>
-                <p className="mt-2 text-[13px] text-muted-foreground">
-                  Lift your hands and talk normally. Cancel or stop anytime.
-                </p>
-              </div>
-              <div
-                className={cn(
-                  "p-5 transition-colors duration-300",
-                  state === "transcribing" && "bg-white/[0.025]"
-                )}
-              >
-                <div
-                  className={cn(
-                    "text-[12.5px] font-medium transition-colors duration-300",
-                    state === "transcribing"
-                      ? "text-foreground"
-                      : "text-muted-foreground"
-                  )}
-                >
-                  04 · Finish
-                </div>
-                <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                  <KeyCombo keys={workflow.finish} />
-                </div>
-                <p className="mt-2 text-[13px] text-muted-foreground">
-                  Tap again when you're done, and the text lands at your cursor.
-                </p>
-              </div>
-            </div>
+                  >
+                    <div
+                      className={cn(
+                        "text-[13px] font-medium transition-colors duration-200",
+                        active ? "text-foreground" : "text-muted-foreground"
+                      )}
+                    >
+                      {`0${i + 1} · ${step.title}`}
+                    </div>
+                    <div className="mt-2.5 flex min-h-6 flex-wrap items-center gap-1.5">
+                      {step.how}
+                    </div>
+                    <p className="mt-2.5 text-[13px] leading-[1.55] text-muted-foreground">
+                      {step.body}
+                    </p>
+                  </li>
+                )
+              })}
+            </ol>
           </div>
         </div>
       </div>

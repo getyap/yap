@@ -202,6 +202,9 @@ public enum HistoryStore {
     ) throws -> HistoryEntry {
         let fm = FileManager.default
         try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        let folder = open(directory.path, O_RDONLY | O_CLOEXEC)
+        defer { if folder >= 0 { close(folder) } }
+        let newestBefore = LatestNote.read(folder)
         let base = makeID(for: now)
         var n = 1
         var id = base
@@ -228,6 +231,9 @@ public enum HistoryStore {
 
         try Data(text.utf8).write(to: tmpTxt, options: .atomic)
         try fm.moveItem(at: tmpTxt, to: txtURL)
+        if let newestBefore, let saved = EntryName(id: id) {
+            LatestNote.write(max(newestBefore, saved), folder)
+        }
         return HistoryEntry(id: id, text: text, audioURL: audioURL)
     }
 
@@ -350,17 +356,17 @@ public enum HistoryStore {
     /// unreadable or invalid UTF-8.
     public static func latest(in directory: URL = AppPaths.historyDir()) -> HistoryEntry? {
         let fast: HistoryEntry? = withDirectory(directory) { dir, fd in
-            var folder = stat()
-            guard fstat(fd, &folder) == 0 else { return nil }
-            if let name = LatestNote.read(fd, folder), let entry = entry(name, isM4A: nil, in: directory, fd: fd) {
+            if let name = LatestNote.read(fd), let entry = entry(name, isM4A: nil, in: directory, fd: fd) {
                 return entry
             }
+            // From before the scan, so that a change during it counts as one.
+            let changed = LatestNote.modified(fd)
             var newest: EntryName?
             forEachEntryFile(in: dir) { name in
                 if name.isText, newest.map({ $0 < name }) ?? true { newest = name }
             }
             guard let newest, let entry = entry(newest, isM4A: nil, in: directory, fd: fd) else { return nil }
-            LatestNote.write(newest, fd, folder)
+            LatestNote.write(newest, fd, as: changed)
             return entry
         }
         return fast ?? list(in: directory).first
@@ -416,6 +422,12 @@ public enum HistoryStore {
             }
         }
 
+        init?(id: String) {
+            guard isValidID(id) else { return nil }
+            var id = id
+            self = id.withUTF8 { EntryName(id: UnsafeRawBufferPointer($0), isText: true) }
+        }
+
         private var kind: UInt8 { withUnsafeBytes(of: words) { $0[Self.maximumLength] } }
         var isText: Bool { kind == Self.text }
 
@@ -453,33 +465,46 @@ public enum HistoryStore {
         }
     }
 
-    /// Which entry is the newest, kept as an extended attribute of the folder, so that finding it doesn't
-    /// take a scan of every name. It holds the folder's modification time too, and counts only while that
-    /// is still the same: any file added, removed or renamed since then changes it.
+    /// Which entry is the newest, kept as an extended attribute of the folder, so that finding it at launch
+    /// doesn't take a scan of every name. It holds the folder's modification time too, and counts only
+    /// while that is still the same: any file added, removed or renamed since then changes it. Yap carries
+    /// it over when it saves an entry.
     private enum LatestNote {
         private static let attribute = "io.github.mohiwalla.yap.latest"
 
         private struct Note {
-            var seconds: Int
-            var nanoseconds: Int
+            var modified: Modified
             var name: EntryName
         }
 
-        static func read(_ fd: Int32, _ folder: stat) -> EntryName? {
+        struct Modified: Equatable {
+            var seconds: Int
+            var nanoseconds: Int
+        }
+
+        static func modified(_ fd: Int32) -> Modified? {
+            var folder = stat()
+            guard fstat(fd, &folder) == 0 else { return nil }
+            return Modified(seconds: folder.st_mtimespec.tv_sec, nanoseconds: folder.st_mtimespec.tv_nsec)
+        }
+
+        static func read(_ fd: Int32) -> EntryName? {
             withUnsafeTemporaryAllocation(of: Note.self, capacity: 1) { note in
                 let size = MemoryLayout<Note>.size
-                guard fgetxattr(fd, attribute, note.baseAddress!, size, 0, 0) == size else { return nil }
-                let found = note[0]
-                guard found.seconds == folder.st_mtimespec.tv_sec, found.nanoseconds == folder.st_mtimespec.tv_nsec,
-                      found.name.isText, isValidID(found.name.id)
+                guard fgetxattr(fd, attribute, note.baseAddress!, size, 0, 0) == size, note[0].modified == modified(fd),
+                      note[0].name.isText, isValidID(note[0].name.id)
                 else { return nil }
-                return found.name
+                return note[0].name
             }
         }
 
-        /// `folder` has to be from before the scan that found `name`, so that a change during it counts.
-        static func write(_ name: EntryName, _ fd: Int32, _ folder: stat) {
-            var note = Note(seconds: folder.st_mtimespec.tv_sec, nanoseconds: folder.st_mtimespec.tv_nsec, name: name)
+        static func write(_ name: EntryName, _ fd: Int32) {
+            write(name, fd, as: modified(fd))
+        }
+
+        static func write(_ name: EntryName, _ fd: Int32, as modified: Modified?) {
+            guard let modified else { return }
+            var note = Note(modified: modified, name: name)
             _ = fsetxattr(fd, attribute, &note, MemoryLayout<Note>.size, 0, 0)
         }
     }

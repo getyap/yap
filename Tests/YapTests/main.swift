@@ -396,6 +396,22 @@ runTest("latest() notices every change to the folder, by Yap or anyone else") {
            "follows additions and removals: \(texts)")
     let saved = try HistoryStore.save(text: "saved by Yap", samples: [0, 1, 2], in: dir)
     expect(HistoryStore.latest(in: dir) == saved, "and Yap's own")
+
+    // Saving carries the note over, so the next launch needs no scan: pointed at another entry, it is believed.
+    _ = try HistoryStore.save(text: "saved again", samples: [0, 1, 2], in: dir)
+    let attribute = "io.github.mohiwalla.yap.latest"
+    var note = [UInt8](repeating: 0, count: 256)
+    let size = getxattr(dir.path, attribute, &note, note.count, 0, 0)
+    let older = Array("2026-05-01_10-00-00".utf8) + [UInt8](repeating: 0, count: 28)
+    if size > older.count {
+        note.replaceSubrange((size - 48)..<(size - 1), with: older)
+        setxattr(dir.path, attribute, note, size, 0, 0)
+    }
+    expect(HistoryStore.latest(in: dir)?.text == "first", "the note is in use right after saving")
+    try add("2026-05-01_10-00-03", "from elsewhere")
+    expect(HistoryStore.latest(in: dir)?.text == "saved again", "and ignored once anything else changes the folder")
+    try HistoryStore.delete(id: HistoryStore.latest(in: dir)!.id, in: dir)
+    try remove("2026-05-01_10-00-03")
     try HistoryStore.delete(id: saved.id, in: dir)
     expect(HistoryStore.latest(in: dir)?.text == "same second", "and its deletions")
     // Rewriting a transcript in place leaves the folder as it was. The text is still read from the file.

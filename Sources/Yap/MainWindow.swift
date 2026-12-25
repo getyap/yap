@@ -569,8 +569,8 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     }
 }
 
-/// One tab's SwiftUI view, made when the tab is first shown. Most visits to the window look at one tab,
-/// and what SwiftUI allocates for the others would stay for as long as Yap runs.
+/// One tab's SwiftUI view, made when the tab is first shown, so that opening the window for one tab
+/// doesn't set up the others.
 private final class TabContentController<Content: View>: NSHostingController<Content?> {
     private let makeContent: () -> Content
 

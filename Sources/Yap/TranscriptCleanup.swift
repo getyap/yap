@@ -7,7 +7,9 @@ import YapCore
 actor TranscriptCleanup {
     nonisolated static let directory = AppPaths.modelsDir().appendingPathComponent("cleanup-v3")
     private var tagger: CleanupTagger?
-    private var idle: Task<Void, Never>?
+    private var idle: Deadline?
+    /// Counts uses, so that a timer that was already firing when the next one began does nothing.
+    private var use = 0
 
     nonisolated static var installed: Bool {
         ["tagger.mlmodelc", "runtime.json", "tokenizer.json"].allSatisfy {
@@ -19,14 +21,18 @@ actor TranscriptCleanup {
         do {
             if tagger == nil { tagger = try CleanupTagger(directory: Self.directory) }
             idle?.cancel()
-            idle = Task {
-                do { try await Task.sleep(for: .seconds(600)) } catch { return }
-                unload()
+            use += 1
+            idle = Deadline(after: 600) { [weak self, use] in
+                Task { await self?.unload(ifUnusedSince: use) }
             }
             return try tagger?.clean(raw, source: source) ?? raw
         } catch {
             return raw
         }
+    }
+
+    private func unload(ifUnusedSince use: Int) {
+        if use == self.use { unload() }
     }
 
     func unload() {

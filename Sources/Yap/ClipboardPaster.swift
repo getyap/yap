@@ -210,6 +210,7 @@ final class ClipboardPaster {
         lease = Task { [self] in
             await Self.pause(milliseconds: Self.lingerMilliseconds)
             giveBack()
+            Self.releaseServedRequests()
             lease = nil
         }
         return true
@@ -251,6 +252,16 @@ final class ClipboardPaster {
         let changeCount = pasteboard.clearContents()
         pasteboard.writeObjects([item])
         return (provider, changeCount)
+    }
+
+    /// Has the run loop drop what it still holds of apps' requests for the text. CoreFoundation queues each
+    /// request in several run loop modes and answers it in the first that runs. The others here never do,
+    /// so about 2 KB would stay behind for every dictation until Yap quits.
+    private static func releaseServedRequests() {
+        for mode in ["__kCFPasteboardPrivateMode", "com.apple.run-loop-mode.view-bridge.blocks"] {
+            // Runs what is queued for this mode, which has nothing left to do, and returns at once.
+            CFRunLoopRunInMode(CFRunLoopMode(mode as CFString), 0, false)
+        }
     }
 
     /// `Task.sleep` lets macOS stretch a wait to save power: 40 ms became 50 to 90 for an app in the background.

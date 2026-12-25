@@ -315,7 +315,9 @@ actor LocalAsrEngine {
     private var backend: LoadedBackend?
     private var loadingId: TranscriptionModelID?
     private var loadTask: Task<LoadedBackend, Error>?
-    private var idleTask: Task<Void, Never>?
+    private var idleTimer: Deadline?
+    /// Counts uses, so that a timer that was already firing when the next one began does nothing.
+    private var idleUse = 0
     private let idleUnloadDelay: TimeInterval
 
     init(idleUnloadDelay: TimeInterval) {
@@ -323,13 +325,13 @@ actor LocalAsrEngine {
     }
 
     func prewarm(id: TranscriptionModelID, directory: URL) async {
-        idleTask?.cancel()
+        cancelIdleUnload()
         _ = try? await load(id: id, directory: directory)
         scheduleIdleUnload()
     }
 
     func transcribe(id: TranscriptionModelID, samples: [Int16], directory: URL) async throws -> String {
-        idleTask?.cancel()
+        cancelIdleUnload()
         defer { scheduleIdleUnload() }
         let active = try await load(id: id, directory: directory)
 
@@ -365,8 +367,7 @@ actor LocalAsrEngine {
     }
 
     func unload() async {
-        idleTask?.cancel()
-        idleTask = nil
+        cancelIdleUnload()
         loadTask?.cancel()
         loadTask = nil
         loadingId = nil
@@ -449,16 +450,20 @@ actor LocalAsrEngine {
     }
 
     private func scheduleIdleUnload() {
-        idleTask?.cancel()
-        let delay = idleUnloadDelay
-        idleTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-            guard !Task.isCancelled else { return }
-            await self?.unloadIfIdle()
+        cancelIdleUnload()
+        idleTimer = Deadline(after: idleUnloadDelay) { [weak self, use = idleUse] in
+            Task { await self?.unload(ifUnusedSince: use) }
         }
     }
 
-    private func unloadIfIdle() async {
-        await unload()
+    private func cancelIdleUnload() {
+        idleTimer?.cancel()
+        idleTimer = nil
+        idleUse += 1
+    }
+
+    /// Unless a dictation got in between the timer and this.
+    private func unload(ifUnusedSince use: Int) async {
+        if use == idleUse { await unload() }
     }
 }

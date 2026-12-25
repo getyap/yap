@@ -11,7 +11,7 @@
 
 use std::ffi::c_void;
 
-use windows::core::{implement, AsImpl, Interface, Result, BSTR, VARIANT};
+use windows::core::{implement, w, AsImpl, Interface, Result, BSTR, VARIANT};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::Com::SAFEARRAY;
@@ -337,11 +337,10 @@ impl IRawElementProviderSimple_Impl for NodeProvider_Impl {
     }
 
     fn HostRawElementProvider(&self) -> Result<IRawElementProviderSimple> {
-        if let Some(info) = self.info() {
-            if info.kind == ControlKind::Edit && info.edit_hwnd != 0 {
-                return unsafe { UiaHostProviderFromHwnd(HWND(info.edit_hwnd as *mut c_void)) };
-            }
-        }
+        // Non-root fragment nodes must not return a child HWND's host provider here: UIA would
+        // splice the child HWND's sibling chain (empty) into the fragment walk and drop every
+        // sibling after the Edit control (OnboardingGetStarted, HistoryList, etc.).
+        // The child EDIT HWND exposes its own EditOverrideProvider via WM_GETOBJECT.
         Err(windows::core::Error::empty())
     }
 }
@@ -471,8 +470,9 @@ impl IValueProvider_Impl for NodeProvider_Impl {
         };
         if info.kind == ControlKind::Edit && info.edit_hwnd != 0 {
             let hwnd = HWND(info.edit_hwnd as *mut c_void);
+            let text = if val.is_null() { w!("") } else { *val };
             unsafe {
-                let _ = SetWindowTextW(hwnd, *val);
+                let _ = SetWindowTextW(hwnd, text);
                 let _ = PostMessageW(
                     HWND(self.owner_hwnd as *mut c_void),
                     WM_UIA_EDIT_CHANGED,
@@ -550,8 +550,9 @@ impl IRawElementProviderSimple_Impl for EditOverrideProvider_Impl {
 impl IValueProvider_Impl for EditOverrideProvider_Impl {
     fn SetValue(&self, val: &windows::core::PCWSTR) -> Result<()> {
         let hwnd = HWND(self.edit_hwnd as *mut c_void);
+        let text = if val.is_null() { w!("") } else { *val };
         unsafe {
-            let _ = SetWindowTextW(hwnd, *val);
+            let _ = SetWindowTextW(hwnd, text);
             let _ = PostMessageW(
                 HWND(self.owner_hwnd as *mut c_void),
                 WM_UIA_EDIT_CHANGED,

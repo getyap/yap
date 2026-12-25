@@ -885,7 +885,7 @@ fn build_models_tab(
         "Removes English fillers and applies spoken corrections on this PC. One-time 27 MB download.".into()
     };
 
-    let ch = if downloading { 94.0 } else { 70.0 };
+    let ch = if downloading { 100.0 } else { 76.0 };
     let cy = viewport.y + y - state.scroll_y;
     let mut card = UiNode::plain(
         "models:cleanup_card",
@@ -913,7 +913,7 @@ fn build_models_tab(
 
     let mut desc = text_node(
         "models:cleanup_desc",
-        Rect::new(viewport.x + 14.0, cy + 33.0, row_w - 130.0, 28.0),
+        Rect::new(viewport.x + 14.0, cy + 33.0, row_w - 130.0, 34.0),
         &cleanup_desc,
         12.0,
         false,
@@ -1045,7 +1045,7 @@ fn build_models_tab(
     };
     combo.clip = Some(viewport);
     s.nodes.push(combo);
-    y += fh + 16.0;
+    y += fh + 28.0;
 
     finalize_scroll(s, viewport, y, state.scroll_y);
 }

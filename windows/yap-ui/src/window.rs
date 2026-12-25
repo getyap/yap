@@ -73,6 +73,7 @@ pub struct WindowData {
     edit_font: isize,
     edit_font_dpi: u32,
     edit_is_multiline: bool,
+    edit_vscroll_visible: bool,
     edit_brush: isize,
     edit_bg_rgb: u32,
     palette: Palette,
@@ -131,7 +132,7 @@ pub fn create_window(mode: WindowMode, initial_tab: Tab, ipc: Arc<IpcClient>) ->
     let renderer = Renderer::new()?;
     let (lw, lh) = match mode {
         WindowMode::Onboarding => (480, 650),
-        WindowMode::Main => (780, 620),
+        WindowMode::Main => (780, 660),
     };
     let title = match mode {
         WindowMode::Onboarding => "Welcome to Yap",
@@ -147,6 +148,7 @@ pub fn create_window(mode: WindowMode, initial_tab: Tab, ipc: Arc<IpcClient>) ->
         edit_font: 0,
         edit_font_dpi: 0,
         edit_is_multiline: false,
+        edit_vscroll_visible: false,
         edit_brush: 0,
         edit_bg_rgb: 0,
         palette,
@@ -304,7 +306,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 d.mica_active = theme::apply_window_chrome(hwnd, &d.palette);
                 refresh_edit_brush(d);
                 if d.edit_hwnd != 0 {
-                    let _ = InvalidateRect(HWND(d.edit_hwnd as *mut c_void), None, true);
+                    let eh = HWND(d.edit_hwnd as *mut c_void);
+                    apply_edit_theme(eh, d.palette.dark);
+                    let _ = InvalidateRect(eh, None, true);
                 }
             });
             unsafe {
@@ -328,7 +332,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let id = (wparam.0 & 0xFFFF) as usize;
             let code = ((wparam.0 >> 16) & 0xFFFF) as u32;
             if id == IDC_EDIT_CONTROL && code == EN_CHANGE {
-                with_window_data(hwnd, |d| sync_search_from_edit(hwnd, d));
+                with_window_data(hwnd, |d| {
+                    sync_edit_scrollbar(d);
+                    sync_search_from_edit(hwnd, d);
+                });
                 return LRESULT(0);
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -378,12 +385,18 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 let node = d.uia_nodes.get(idx)?;
                 if mode == 2 {
                     // SetFocus from UIA (e.g. before VK_DELETE on a History row).
-                    d.state.focused_id = Some(node.id.clone());
-                    if let Some(entry_id) = node.id.strip_prefix("history:row:") {
+                    let node_id = node.id.clone();
+                    let node_kind = node.kind;
+                    d.state.focused_id = Some(node_id.clone());
+                    if let Some(entry_id) = node_id.strip_prefix("history:row:") {
                         d.state.selected_history_id = Some(entry_id.to_string());
                         rebuild_scene(hwnd, d);
                     }
-                    let _ = SetFocus(hwnd);
+                    if node_kind == layout::ControlKind::Edit && d.edit_hwnd != 0 {
+                        let _ = SetFocus(HWND(d.edit_hwnd as *mut c_void));
+                    } else {
+                        let _ = SetFocus(hwnd);
+                    }
                     return None;
                 }
                 let node_full = d.scene.node_by_id(&node.id)?;
@@ -679,6 +692,7 @@ fn ensure_edit_control(hwnd: HWND, d: &mut WindowData) {
         } {
             d.edit_hwnd = eh.0 as isize;
             d.edit_is_multiline = d.scene.edit_multiline;
+            d.edit_vscroll_visible = d.scene.edit_multiline;
             unsafe {
                 let prev = SetWindowLongPtrW(
                     eh,
@@ -688,6 +702,7 @@ fn ensure_edit_control(hwnd: HWND, d: &mut WindowData) {
                 d.old_edit_proc = prev;
                 SetWindowLongPtrW(eh, GWLP_USERDATA, hwnd.0 as isize);
                 apply_edit_font(eh, d);
+                apply_edit_theme(eh, d.palette.dark);
                 if !d.scene.edit_multiline {
                     // EM_SETCUEBANNER (0x1501): native placeholder text while the search box is empty.
                     let cue = w!("Search transcriptions");
@@ -698,6 +713,7 @@ fn ensure_edit_control(hwnd: HWND, d: &mut WindowData) {
                 }
                 let _ = ShowWindow(eh, SW_SHOW);
             }
+            sync_edit_scrollbar(d);
         }
     } else {
         unsafe {
@@ -714,6 +730,50 @@ fn ensure_edit_control(hwnd: HWND, d: &mut WindowData) {
             let _ = ShowWindow(
                 HWND(d.edit_hwnd as *mut c_void),
                 if d.state.confirm.is_some() { SW_HIDE } else { SW_SHOW },
+            );
+        }
+        sync_edit_scrollbar(d);
+    }
+}
+
+fn apply_edit_theme(edit_hwnd: HWND, dark: bool) {
+    let theme_name = if dark {
+        w!("DarkMode_Explorer")
+    } else {
+        w!("Explorer")
+    };
+    unsafe {
+        let _ = windows::Win32::UI::Controls::SetWindowTheme(
+            edit_hwnd,
+            theme_name,
+            PCWSTR::null(),
+        );
+    }
+}
+
+fn sync_edit_scrollbar(d: &mut WindowData) {
+    const EM_GETLINECOUNT: u32 = 0x00BA;
+    if d.edit_hwnd == 0 || !d.edit_is_multiline {
+        return;
+    }
+    let eh = HWND(d.edit_hwnd as *mut c_void);
+    let mut rc = RECT::default();
+    let visible_h = if unsafe { GetClientRect(eh, &mut rc).is_ok() } {
+        (rc.bottom - rc.top).max(1) as f32
+    } else {
+        1.0
+    };
+    let line_h = (18.5 * d.dpi.max(96) as f32 / 96.0).max(1.0);
+    let visible_lines = (visible_h / line_h).floor().max(1.0) as isize;
+    let lines = unsafe { SendMessageW(eh, EM_GETLINECOUNT, WPARAM(0), LPARAM(0)).0.max(1) };
+    let needed = lines > visible_lines;
+    if needed != d.edit_vscroll_visible {
+        d.edit_vscroll_visible = needed;
+        unsafe {
+            let _ = windows::Win32::UI::Controls::ShowScrollBar(
+                eh,
+                windows::Win32::UI::WindowsAndMessaging::SB_VERT,
+                needed,
             );
         }
     }

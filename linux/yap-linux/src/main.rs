@@ -75,6 +75,7 @@ pub enum Event {
     Dismiss,
     ReloadConfig,
     RefreshDevices,
+    InitialDevices(Vec<AudioInputDevice>),
     /// A microphone was plugged in or out, or another one became the default.
     DevicesChanged,
     UpdateAvailable(String),
@@ -686,23 +687,24 @@ async fn settle(
 ) -> Option<FailedRecording> {
     let (why, problem) = match result {
         Ok(Some(text)) => {
-            ui.tray.update(|t| t.has_last = true).await;
-            let saving = config::history_dir().ok().map(|hist_dir| {
-                let text_clone = text.clone();
-                let samples = failed.samples;
-                tokio::task::spawn_blocking(move || {
-                    HistoryStore::save_in(&text_clone, &samples, &hist_dir)
+            let saving = tokio::task::spawn_blocking({
+                let text = text.clone();
+                move || {
+                    config::history_dir()
+                        .and_then(|dir| {
+                            HistoryStore::save_in(&text, &failed.samples, &dir).map_err(Into::into)
+                        })
                         .inspect_err(|e| config::log_line(&format!("couldn't save history: {e}")))
                         .ok()
                         .map(|entry| entry.id)
-                })
+                }
             });
             let pasted = deliver(ui, paster, context, &text).await;
+            if last.is_none() {
+                ui.tray.update(|t| t.has_last = true).await;
+            }
             if telemetry::is_logging() {
-                let saved = match saving {
-                    Some(saving) => saving.await.ok().flatten(),
-                    None => None,
-                };
+                let saved = saving.await.ok().flatten();
                 telemetry::paste_done(&text, pasted, saved);
             }
             *last = Some(text);
@@ -813,7 +815,9 @@ fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
         None => tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
+            // The daemon loop runs on the calling thread. D-Bus and audio readers share one
+            // async worker, with blocking I/O and the Wayland HUD on separate threads.
+            .worker_threads(1)
             .enable_all()
             .build()?
             .block_on(run_daemon()),
@@ -852,10 +856,6 @@ async fn run_daemon() -> Result<()> {
     let env = DesktopEnv::detect();
     config::log_line(&format!("starting Yap {VERSION} on {}", env.display_name()));
 
-    if let Err(e) = ashpd::register_host_app(APP_ID.parse().expect("valid app id")).await {
-        config::log_line(&format!("couldn't register {APP_ID} with portal: {e}"));
-    }
-
     let mut cfg = config::load();
     let data_dir = config::data_dir()?;
     let toggle_mode = Arc::new(AtomicBool::new(cfg.shortcut_mode.is_toggle()));
@@ -866,13 +866,21 @@ async fn run_daemon() -> Result<()> {
     };
     let (bindings_tx, mut bindings_rx) = tokio::sync::watch::channel(Bindings::default());
     let rebinder = shortcut::RebinderSlot::default();
-    let _control =
-        control::serve(events_tx.clone(), bindings_rx.clone(), rebinder.clone()).await?;
-
-    let devices = tokio::task::spawn_blocking(audio::list_input_devices)
-        .await
-        .unwrap_or_default();
-    let mut active_mic = mic_id(&devices, &cfg);
+    let portal = async {
+        if let Err(e) = ashpd::register_host_app(APP_ID.parse().expect("valid app id")).await {
+            config::log_line(&format!("couldn't register {APP_ID} with portal: {e}"));
+        }
+    };
+    let devices = tokio::task::spawn_blocking(audio::list_input_devices);
+    tokio::task::spawn_blocking(audio::prepare_recording);
+    let history = tokio::task::spawn_blocking(|| {
+        config::history_dir()
+            .ok()
+            .and_then(|dir| HistoryStore::latest_in(&dir))
+            .map(|entry| entry.text)
+    });
+    let mut active_mic = None;
+    let mut devices_loaded = false;
 
     let tray = YapTray {
         state: State::Idle,
@@ -881,13 +889,18 @@ async fn run_daemon() -> Result<()> {
         bindings: Bindings::default(),
         has_last: false,
         toggle_mode: toggle_mode.clone(),
-        devices,
+        devices: Vec::new(),
         selected_mic_id: cfg.selected_mic_id.clone(),
     };
-    let tray = tray.assume_sni_available(true).spawn().await?;
     let hud = Hud::spawn(events_tx.clone());
+    let (control, tray, _) = tokio::join!(
+        control::serve(events_tx.clone(), bindings_rx.clone(), rebinder.clone()),
+        tray.assume_sni_available(true).spawn(),
+        portal,
+    );
+    let _control = control?;
     let mut ui = Ui {
-        tray,
+        tray: tray?,
         hud_visible: hud.visibility(),
         hud,
         state: State::Idle,
@@ -968,15 +981,15 @@ async fn run_daemon() -> Result<()> {
     let mut active: Option<ActiveRecording> = None;
     let mut failed: Option<FailedRecording> = None;
 
-    let mut last: Option<String> = config::history_dir()
-        .ok()
-        .and_then(|dir| HistoryStore::latest_in(&dir))
-        .map(|entry| entry.text);
-    ui.tray.update(|t| t.has_last = last.is_some()).await;
+    let mut last = history.await.unwrap_or_default();
+    if last.is_some() {
+        ui.tray.update(|t| t.has_last = true).await;
+    }
 
     tokio::spawn({
         let events = events_tx.clone();
         async move {
+            let _ = events.send(Event::InitialDevices(devices.await.unwrap_or_default()));
             audio::watch_devices(|| events.send(Event::DevicesChanged).is_ok()).await;
         }
     });
@@ -1041,11 +1054,21 @@ async fn run_daemon() -> Result<()> {
                 toggle_mode.store(cfg.shortcut_mode.is_toggle(), Ordering::Relaxed);
                 let devs = refresh_devices(&ui, &cfg).await;
                 active_mic = mic_id(&devs, &cfg);
+                devices_loaded = true;
+            }
+            (Event::InitialDevices(devices), cur) => {
+                active = cur;
+                if !devices_loaded {
+                    active_mic = mic_id(&devices, &cfg);
+                    show_devices(&ui, &cfg, devices).await;
+                    devices_loaded = true;
+                }
             }
             (Event::RefreshDevices, cur) => {
                 active = cur;
                 let devs = refresh_devices(&ui, &cfg).await;
                 active_mic = mic_id(&devs, &cfg);
+                devices_loaded = true;
             }
             (Event::DevicesChanged, cur) => {
                 active = cur;
@@ -1096,6 +1119,7 @@ async fn run_daemon() -> Result<()> {
                 }
                 let devs = refresh_devices(&ui, &cfg).await;
                 active_mic = self::mic_id(&devs, &cfg);
+                devices_loaded = true;
                 let label = match mic_id.as_deref() {
                     Some(id) => audio::active_device(&devs, Some(id))
                         .map_or_else(|| "Selected microphone".to_string(), |d| d.name.clone()),
@@ -1253,14 +1277,18 @@ async fn refresh_devices(ui: &Ui, cfg: &LinuxConfig) -> Vec<AudioInputDevice> {
     let devices = tokio::task::spawn_blocking(audio::list_input_devices)
         .await
         .unwrap_or_default();
-    let (shown, selected) = (devices.clone(), cfg.selected_mic_id.clone());
+    show_devices(ui, cfg, devices.clone()).await;
+    devices
+}
+
+async fn show_devices(ui: &Ui, cfg: &LinuxConfig, devices: Vec<AudioInputDevice>) {
+    let selected = cfg.selected_mic_id.clone();
     ui.tray
         .update(move |t| {
             t.selected_mic_id = selected;
-            t.devices = shown;
+            t.devices = devices;
         })
         .await;
-    devices
 }
 
 fn mic_id(devices: &[AudioInputDevice], cfg: &LinuxConfig) -> Option<String> {

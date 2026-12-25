@@ -101,8 +101,7 @@ pub struct HudRenderCache {
     body: BodyLayer,
 }
 
-/// The last pill or card body (shadow, fill and border). It is the costliest part to draw and
-/// rarely changes between frames, so an identical one is copied instead of redrawn.
+/// Caches the shadow, fill, border and any static recording controls under the meter.
 #[derive(Debug, Default)]
 struct BodyLayer {
     drawn: Option<BodyKey>,
@@ -114,6 +113,14 @@ struct BodyKey {
     surface: (u32, u32),
     ts: Transform,
     body: PillBody,
+    controls: Option<PillControls>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct PillControls {
+    radius: f32,
+    alpha: f32,
+    hovered: Option<HudButton>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -652,13 +659,18 @@ impl HudModel {
 
         let (anim_scale, drop, opacity) = self.phase_animation();
         let mut body_drawn = false;
+        let mut controls_drawn = false;
+        let controls = self.pill_controls(opacity);
         if frame.visible && opacity > 0.002 {
             if let Some((ts, body)) = self.body(logical_w, logical_h, scale_dpi) {
                 let key = BodyKey {
                     surface: (width, height),
                     ts,
                     body,
+                    controls: controls
+                        .filter(|_| self.mode != Mode::Notice && self.grow_mix < 0.001),
                 };
+                controls_drawn = key.controls.is_some();
                 match body_layer.as_deref_mut() {
                     Some(layer) if layer.drawn == Some(key) => {
                         frame.pixels_bgra.copy_from_slice(&layer.pixels_rgba);
@@ -669,6 +681,9 @@ impl HudModel {
                             PixmapMut::from_bytes(&mut frame.pixels_bgra, width, height)
                                 .expect("valid hud pixmap dimensions");
                         draw_pill_body(&mut canvas, ts, &body);
+                        if let Some(controls) = key.controls {
+                            draw_pill_controls(&mut canvas, ts, body.w, controls);
+                        }
                         if let Some(layer) = layer {
                             layer.pixels_rgba.clear();
                             layer.pixels_rgba.extend_from_slice(&frame.pixels_bgra);
@@ -719,6 +734,7 @@ impl HudModel {
                     drop,
                     opacity,
                     left_fraction,
+                    controls.filter(|_| !controls_drawn),
                 );
             }
         }
@@ -1009,6 +1025,17 @@ impl HudModel {
     // Vector Drawing (tiny-skia)
     // -----------------------------------------------------------------------
 
+    fn pill_controls(&self, opacity: f32) -> Option<PillControls> {
+        let mix =
+            self.popo_mix * (1.0 - self.busy_mix) * (1.0 - self.failed_mix) * self.pill_fade();
+        let alpha = mix * opacity;
+        (alpha > 0.01).then_some(PillControls {
+            radius: (BTN_SIZE * 0.5) * mix,
+            alpha,
+            hovered: self.hovered_button,
+        })
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn draw_pill(
         &self,
@@ -1021,6 +1048,7 @@ impl HudModel {
         drop: f32,
         opacity: f32,
         left_fraction: f32,
+        controls: Option<PillControls>,
     ) {
         let fade = self.pill_fade();
         if fade <= 0.01 {
@@ -1034,44 +1062,8 @@ impl HudModel {
 
         let ts = surface_transform(center_x, center_y, pw, PILL_H, anim_scale, dpi_scale);
 
-        // Hands-free left Cancel (×) and right Stop (■) circular buttons (matching macOS HudPanel.swift)
-        let btn_alpha = self.popo_mix * (1.0 - self.busy_mix) * (1.0 - self.failed_mix) * fade * opacity;
-        if btn_alpha > 0.01 {
-            let r = (BTN_SIZE * 0.5) * (self.popo_mix * (1.0 - self.busy_mix) * (1.0 - self.failed_mix) * fade);
-            let inset = 6.0 + BTN_SIZE * 0.5;
-
-            // Left Cancel button (#4D4A42 circle + #FCFCFB ×)
-            let cancel_alpha = if self.hovered_button == Some(HudButton::Cancel) {
-                1.0
-            } else {
-                0.90
-            } * btn_alpha;
-            fill_circle(pixmap, ts, inset, cy, r, rgba(COL_SAND_950, cancel_alpha));
-            let arm = 3.2 * (r / (BTN_SIZE * 0.5)).clamp(0.0, 1.0);
-            stroke_x_icon(pixmap, ts, inset, cy, arm, 1.6, rgba(COL_SAND_50, btn_alpha));
-
-            // Right Stop button (#FCFCFB circle + #1A1A1A rounded square)
-            let sx = pw - inset;
-            let stop_alpha = if self.hovered_button == Some(HudButton::Stop) {
-                0.88
-            } else {
-                1.0
-            } * btn_alpha;
-            fill_circle(pixmap, ts, sx, cy, r, rgba(COL_SAND_50, stop_alpha));
-
-            let sq = 6.0 * (r / (BTN_SIZE * 0.5)).clamp(0.0, 1.0);
-            if sq > 0.2 {
-                fill_rounded_rect(
-                    pixmap,
-                    ts,
-                    sx - sq * 0.5,
-                    cy - sq * 0.5,
-                    sq,
-                    sq,
-                    1.5,
-                    rgba(COL_VAST_950, btn_alpha),
-                );
-            }
+        if let Some(controls) = controls {
+            draw_pill_controls(pixmap, ts, pw, controls);
         }
 
         // 10 waveform bars (2px wide, 2px gap)
@@ -1497,6 +1489,53 @@ fn rgba_u8(rgb: [u8; 3], alpha: f32) -> [u8; 4] {
 // ---------------------------------------------------------------------------
 // Primitive vector helpers (tiny-skia)
 // ---------------------------------------------------------------------------
+
+fn draw_pill_controls(pixmap: &mut PixmapMut, ts: Transform, width: f32, controls: PillControls) {
+    let PillControls {
+        radius,
+        alpha,
+        hovered,
+    } = controls;
+    let y = PILL_H * 0.5;
+    let inset = 6.0 + BTN_SIZE * 0.5;
+
+    let cancel_alpha = if hovered == Some(HudButton::Cancel) {
+        1.0
+    } else {
+        0.90
+    } * alpha;
+    fill_circle(
+        pixmap,
+        ts,
+        inset,
+        y,
+        radius,
+        rgba(COL_SAND_950, cancel_alpha),
+    );
+    let arm = 3.2 * (radius / (BTN_SIZE * 0.5)).clamp(0.0, 1.0);
+    stroke_x_icon(pixmap, ts, inset, y, arm, 1.6, rgba(COL_SAND_50, alpha));
+
+    let x = width - inset;
+    let stop_alpha = if hovered == Some(HudButton::Stop) {
+        0.88
+    } else {
+        1.0
+    } * alpha;
+    fill_circle(pixmap, ts, x, y, radius, rgba(COL_SAND_50, stop_alpha));
+    let square = 6.0 * (radius / (BTN_SIZE * 0.5)).clamp(0.0, 1.0);
+    if square > 0.2 {
+        fill_rounded_rect(
+            pixmap,
+            ts,
+            x - square * 0.5,
+            y - square * 0.5,
+            square,
+            square,
+            1.5,
+            rgba(COL_VAST_950, alpha),
+        );
+    }
+}
 
 fn draw_pill_body(pixmap: &mut PixmapMut, ts: Transform, body: &PillBody) {
     let PillBody {

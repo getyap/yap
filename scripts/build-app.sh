@@ -39,14 +39,8 @@ if [[ -d "$BUNDLE_RES" ]]; then
   cp -R "$BUNDLE_RES" "$APP_DIR/Contents/Resources/"
 fi
 
-# Copy app icon and menu bar template icon directly into Contents/Resources so Bundle.main finds them cleanly.
 ICON_SRC="$ROOT/Sources/Yap/Resources/icon.png"
-MENUBAR_ICON_SRC="$ROOT/Sources/Yap/Resources/menubar-icon.png"
-if [[ -f "$MENUBAR_ICON_SRC" ]]; then
-  cp "$MENUBAR_ICON_SRC" "$APP_DIR/Contents/Resources/menubar-icon.png"
-fi
 if [[ -f "$ICON_SRC" ]]; then
-  cp "$ICON_SRC" "$APP_DIR/Contents/Resources/icon.png"
   ICONSET="$(mktemp -d)/AppIcon.iconset"
   mkdir -p "$ICONSET"
   for size in 16 32 128 256 512; do
@@ -87,6 +81,12 @@ cat > "$APP_DIR/Contents/Info.plist" <<EOF
   <string>14.0</string>
   <key>LSUIElement</key>
   <true/>
+  <key>LSEnvironment</key>
+  <dict>
+    <!-- Has the allocator return freed memory; see useSpaceEfficientHeap in main.swift. -->
+    <key>MallocSpaceEfficient</key>
+    <string>1</string>
+  </dict>
   <key>NSMicrophoneUsageDescription</key>
   <string>Yap records audio from your microphone while you hold the dictation shortcut.</string>
   <key>NSSpeechRecognitionUsageDescription</key>

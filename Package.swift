@@ -26,6 +26,8 @@ let package = Package(
                 .product(name: "FluidAudio", package: "FluidAudio")
             ],
             path: "Sources/Yap",
+            // The 1024 px original of AppIcon.icns, also used by the other platforms. The app draws logo.png.
+            exclude: ["Resources/icon.png"],
             resources: [
                 .process("Resources")
             ],

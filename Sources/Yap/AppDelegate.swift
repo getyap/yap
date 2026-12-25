@@ -46,63 +46,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var mainWindow: NSWindow?
     private var mainTabVC: MainTabViewController?
     private var onboardingWindow: NSWindow?
-    private var accessibilityPollTimer: Timer?
+    /// Runs only while a permission is missing.
+    private lazy var permissionWatcher = PermissionWatcher { [weak self] in self?.viewModel.readPermissions() }
+    private var shortcutRetry: Task<Void, Never>?
+    private var isMenuOpen = false
+    /// The app icon trimmed to its artwork: `icon.png` without its transparent border, at 256 px.
     private var appLogo: NSImage?
     private var isSnapshotMode = false
+    /// Held from the start of a dictation until its text is pasted. Otherwise macOS slows the timers of an
+    /// app in the background, and with them the paste.
+    private var dictationActivity: NSObjectProtocol?
     /// Test-only state, untouched unless telemetry or the control socket is on.
     private var testControl: TestControlServer?
     private var testTrace = TestTrace()
 
-    private struct TestTrace {
+    @MainActor
+    private final class TestTrace {
         var releasedAt: Date?
         var rawText: String?
         var historyID: String?
+
+        init(releasedAt: Date? = nil, rawText: String? = nil) {
+            self.releasedAt = releasedAt
+            self.rawText = rawText
+        }
     }
 
     private func ensureAppLogo() -> NSImage? {
         if appLogo == nil {
-            appLogo = Self.loadCroppedIcon()
+            appLogo = Self.image(named: "logo")
         }
         return appLogo
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // What a returning user waits for: the menu bar icon and the shortcuts.
         NSApp.setActivationPolicy(.accessory)
-
-        // Disable URLCache.shared globally so neither Yap nor linked frameworks can accumulate
-        // HTTP responses in RAM or Cache.db on disk.
-        URLCache.shared.removeAllCachedResponses()
-        URLCache.shared = URLCache(memoryCapacity: 0, diskCapacity: 0)
-
-        // Off the main thread so a cold disk can't delay the menu bar icon and shortcuts.
-        Task { @MainActor [weak self] in
-            let text = await Task.detached(priority: .userInitiated) { HistoryStore.latest()?.text }.value
-            if let self, self.lastTranscript == nil { self.lastTranscript = text }
-        }
-
-        setupMainMenu()
         setupMenuBar()
-
-        hud = HudController(
-            logoProvider: { [weak self] in
-                self?.ensureAppLogo()
-            },
-            onEvent: { [weak self] event in
-                self?.handle(event)
-            },
-            onVisibilityChanged: { [weak self] visible in
-                self?.shortcutManager?.setHudVisible(visible)
-            }
-        )
-
         shortcutManager = ShortcutManager(config: config) { [weak self] event in
             Task { @MainActor [weak self] in
                 self?.handle(event)
             }
         }
-
-        audioDevices = AudioDeviceManager(selectedUID: config.selectedMicUID)
-
         viewModel = AppViewModel(
             config: config,
             appIconProvider: { [weak self] in
@@ -121,8 +106,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             },
             onRefreshDevices: { [weak self] in
                 self?.audioDevices.refresh(notifySwitch: false)
+            },
+            onPermissionsRead: { [weak self] in
+                self?.updateShortcutMonitor()
             }
         )
+        updateShortcutMonitor()
+
+        hud = HudController(
+            logoProvider: { [weak self] in
+                self?.ensureAppLogo()
+            },
+            onEvent: { [weak self] event in
+                self?.handle(event)
+            },
+            onVisibilityChanged: { [weak self] visible in
+                self?.shortcutManager?.setHudVisible(visible)
+            }
+        )
+
+        // Off the main thread so a cold disk can't delay the menu bar icon and shortcuts.
+        Task { @MainActor [weak self] in
+            let text = await Task.detached(priority: .userInitiated) {
+                // Keeps linked frameworks from collecting HTTP responses in RAM or Cache.db on disk.
+                // Yap's own sessions have no cache.
+                URLCache.shared = URLCache(memoryCapacity: 0, diskCapacity: 0)
+                return HistoryStore.latest()?.text
+            }.value
+            if let self, self.lastTranscript == nil { self.lastTranscript = text }
+        }
+
+        audioDevices = AudioDeviceManager(selectedUID: config.selectedMicUID)
+
         viewModel.inputDevices = audioDevices.devices
 
         audioDevices.onDevicesChanged = { [weak self] devices in
@@ -130,11 +145,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             if self.viewModel.inputDevices != devices {
                 self.viewModel.inputDevices = devices
             }
-            self.rebuildMenu()
+            self.refreshOpenMenu()
         }
         audioDevices.onActiveDeviceChanged = { [weak self] device in
             guard let self else { return }
-            self.rebuildMenu()
+            self.refreshOpenMenu()
             // Match Wispr Flow's MicSwitched mini HUD pill whenever the active audio input changes.
             if case .idle = self.state {
                 self.hud.showNotice("Using \(device.name)", icon: "mic.fill")
@@ -165,11 +180,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, self.mainWindow?.isVisible == true || self.onboardingWindow?.isVisible == true else { return }
-                self.viewModel.refreshPermissions()
+                self.viewModel.refreshPermissions(coalesced: true)
             }
         }
-
-        startShortcutMonitorOrPoll()
 
         // Optional visual verification hook: renders live UI views to PNGs and exits.
         if let snapDir = ProcessInfo.processInfo.environment["YAP_SNAPSHOT_DIR"] {
@@ -223,7 +236,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         Task { @MainActor [weak self] in
             guard let self else { return }
             self.openOnboardingWindow()
-            self.viewModel.stopPermissionPolling()
+            self.permissionWatcher.stop()
             self.viewModel.hasMicrophone = false
             self.viewModel.hasAccessibility = false
             self.viewModel.onboardingTestText = ""
@@ -307,7 +320,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         cancelPendingStart()
         delayedMuteTask?.cancel()
         mediaMuter.restore()
-        accessibilityPollTimer?.invalidate()
+        paster.giveBack()
+        permissionWatcher.stop()
         shortcutManager?.stop()
         if let active = activeRecording {
             _ = try? active.recorder.stop()
@@ -323,31 +337,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     // MARK: - Permissions & Global Shortcut
 
-    private func startShortcutMonitorOrPoll() {
-        if ShortcutManager.hasAccessibilityPermission(prompt: false) && shortcutManager.start() {
-            accessibilityPollTimer?.invalidate()
-            accessibilityPollTimer = nil
-            viewModel.refreshPermissions()
-            return
+    /// Listens for shortcuts as soon as Accessibility allows it, and watches for whatever is still missing.
+    private func updateShortcutMonitor() {
+        let isListening = viewModel.hasAccessibility && shortcutManager.start()
+        if isListening && viewModel.hasMicrophone {
+            permissionWatcher.stop()
+        } else if !isSnapshotMode {
+            permissionWatcher.start()
         }
-
-        // Poll quietly until the user grants Accessibility in System Settings.
-        guard accessibilityPollTimer == nil else { return }
-        accessibilityPollTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                if ShortcutManager.hasAccessibilityPermission(prompt: false) && self.shortcutManager.start() {
-                    self.accessibilityPollTimer?.invalidate()
-                    self.accessibilityPollTimer = nil
-                    self.viewModel.refreshPermissions()
+        if viewModel.hasAccessibility && !isListening && shortcutRetry == nil {
+            // Allowed, but macOS refused the event tap. Try again, less and less often.
+            shortcutRetry = Task { [weak self] in
+                for seconds in [1, 1, 2, 5, 10, 30, 60] {
+                    try? await Task.sleep(for: .seconds(seconds))
+                    guard let self, !Task.isCancelled else { return }
+                    if self.shortcutManager.start() { break }
                 }
+                self?.shortcutRetry = nil
             }
         }
     }
 
     // MARK: - Main Menu (enables standard macOS Cmd+H / Cmd+W / Cmd+Q / Cmd+M / Edit shortcuts)
 
+    /// Only once there's a window. AppKit adds Writing Tools to any Edit menu, and loads about 480
+    /// frameworks for it (28 MB of resident memory) even in an app whose menus never show.
     private func setupMainMenu() {
+        guard NSApp.mainMenu == nil else { return }
         let mainMenu = NSMenu()
 
         let appMenuItem = NSMenuItem()
@@ -427,9 +443,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 ?? NSImage(systemSymbolName: "waveform", accessibilityDescription: "Yap")
             button.toolTip = "Yap"
         }
-        item.menu = menu
+        item.menu = menu // Filled in when it opens.
         statusItem = item
-        rebuildMenu()
 
         statusItemVisibilityObservation = item.observe(\.isVisible, options: [.new]) { [weak self] observed, _ in
             guard !observed.isVisible else { return }
@@ -455,8 +470,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
     }
 
-    func menuWillOpen(_ menu: NSMenu) {
+    func menuNeedsUpdate(_ menu: NSMenu) {
         rebuildMenu()
+    }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        isMenuOpen = true
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        isMenuOpen = false
+    }
+
+    private func refreshOpenMenu() {
+        if isMenuOpen { rebuildMenu() }
     }
 
     private func rebuildMenu() {
@@ -663,7 +690,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 removeMenuBarIcon()
             }
         }
-        rebuildMenu()
+        refreshOpenMenu()
     }
 
     // MARK: - Dock & Activation Policy
@@ -688,6 +715,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             showInDockAndActivate()
             window.makeKeyAndOrderFront(nil)
         }
+        DispatchQueue.main.async { [weak self] in self?.setupMainMenu() }
         TestTelemetry.emit(event: "window_opened", data: [
             "window": window === onboardingWindow ? "onboarding" : "main",
             "tab": viewModel.selectedTab.title,
@@ -708,7 +736,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     func openOnboardingWindow() {
         viewModel.refreshPermissions()
         if let existing = onboardingWindow {
-            viewModel.startPermissionPolling()
             present(existing)
             return
         }
@@ -747,7 +774,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         window.center()
         onboardingWindow = window
 
-        viewModel.startPermissionPolling()
         present(window)
     }
 
@@ -762,7 +788,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         if let existing = mainWindow {
             viewModel.reloadHistory()
-            viewModel.startPermissionPolling()
             present(existing)
             return
         }
@@ -781,7 +806,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         mainWindow = window
 
         viewModel.reloadHistory()
-        viewModel.startPermissionPolling()
         present(window)
     }
 
@@ -789,17 +813,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if let win = notification.object as? NSWindow, win === mainWindow {
             viewModel.isWindowKey = true
         }
-        viewModel.startPermissionPolling()
+        viewModel.refreshPermissions(coalesced: true)
     }
 
     func windowDidMiniaturize(_ notification: Notification) {
         if mainWindow?.isVisible != true && onboardingWindow?.isVisible != true {
-            viewModel.stopPermissionPolling()
+            viewModel.stopShortcutRecording()
         }
     }
 
     func windowDidDeminiaturize(_ notification: Notification) {
-        viewModel.startPermissionPolling()
+        viewModel.refreshPermissions(coalesced: true)
     }
 
     func windowDidResignKey(_ notification: Notification) {
@@ -822,12 +846,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 onboardingWindow = nil
             }
             if mainWindow?.isVisible != true {
-                viewModel.stopPermissionPolling()
+                viewModel.stopShortcutRecording()
             }
         } else if closed === mainWindow {
-            if onboardingWindow?.isVisible != true {
-                viewModel.stopPermissionPolling()
-            }
             viewModel.stopShortcutRecording()
             if !isSnapshotMode {
                 mainWindow = nil
@@ -846,6 +867,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private func setState(_ newState: AppState) {
         state = newState
         switch newState {
+        case .recording, .transcribing:
+            beginDictationActivity()
+        case .idle, .failed:
+            endDictationActivity()
+            paster.discardPreparation()
+        }
+        switch newState {
         case .idle:
             hud.hide()
         case .recording(let handsFree):
@@ -855,6 +883,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         case .failed(let why):
             hud.fail(why)
         }
+    }
+
+    private func beginDictationActivity() {
+        guard dictationActivity == nil else { return }
+        dictationActivity = ProcessInfo.processInfo.beginActivity(
+            options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical], reason: "Dictation"
+        )
+    }
+
+    private func endDictationActivity() {
+        guard let activity = dictationActivity else { return }
+        dictationActivity = nil
+        ProcessInfo.processInfo.endActivity(activity)
     }
 
     private func handle(_ event: YapEvent) {
@@ -1053,20 +1094,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private func stopRecordingAndTranscribe() {
         guard let (recorder, session, plan) = activeRecording else { return }
         activeRecording = nil
+        if TestTelemetry.isEnabled { testTrace = TestTrace(releasedAt: Date()) }
+
+        // Send the end of the recording before anything else, so nothing below can hold up the transcript.
+        let recording = Result { try recorder.stop() }
+        if case .success = recording { session?.finishAudio() }
+
         delayedMuteTask?.cancel()
         delayedMuteTask = nil
         mediaMuter.restore()
         if config.soundEffectsEnabled {
             sounds.playStop()
         }
-        setState(.transcribing)
-        if TestTelemetry.isEnabled { testTrace = TestTrace(releasedAt: Date()) }
-        do {
-            let samples = try recorder.stop()
+        switch recording {
+        case .success(let samples):
             TestTelemetry.emit(event: "record_stop", data: ["samples": samples.count])
-            session?.finishAudio()
             runTranscription(session: session, plan: plan, samples: samples, checkSpeech: true)
-        } catch {
+        case .failure(let error):
             session?.cancel()
             fputs("yap: recording failed: \(error.localizedDescription)\n", stderr)
             TestTelemetry.emit(event: "record_failed", data: ["error": error.localizedDescription])
@@ -1125,6 +1169,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     private func runTranscription(session: GoogleSpeechSession?, plan: TranscriptionPlan, samples: [Int16], checkSpeech: Bool) {
         setState(.transcribing)
+        paster.prepare(smartContext: config.smartContextFormatting)
         failedSamples = samples
         TestTelemetry.emit(event: "transcribe_start", data: [
             "model": plan.primary.rawValue, "samples": samples.count, "is_retry": !checkSpeech,
@@ -1196,12 +1241,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
                 // Save to history in background, then prepend to the open History view in O(1).
                 let samplesCopy = samples
+                let trace = self.testTrace
                 Task.detached(priority: .utility) { [weak self] in
                     do {
                         let entry = try HistoryStore.save(text: trimmed, samples: samplesCopy)
                         await MainActor.run { [weak self] in
                             self?.viewModel.insertSavedEntry(entry)
-                            if TestTelemetry.isEnabled { self?.testTrace.historyID = entry.id }
+                            trace.historyID = entry.id
                         }
                         TestTelemetry.emit(event: "history_saved", data: [
                             "history_id": entry.id, "text": entry.text, "audio": entry.audioURL.lastPathComponent,
@@ -1227,19 +1273,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     private func deliver(_ text: String) async {
+        beginDictationActivity()
         let pasted = await paster.paste(text, smartContext: config.smartContextFormatting)
-        if pasted {
+        // The text is in place, so Yap is ready for the next dictation. Only the clipboard is still to come back.
+        if case .recording = state {
+            // Paste Last leaves the shortcuts free, and the user has started speaking since.
+        } else if pasted {
             setState(.idle)
         } else {
             state = .idle
+            endDictationActivity()
             hud.offer(text)
         }
-        emitPasteDone(text: text, pasted: pasted)
-    }
-
-    private func emitPasteDone(text: String, pasted: Bool) {
         guard TestTelemetry.isEnabled else { return }
         let report = paster.report
+        Task { [testTrace] in
+            await paster.finish()
+            emitPasteDone(text: text, pasted: pasted, report: report, testTrace: testTrace)
+        }
+    }
+
+    private func emitPasteDone(text: String, pasted: Bool, report: ClipboardPaster.Report?, testTrace: TestTrace) {
         var data: [String: Any] = [
             "pasted": pasted,
             "raw_text": testTrace.rawText ?? text,
@@ -1258,87 +1312,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     // MARK: - Icon Helpers
 
-    private static func resourceURL(named name: String, ext: String) -> URL? {
-        Bundle.main.url(forResource: name, withExtension: ext)
-            ?? Bundle.main.resourceURL
-                .flatMap { Bundle(url: $0.appendingPathComponent("yap_Yap.bundle")) }?
-                .url(forResource: name, withExtension: ext)
-            ?? Bundle.module.url(forResource: name, withExtension: ext)
+    /// A PNG from SwiftPM's resource bundle: in the app's Resources folder, or beside a bare binary.
+    private static func image(named name: String) -> NSImage? {
+        guard let bundle = Bundle.main.resourceURL.flatMap({ Bundle(url: $0.appendingPathComponent("yap_Yap.bundle")) }),
+              let url = bundle.url(forResource: name, withExtension: "png")
+        else { return nil }
+        return NSImage(contentsOf: url)
     }
 
     /// Loads `menubar-icon.png` as a monochrome macOS template image (`isTemplate = true`)
     /// so macOS automatically tints it to match light/dark menu bars, wallpaper vibrancy,
     /// and inactive displays.
     private static func loadMenuBarTemplateIcon() -> NSImage? {
-        guard let url = resourceURL(named: "menubar-icon", ext: "png"),
-              let img = NSImage(contentsOf: url)
-        else { return nil }
+        guard let img = image(named: "menubar-icon") else { return nil }
         img.size = NSSize(width: 18, height: 18)
         img.isTemplate = true
         img.accessibilityDescription = "Yap"
         return img
-    }
-
-    private static func loadCroppedIcon() -> NSImage? {
-        guard let url = resourceURL(named: "icon", ext: "png"),
-              let img = NSImage(contentsOf: url),
-              let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil)
-        else { return nil }
-
-        // Trim transparent border with a 2px margin so the Tahoe squircle's soft anti-aliased rim
-        // stays intact, and render into a full-resolution CGImage (avoiding legacy lockFocus).
-        let w = cg.width, h = cg.height
-        let bytesPerRow = w * 4
-        var rgba = [UInt8](repeating: 0, count: h * bytesPerRow)
-        guard let ctx = CGContext(
-            data: &rgba, width: w, height: h, bitsPerComponent: 8, bytesPerRow: bytesPerRow,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else { return img }
-        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
-
-        var x0 = w, y0 = h, x1 = 0, y1 = 0
-        for y in 0..<h {
-            for x in 0..<w {
-                if rgba[(y * w + x) * 4 + 3] > 2 {
-                    if x < x0 { x0 = x }
-                    if y < y0 { y0 = y }
-                    if x > x1 { x1 = x }
-                    if y > y1 { y1 = y }
-                }
-            }
-        }
-        guard x0 <= x1, y0 <= y1 else { return img }
-
-        let pad = 2
-        let rx0 = max(0, x0 - pad)
-        let ry0 = max(0, y0 - pad)
-        let rx1 = min(w - 1, x1 + pad)
-        let ry1 = min(h - 1, y1 + pad)
-        guard let cropped = cg.cropping(
-            to: CGRect(x: rx0, y: ry0, width: rx1 - rx0 + 1, height: ry1 - ry0 + 1)
-        ) else { return img }
-
-        // Largest use is 78 pt, so 256 px covers 3x while holding 256 KB instead of the full 4 MB icon.
-        let fit = min(1, 256 / CGFloat(max(cropped.width, cropped.height)))
-        let cw = Int((CGFloat(cropped.width) * fit).rounded()), ch = Int((CGFloat(cropped.height) * fit).rounded())
-        let side = max(cw, ch)
-        guard let outCtx = CGContext(
-            data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else {
-            return NSImage(cgImage: cropped, size: NSSize(width: cw, height: ch))
-        }
-        outCtx.interpolationQuality = .high
-        outCtx.draw(
-            cropped,
-            in: CGRect(x: (side - cw) / 2, y: (side - ch) / 2, width: cw, height: ch)
-        )
-        guard let squareCG = outCtx.makeImage() else {
-            return NSImage(cgImage: cropped, size: NSSize(width: cw, height: ch))
-        }
-        return NSImage(cgImage: squareCG, size: NSSize(width: side, height: side))
     }
 }
 

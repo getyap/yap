@@ -27,11 +27,12 @@ final class ClipboardPaster {
         let representations: [(NSPasteboard.PasteboardType, Data)]
     }
 
-    /// Lazy pasteboard provider that tracks whether an app actually fetched the string on Cmd+V.
-    private final class LeaseProvider: NSObject, NSPasteboardItemDataProvider {
-        let text: String
+    /// Hands the text over when an app asks for it, which shows that Cmd+V really reached one.
+    private final class LeaseProvider: NSObject, NSPasteboardItemDataProvider, @unchecked Sendable {
+        private let text: String
         private let lock = NSLock()
         private var _fetchedAt: Date?
+        private var waiter: CheckedContinuation<Void, Never>?
 
         init(text: String) {
             self.text = text
@@ -42,25 +43,91 @@ final class ClipboardPaster {
             return _fetchedAt
         }
 
-        func resetFetch() {
+        func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
+            guard type == .string else { return }
+            item.setString(text, forType: .string)
             lock.lock()
-            _fetchedAt = nil
+            _fetchedAt = Date()
             lock.unlock()
+            wake()
         }
 
-        func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
-            if type == .string {
+        /// Returns as soon as the text is read, or after `milliseconds`.
+        func fetched(orAfter milliseconds: Int) async {
+            await withCheckedContinuation { continuation in
                 lock.lock()
-                _fetchedAt = Date()
+                let isDone = _fetchedAt != nil
+                if !isDone { waiter = continuation }
                 lock.unlock()
-                item.setString(text, forType: .string)
+                if isDone {
+                    continuation.resume()
+                } else {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(milliseconds)) { [self] in wake() }
+                }
             }
+        }
+
+        private func wake() {
+            lock.lock()
+            let continuation = waiter
+            waiter = nil
+            lock.unlock()
+            continuation?.resume()
         }
     }
 
-    /// Pastes `text` into the currently focused app.
-    /// Returns `true` if an app accepted the paste, `false` if nothing took it (so the HUD shows the offer card).
+    /// How long another app gets to react to the borrowed clipboard before Cmd+V. One that takes the
+    /// clipboard as soon as it changes is noticed, and its text is never pasted.
+    private static let settleMilliseconds = 5
+    /// How long the text stays after an app has read it, for apps that read more than once.
+    private static let lingerMilliseconds = 180
+
+    /// Gathered while the transcript is on its way, so that none of it delays the paste.
+    private var cursor: Task<CursorContext?, Never>?
+    private var clipboard: (changeCount: Int, items: [SavedClipboardItem])?
+    /// The user's clipboard while the transcript is in its place.
+    private var borrowed: (items: [SavedClipboardItem], changeCount: Int)?
+    /// Finishes when the previous paste has given the clipboard back.
+    private var lease: Task<Void, Never>?
+    private var isPasting = false
+
+    /// Call when the user stops speaking. Reads the text around the cursor and the clipboard now;
+    /// `paste` checks that neither has changed since.
+    func prepare(smartContext: Bool) {
+        discardPreparation()
+        if smartContext, simulatedContext == nil, SimulatedPasteTarget.shared == nil,
+           ShortcutManager.hasAccessibilityPermission(prompt: false) {
+            cursor = CursorContext.reading()
+        }
+        // After the caller has sent off the recording, which matters more.
+        Task { [weak self] in
+            guard let self, self.lease == nil, !self.isPasting else { return }
+            let pasteboard = NSPasteboard.yap
+            self.clipboard = (pasteboard.changeCount, self.snapshot(pasteboard))
+        }
+    }
+
+    /// Call when a dictation ends without a paste.
+    func discardPreparation() {
+        cursor?.cancel()
+        cursor = nil
+        clipboard = nil
+    }
+
+    /// Pastes `text` into the focused app and returns once an app has read it: `true` if one did, `false`
+    /// if nothing took it, so that the HUD offers the text instead. The user's clipboard comes back a
+    /// moment later; `finish()` waits for that.
     func paste(_ text: String, smartContext: Bool = true) async -> Bool {
+        // One at a time. A second paste would take the first one's text for the user's clipboard.
+        while isPasting || lease != nil {
+            await lease?.value
+            if isPasting { await Self.pause(milliseconds: 5) }
+        }
+        isPasting = true
+        defer {
+            isPasting = false
+            discardPreparation()
+        }
         report = TestTelemetry.isEnabled ? Report() : nil
         if TestFaults.trips(.pasteUnavailable) { return false }
         // A simulated target receives no key events, so it needs neither free modifiers nor permission.
@@ -79,85 +146,89 @@ final class ClipboardPaster {
             return false
         }
 
-        // 2.5. Inspect surrounding text via Accessibility to adjust spacing and mid-sentence casing.
+        // 3. Adjust spacing and mid-sentence casing to the text around the cursor.
         let textToPaste: String
         if smartContext {
-            let ctx = simulatedContext ?? (simulatedTarget != nil ? (nil, nil) : Self.readCursorContext())
+            let context = await cursorContext()
             report?.smartContext = simulatedContext != nil
-                ? "simulated_context" : (ctx.before ?? ctx.after) != nil ? "live_ax" : "unavailable"
-            textToPaste = TextContextFormatter.format(text, beforeCursor: ctx.before, afterCursor: ctx.after)
+                ? "simulated_context" : (context.before ?? context.after) != nil ? "live_ax" : "unavailable"
+            textToPaste = TextContextFormatter.format(text, beforeCursor: context.before, afterCursor: context.after)
         } else {
             textToPaste = text
         }
-
         report?.pastedText = textToPaste
 
-        // 3. Snapshot the current clipboard contents.
-        let pb = NSPasteboard.yap
-        let saved = snapshot(pb)
-
-        // 4. Put lazy item with transient/concealed markers so clipboard managers ignore it.
-        let provider = LeaseProvider(text: textToPaste)
-        let item = NSPasteboardItem()
-        item.setData(Data(), forType: Self.transientType)
-        item.setData(Data(), forType: Self.concealedType)
-        item.setData(Data(), forType: Self.autoGeneratedType)
-        item.setDataProvider(provider, forTypes: [.string])
-
-        pb.clearContents()
-        pb.writeObjects([item])
-        let lentChangeCount = pb.changeCount
-
-        // Give any clipboard observer a brief settle window, then reset fetch tracking.
-        try? await Task.sleep(nanoseconds: 40_000_000)
-        provider.resetFetch()
-
-        // 5. Synthesize Cmd+V.
-        let focusedLooksEditable = simulatedTarget == nil && Self.focusedElementAcceptsText()
-        if TestFaults.trips(.clipboardBusy) {
-            pb.clearContents()
-            pb.setString("clipboard_busy", forType: .string)
+        // 4. Borrow the clipboard.
+        let pasteboard = NSPasteboard.yap
+        let saved = clipboard.flatMap { $0.changeCount == pasteboard.changeCount ? $0.items : nil } ?? snapshot(pasteboard)
+        var (provider, lent) = lend(textToPaste, on: pasteboard)
+        borrowed = (saved, lent)
+        await Self.pause(milliseconds: Self.settleMilliseconds)
+        if provider.fetchedAt != nil, pasteboard.changeCount == lent {
+            // A clipboard manager read it already. macOS would answer the target app from its own copy,
+            // and Yap couldn't tell whether the paste arrived, so offer it afresh.
+            (provider, lent) = lend(textToPaste, on: pasteboard)
+            borrowed = (saved, lent)
         }
-        if pb.changeCount != lentChangeCount {
+        if TestFaults.trips(.clipboardBusy) {
+            pasteboard.clearContents()
+            pasteboard.setString("clipboard_busy", forType: .string)
+        }
+        if pasteboard.changeCount != lent {
             // Another app replaced the clipboard before Cmd+V; abort so we never paste its contents.
+            borrowed = nil
             TestTelemetry.emit(event: "clipboard_restored", data: ["restored": false, "reason": "replaced_before_paste"])
             return false
         }
+
+        // 5. Paste.
         if let simulatedTarget {
             simulatedTarget.sendPaste()
         } else {
-            await sendCmdV()
+            sendCmdV()
         }
 
-        // 6. Wait for the focused app to fetch the pasteboard string (up to 650 ms, or 180 ms quiet after fetch).
-        let start = Date()
-        while true {
-            if pb.changeCount != lentChangeCount {
-                // Another app replaced the clipboard; leave it untouched.
-                report?.fetchedAt = provider.fetchedAt
-                TestTelemetry.emit(event: "clipboard_restored", data: ["restored": false, "reason": "replaced"])
-                return provider.fetchedAt != nil || focusedLooksEditable
-            }
-            if let lastFetch = provider.fetchedAt {
-                if Date().timeIntervalSince(lastFetch) >= 0.18 {
-                    break
-                }
-            } else if Date().timeIntervalSince(start) >= 0.65 {
-                break
-            }
-            try? await Task.sleep(nanoseconds: 15_000_000)
+        // 6. Wait for the focused app to read the text.
+        let start = ContinuousClock.now
+        while provider.fetchedAt == nil, pasteboard.changeCount == lent, ContinuousClock.now - start < .milliseconds(650) {
+            await provider.fetched(orAfter: 15)
         }
-
-        let pasted = provider.fetchedAt != nil
         report?.fetchedAt = provider.fetchedAt
-
-        // 7. Restore the previous clipboard if we still own it.
-        let stillOwned = pb.changeCount == lentChangeCount
-        if stillOwned {
-            restore(saved, to: pb)
+        if pasteboard.changeCount != lent {
+            // Another app replaced the clipboard; leave it untouched.
+            borrowed = nil
+            TestTelemetry.emit(event: "clipboard_restored", data: ["restored": false, "reason": "replaced"])
+            if provider.fetchedAt != nil { return true }
+            return simulatedTarget == nil && Self.focusedElementAcceptsText()
         }
+        guard provider.fetchedAt != nil else {
+            giveBack()
+            return false
+        }
+
+        // 7. Give the clipboard back shortly. Nobody has to wait for that.
+        lease = Task { [self] in
+            await Self.pause(milliseconds: Self.lingerMilliseconds)
+            giveBack()
+            lease = nil
+        }
+        return true
+    }
+
+    /// Returns once the last paste has given the clipboard back.
+    func finish() async {
+        await lease?.value
+    }
+
+    /// Restores the user's clipboard, unless another app has put something newer there. Also called when
+    /// Yap quits, because the transcript on the clipboard is a promise that ends with it.
+    func giveBack() {
+        guard let (items, changeCount) = borrowed else { return }
+        borrowed = nil
+        let pasteboard = NSPasteboard.yap
+        let stillOwned = pasteboard.changeCount == changeCount
+        if stillOwned { restore(items, to: pasteboard) }
         TestTelemetry.emit(event: "clipboard_restored", data: ["restored": stillOwned])
-        return pasted
     }
 
     func copyToClipboard(_ text: String) {
@@ -167,6 +238,33 @@ final class ClipboardPaster {
     }
 
     // MARK: - Helpers
+
+    /// Puts the text on the clipboard as a promise, marked so that clipboard managers leave it alone.
+    private func lend(_ text: String, on pasteboard: NSPasteboard) -> (provider: LeaseProvider, changeCount: Int) {
+        let provider = LeaseProvider(text: text)
+        let item = NSPasteboardItem()
+        item.setData(Data(), forType: Self.transientType)
+        item.setData(Data(), forType: Self.concealedType)
+        item.setData(Data(), forType: Self.autoGeneratedType)
+        item.setDataProvider(provider, forTypes: [.string])
+        // The count from clearing, not a later one, which could already be another app's.
+        let changeCount = pasteboard.clearContents()
+        pasteboard.writeObjects([item])
+        return (provider, changeCount)
+    }
+
+    /// `Task.sleep` lets macOS stretch a wait to save power: 40 ms became 50 to 90 for an app in the background.
+    nonisolated private static func pause(milliseconds: Int) async {
+        await withCheckedContinuation { continuation in
+            let timer = DispatchSource.makeTimerSource(flags: .strict, queue: .global(qos: .userInteractive))
+            timer.schedule(deadline: .now() + .milliseconds(milliseconds), leeway: .nanoseconds(0))
+            timer.setEventHandler { @Sendable in
+                timer.cancel()
+                continuation.resume()
+            }
+            timer.resume()
+        }
+    }
 
     private func snapshot(_ pb: NSPasteboard) -> [SavedClipboardItem] {
         guard let items = pb.pasteboardItems else { return [] }
@@ -202,12 +300,12 @@ final class ClipboardPaster {
             if flags.intersection(mask).isEmpty {
                 return true
             }
-            try? await Task.sleep(nanoseconds: 20_000_000)
+            await Self.pause(milliseconds: 4)
         }
         return false
     }
 
-    private func sendCmdV() async {
+    private func sendCmdV() {
         let source = CGEventSource(stateID: .hidSystemState)
         let vKeyCode: CGKeyCode = 9 // 'V'
         if let down = CGEvent(keyboardEventSource: source, virtualKey: vKeyCode, keyDown: true),
@@ -215,95 +313,18 @@ final class ClipboardPaster {
             down.flags = .maskCommand
             up.flags = .maskCommand
             down.post(tap: .cghidEventTap)
-            // Suspend rather than block: the target app's request for the text is served by this thread.
-            try? await Task.sleep(nanoseconds: 12_000_000)
-            up.post(tap: .cghidEventTap)
+            // Later rather than after a wait: the target app's request for the text is served by this thread.
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(12)) { up.post(tap: .cghidEventTap) }
         }
     }
 
-    /// Reads up to 16 UTF-16 units before and 4 UTF-16 units after the focused caret via Accessibility.
-    private static func readCursorContext() -> (before: String?, after: String?) {
-        let systemWide = AXUIElementCreateSystemWide()
-        var focusedRef: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(systemWide, kAXFocusedUIElementAttribute as CFString, &focusedRef) == .success,
-              let focusedRef,
-              CFGetTypeID(focusedRef) == AXUIElementGetTypeID()
-        else { return (nil, nil) }
-
-        let element = focusedRef as! AXUIElement
-
-        var rangeRef: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &rangeRef) == .success,
-              let rangeRef,
-              CFGetTypeID(rangeRef) == AXValueGetTypeID()
-        else { return (nil, nil) }
-
-        var cfRange = CFRange(location: 0, length: 0)
-        guard AXValueGetValue(rangeRef as! AXValue, .cfRange, &cfRange), cfRange.location >= 0 else {
-            return (nil, nil)
-        }
-
-        var numCharsRef: CFTypeRef?
-        let totalChars: Int? = {
-            if AXUIElementCopyAttributeValue(element, kAXNumberOfCharactersAttribute as CFString, &numCharsRef) == .success,
-               let n = numCharsRef as? NSNumber {
-                return n.intValue
-            }
-            return nil
-        }()
-
-        let beforeStart = max(0, cfRange.location - 16)
-        let beforeLen = cfRange.location - beforeStart
-        let afterStart = cfRange.location + max(0, cfRange.length)
-        let afterLen: Int = {
-            if let total = totalChars {
-                return max(0, min(4, total - afterStart))
-            }
-            return 4
-        }()
-
-        // Fast path: parameterized AXStringForRange avoids copying giant documents.
-        func readRange(loc: Int, len: Int) -> String? {
-            guard len > 0 else { return "" }
-            var r = CFRange(location: loc, length: len)
-            guard let val = AXValueCreate(.cfRange, &r) else { return nil }
-            var strRef: CFTypeRef?
-            let err = AXUIElementCopyParameterizedAttributeValue(
-                element,
-                kAXStringForRangeParameterizedAttribute as CFString,
-                val,
-                &strRef
-            )
-            if err == .success, let s = strRef as? String {
-                return s
-            }
-            return nil
-        }
-
-        let paramBefore = readRange(loc: beforeStart, len: beforeLen)
-        let paramAfter = readRange(loc: afterStart, len: afterLen)
-        if paramBefore != nil || paramAfter != nil {
-            return (paramBefore, paramAfter)
-        }
-
-        // Fallback: read AXValue string directly when small enough.
-        var valueRef: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, kAXValueAttribute as CFString, &valueRef) == .success,
-              let fullStr = valueRef as? NSString
-        else { return (nil, nil) }
-
-        let len = fullStr.length
-        guard cfRange.location <= len else { return (nil, nil) }
-        let clampedBefore = min(beforeLen, cfRange.location)
-        let beforeStr = clampedBefore > 0
-            ? fullStr.substring(with: NSRange(location: cfRange.location - clampedBefore, length: clampedBefore))
-            : ""
-        let clampedAfterStart = min(afterStart, len)
-        let clampedAfterLen = max(0, min(4, len - clampedAfterStart))
-        let afterStr = clampedAfterLen > 0
-            ? fullStr.substring(with: NSRange(location: clampedAfterStart, length: clampedAfterLen))
-            : ""
-        return (beforeStr, afterStr)
+    /// The text around the cursor: what `prepare` read if the cursor is still there, otherwise read now.
+    private func cursorContext() async -> (before: String?, after: String?) {
+        if let simulatedContext { return simulatedContext }
+        if SimulatedPasteTarget.shared != nil { return (nil, nil) }
+        if let early = await cursor?.value, await early.isCurrent() { return (early.before, early.after) }
+        let now = await CursorContext.reading().value
+        return (now?.before, now?.after)
     }
 
     private static func focusedElementAcceptsText() -> Bool {

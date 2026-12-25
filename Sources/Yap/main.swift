@@ -10,6 +10,27 @@ With no options, starts Yap in the menu bar.
 --window opens the Yap window with your history and shortcuts.
 """
 
+/// Runs this process with macOS's space-efficient allocator, which hands freed pages back instead of
+/// keeping them. The usual one held on to about 20 MB after the Yap window had been open once, and
+/// `malloc_zone_pressure_relief` gets none of that back.
+///
+/// The allocator reads the setting before any of Yap's code runs. Launch Services provides it from
+/// `LSEnvironment` in Info.plist; a start from anywhere else runs the binary again with it, which
+/// takes about 4 ms. An allocator that doesn't know the setting ignores it.
+private func useSpaceEfficientHeap() {
+    let setting = "MallocSpaceEfficient"
+    guard getenv(setting) == nil else {
+        unsetenv(setting) // Only for Yap, not for the tools it starts.
+        return
+    }
+    var size = UInt32(PATH_MAX)
+    var path = [CChar](repeating: 0, count: Int(size))
+    guard _NSGetExecutablePath(&path, &size) == 0 else { return }
+    setenv(setting, "1", 1)
+    execv(path, CommandLine.unsafeArgv)
+    unsetenv(setting) // `execv` only returns if it failed. Carry on with the usual allocator.
+}
+
 @MainActor
 func runCLI() {
     let args = Array(CommandLine.arguments.dropFirst())
@@ -32,6 +53,8 @@ func runCLI() {
             }
         }
     }
+
+    useSpaceEfficientHeap()
 
     // Single-instance check: if another Yap instance is already running, open its window and exit.
     // An instance with its own YAP_DATA_DIR runs alongside.

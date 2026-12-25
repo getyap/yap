@@ -13,8 +13,10 @@ enum HudFailure: Equatable {
 /// bottom Flow Bar pill and copy card (with the Yap logo).
 @MainActor
 final class HudController {
-    private let panel: NSPanel
-    private let view: HudCanvasView
+    /// Created for the first dictation or notice, so an idle Yap has no HUD window.
+    private lazy var panel = makePanel()
+    private lazy var view = HudCanvasView(logoProvider: logoProvider)
+    private let logoProvider: @MainActor () -> NSImage?
     private var timer: Timer?
     private let onEvent: (YapEvent) -> Void
     private let onVisibilityChanged: (Bool) -> Void
@@ -26,9 +28,12 @@ final class HudController {
         onEvent: @escaping (YapEvent) -> Void,
         onVisibilityChanged: @escaping (Bool) -> Void
     ) {
+        self.logoProvider = logoProvider
         self.onEvent = onEvent
         self.onVisibilityChanged = onVisibilityChanged
+    }
 
+    private func makePanel() -> NSPanel {
         let panel = NSPanel(
             contentRect: NSRect(x: 0, y: 0, width: 420, height: 220),
             styleMask: [.borderless, .nonactivatingPanel],
@@ -45,11 +50,7 @@ final class HudController {
         panel.isMovable = false
         if TestSeams.isInvisible { panel.alphaValue = 0 }
 
-        let view = HudCanvasView(logoProvider: logoProvider)
         panel.contentView = view
-
-        self.panel = panel
-        self.view = view
 
         view.onCancel = { [weak self] in
             self?.onEvent(.dismiss)
@@ -73,6 +74,7 @@ final class HudController {
         view.onDesiredSizeChanged = { [weak self] size in
             self?.positionPanel(size: size)
         }
+        return panel
     }
 
     func show(isToggleMode: Bool = false) {
@@ -116,6 +118,7 @@ final class HudController {
     }
 
     func hide() {
+        guard isVisible else { return }
         view.beginHide()
         reportVisible(false)
     }

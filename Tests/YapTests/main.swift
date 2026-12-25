@@ -193,6 +193,99 @@ runTest("audio level meter and local VAD") {
     expect(AudioUtils.hasSpeech(samples: tone), "tone detected as speech")
 }
 
+runTest("audio math on several samples at once agrees with one at a time") {
+    func referenceLevel(_ samples: [Int16]) -> Float {
+        var sum = 0.0
+        for v in samples { sum += Double(v) * Double(v) }
+        let power = sum / (32768.0 * 32768.0) / Double(samples.count)
+        guard power > 0 else { return 0 }
+        return max(0, min(1, (Float(10 * log10(power)) + 60) / 40))
+    }
+    func referenceHasSpeech(_ samples: [Int16]) -> Bool {
+        let frames = stride(from: 0, to: samples.count / 320 * 320, by: 320).map { Array(samples[$0..<($0 + 320)]) }
+        guard samples.count >= 960 else { return false }
+        let dbs = frames.map { frame -> Float in
+            var sum = 0.0
+            for v in frame { sum += Double(v) * Double(v) }
+            let power = sum * (1 / (32768.0 * 32768.0) / 320)
+            return power > 1e-14 ? Float(10 * log10(power)) : -120
+        }
+        let crossings = frames.map { frame in zip(frame, frame.dropFirst()).filter { ($0 < 0) != ($1 < 0) }.count }
+        let threshold = max(-45, min(-28, dbs.sorted()[min(dbs.count - 1, dbs.count / 5)] + 8))
+        return zip(dbs, crossings).filter { $0 >= threshold && Float($1) * (1 / 320) <= 0.45 }.count >= 4
+    }
+    var generator = SystemRandomNumberGenerator()
+    var disagreements = 0, speech = 0
+    for round in 0..<400 {
+        let loudness = [3.0, 60, 150, 400, 2_000, 32_767][round % 6], hz = Double.random(in: 60...7_000, using: &generator)
+        let samples = (0..<Int.random(in: 900...9_000, using: &generator)).map { i -> Int16 in
+            let envelope = round % 2 == 0 ? 1 : (i / 1_600) % 2 == 0 ? 1 : 0.02
+            let noise = Double.random(in: -0.3...0.3, using: &generator)
+            return Int16(max(-32_768, min(32_767, (sin(Double(i) * hz * 2 * .pi / 16_000) + noise) * loudness * envelope)))
+        }
+        if AudioUtils.level(samples: samples) != referenceLevel(samples) { disagreements += 1 }
+        if AudioUtils.hasSpeech(samples: samples) != referenceHasSpeech(samples) { disagreements += 1 }
+        if referenceHasSpeech(samples) { speech += 1 }
+    }
+    expect(disagreements == 0, "\(disagreements) of 800 results differ from the reference")
+    expect(speech > 40 && speech < 360, "the samples include both speech and silence (\(speech) of 400)")
+    expect(AudioUtils.level(samples: [Int16.min, Int16.min]) == 1, "full scale doesn't overflow")
+}
+
+runTest("microphone ring buffer keeps every sample in order") {
+    let ring = SampleRing(frames: 100)
+    var next: Float = 0
+    var heard: [Float] = []
+    func write(_ count: Int, stride: Int = 1) {
+        var block = [Float](repeating: -1, count: count * stride)
+        for i in 0..<count { block[i * stride] = next + Float(i) }
+        block.withUnsafeBufferPointer { ring.write($0.baseAddress!, stride: stride, frames: count) }
+        next += Float(count)
+    }
+    expect(!ring.hasDelivered, "nothing delivered yet")
+    for count in [30, 60, 45, 100, 1, 99] {
+        write(count, stride: count % 2 + 1)
+        ring.read { heard += $0 }
+    }
+    expect(heard == (0..<335).map(Float.init), "in order across the wrap, first channel only")
+    expect(ring.hasDelivered, "delivered")
+    heard = []
+    write(90)
+    write(40) // Only 10 fit, and the rest is dropped rather than overwriting what waits.
+    ring.read { heard += $0 }
+    expect(heard == (335..<435).map(Float.init), "a full buffer keeps the oldest")
+
+    let shared = SampleRing(frames: 4_800)
+    let total = 480_000
+    let writer = Thread {
+        var sent = 0
+        while sent < total {
+            let block = (0..<480).map { Float((sent + $0) % 65_536) }
+            block.withUnsafeBufferPointer { shared.write($0.baseAddress!, stride: 1, frames: 480) }
+            sent += 480
+            usleep(20)
+        }
+    }
+    writer.qualityOfService = .userInteractive
+    writer.start()
+    var received = 0, wrong = 0
+    let end = Date().addingTimeInterval(10)
+    while received < total, Date() < end {
+        shared.read { for value in $0 { if value != Float(received % 65_536) { wrong += 1 }; received += 1 } }
+    }
+    expect(received == total && wrong == 0, "a writer on another thread: \(received) of \(total) samples, \(wrong) wrong")
+}
+
+runTest("deadline runs once, and not at all when cancelled") {
+    let fired = DispatchSemaphore(value: 0)
+    let kept = Deadline(after: 0.03) { fired.signal() }
+    let cancelled = Deadline(after: 0.03) { runner.fail("a cancelled deadline ran") }
+    cancelled.cancel()
+    expect(fired.wait(timeout: .now() + 2) == .success, "it runs")
+    expect(fired.wait(timeout: .now() + 0.15) == .timedOut, "only once")
+    withExtendedLifetime(kept) {}
+}
+
 runTest("google speech default session disables caching and storage") {
     let cfg = GoogleSpeechSession.defaultSession.configuration
     expect(cfg.urlCache == nil, "defaultSession has no URLCache")
@@ -278,6 +371,84 @@ runTest("large history lists in order, skipping junk and unreadable entries") {
     expect(HistoryStore.latest(in: dir.appendingPathComponent("missing")) == nil, "missing directory has no latest")
     expect(expected[61].timeString == "10:01", "time label")
     expect(HistoryEntry.groupByDay(expected).map(\.items.count) == [60, 60, 60, 60, 60], "grouped by day")
+}
+
+runTest("latest() notices every change to the folder, by Yap or anyone else") {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    func add(_ id: String, _ text: String) throws { try Data(text.utf8).write(to: dir.appendingPathComponent("\(id).txt")) }
+    func remove(_ id: String) throws { try FileManager.default.removeItem(at: dir.appendingPathComponent("\(id).txt")) }
+    var texts: [String?] = [HistoryStore.latest(in: dir)?.text]
+    // Twice each: the first call after a change scans and leaves a note, the second uses the note.
+    func look() { for _ in 0..<2 { texts.append(HistoryStore.latest(in: dir)?.text) } }
+    try add("2026-05-01_10-00-00", "first")
+    look()
+    try add("2026-05-01_10-00-01", "second")
+    look()
+    try add("2026-04-01_10-00-00", "older")
+    look()
+    try remove("2026-05-01_10-00-01")
+    look()
+    try add("2026-05-01_10-00-00-2", "same second")
+    look()
+    expect(texts == [nil, "first", "first", "second", "second", "second", "second", "first", "first", "same second", "same second"],
+           "follows additions and removals: \(texts)")
+    let saved = try HistoryStore.save(text: "saved by Yap", samples: [0, 1, 2], in: dir)
+    expect(HistoryStore.latest(in: dir) == saved, "and Yap's own")
+
+    // Saving carries the note over, so the next launch needs no scan: pointed at another entry, it is believed.
+    _ = try HistoryStore.save(text: "saved again", samples: [0, 1, 2], in: dir)
+    let attribute = "io.github.mohiwalla.yap.latest"
+    var note = [UInt8](repeating: 0, count: 256)
+    let size = getxattr(dir.path, attribute, &note, note.count, 0, 0)
+    let older = Array("2026-05-01_10-00-00".utf8) + [UInt8](repeating: 0, count: 28)
+    if size > older.count {
+        note.replaceSubrange((size - 48)..<(size - 1), with: older)
+        setxattr(dir.path, attribute, note, size, 0, 0)
+    }
+    expect(HistoryStore.latest(in: dir)?.text == "first", "the note is in use right after saving")
+    try add("2026-05-01_10-00-03", "from elsewhere")
+    expect(HistoryStore.latest(in: dir)?.text == "saved again", "and ignored once anything else changes the folder")
+    try HistoryStore.delete(id: HistoryStore.latest(in: dir)!.id, in: dir)
+    try remove("2026-05-01_10-00-03")
+    try HistoryStore.delete(id: saved.id, in: dir)
+    expect(HistoryStore.latest(in: dir)?.text == "same second", "and its deletions")
+    // Rewriting a transcript in place leaves the folder as it was. The text is still read from the file.
+    let handle = try FileHandle(forWritingTo: dir.appendingPathComponent("2026-05-01_10-00-00-2.txt"))
+    try handle.write(contentsOf: Data("SAME second".utf8))
+    try handle.close()
+    expect(HistoryStore.latest(in: dir)?.text == "SAME second", "an edited transcript is read afresh")
+}
+
+runTest("latest() is right after two overlapping saves") {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let start = Date(timeIntervalSince1970: 1_780_000_000)
+    try HistoryStore.save(text: "before", samples: [0, 1, 2], in: dir, now: start)
+    expect(HistoryStore.latest(in: dir)?.text == "before", "one entry")
+    // A long recording is still being encoded when the short one after it is saved.
+    let long = DispatchGroup()
+    DispatchQueue.global().async(group: long) {
+        _ = try? HistoryStore.save(text: "long", samples: [Int16](repeating: 100, count: 16_000 * 120), in: dir, now: start + 1)
+    }
+    while try FileManager.default.contentsOfDirectory(atPath: dir.path).count < 3 { usleep(200) }
+    try HistoryStore.save(text: "short", samples: [0, 1, 2], in: dir, now: start + 2)
+    long.wait()
+    expect(HistoryStore.latest(in: dir)?.text == "short", "the newest, not the one saved last")
+    expect(HistoryStore.list(in: dir).map(\.text) == ["short", "long", "before"], "all three are there")
+}
+
+runTest("history entries compare by what they are, not how they were made") {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let saved = try HistoryStore.save(text: "one", samples: [Int16](repeating: 900, count: 4_000), in: dir)
+    let listed = HistoryStore.list(in: dir)
+    expect(listed == [saved] && [saved] == listed, "a saved entry equals the same entry listed")
+    expect(Set(listed + [saved]).count == 1, "and hashes alike")
+    expect(listed[0].audioURL == saved.audioURL && FileManager.default.fileExists(atPath: listed[0].audioURL.path), "same recording")
+    expect(listed[0] != HistoryEntry(id: saved.id, text: "two", audioURL: saved.audioURL), "different text")
+    expect(listed[0] != HistoryEntry(id: saved.id, text: "one", audioURL: dir.appendingPathComponent("other.wav")), "different recording")
 }
 
 runTest("form encoding") {

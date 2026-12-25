@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// Pure Swift streaming client for Google's WebChannel speech service — the exact same backend
 /// Streams 16 kHz mono PCM up while you speak so the transcript
@@ -447,9 +448,7 @@ public final class GoogleSpeechSession: @unchecked Sendable {
                     return transcript
                 } else {
                     // Upload finished; now wait for receiver with a 30s timeout.
-                    let transcript = try await withTimeout(seconds: 30) {
-                        try await recvTask.value
-                    }
+                    let transcript = try await value(of: recvTask, within: 30)
                     group.cancelAll()
                     return transcript
                 }
@@ -801,17 +800,16 @@ private final class AudioChunkQueue: @unchecked Sendable {
     }
 }
 
-private func withTimeout<T: Sendable>(seconds: Double, operation: @escaping @Sendable () async throws -> T) async throws -> T {
-    try await withThrowingTaskGroup(of: T.self) { group in
-        group.addTask { try await operation() }
-        group.addTask {
-            try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-            throw SpeechServiceError.timedOut
-        }
-        guard let result = try await group.next() else {
-            throw SpeechServiceError.timedOut
-        }
-        group.cancelAll()
-        return result
+private func value<T: Sendable>(of task: Task<T, Error>, within seconds: Double) async throws -> T {
+    let isLate = OSAllocatedUnfairLock(initialState: false)
+    let deadline = Deadline(after: seconds) {
+        isLate.withLock { $0 = true }
+        task.cancel()
+    }
+    defer { deadline.cancel() }
+    do {
+        return try await task.value
+    } catch {
+        throw isLate.withLock { $0 } ? SpeechServiceError.timedOut : error
     }
 }

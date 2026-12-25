@@ -8,7 +8,7 @@ public final class MicrophoneStartup<Recorder: Sendable> {
 
     private let queue: OperationQueue
     private var pending: BlockOperation?
-    private var timer: Task<Void, Never>?
+    private var timer: Deadline?
 
     public init(queue: OperationQueue) {
         self.queue = queue
@@ -30,11 +30,12 @@ public final class MicrophoneStartup<Recorder: Sendable> {
         cancel()
         let operation = BlockOperation()
         pending = operation
-        timer = Task { [weak self] in
-            do { try await Task.sleep(for: timeout) } catch { return }
-            guard !Task.isCancelled else { return }
-            self?.cancel()
-            completion(.failure(Failure.timedOut))
+        timer = Deadline(after: timeout / .seconds(1), on: .main) { [weak self, weak operation] in
+            MainActor.assumeIsolated {
+                guard let self, let operation, self.pending === operation else { return }
+                self.cancel()
+                completion(.failure(Failure.timedOut))
+            }
         }
         operation.addExecutionBlock { [weak self, weak operation, queue] in
             guard let operation, !operation.isCancelled else { return }

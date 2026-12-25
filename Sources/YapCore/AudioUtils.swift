@@ -15,15 +15,21 @@ public enum AudioUtils {
     public static func level(samples: UnsafeBufferPointer<Int16>) -> Float {
         let count = samples.count
         guard count > 0, let base = samples.baseAddress else { return 0.0 }
-        var sumSq: Double = 0.0
-        for i in 0..<count {
-            let v = Double(base[i])
-            sumSq += v * v
-        }
-        let power = (sumSq * invScaleSq) / Double(count)
+        let power = (Double(sumOfSquares(base, count)) * invScaleSq) / Double(count)
         guard power > 0 else { return 0.0 }
         let db = Float(10.0 * log10(power))
         return max(0.0, min(1.0, (db - floorDB) / (ceilDB - floorDB)))
+    }
+
+    /// Exact, and in integers so that it runs on several samples at once.
+    @inline(__always)
+    private static func sumOfSquares(_ samples: UnsafePointer<Int16>, _ count: Int) -> Int64 {
+        var sum: Int64 = 0
+        for i in 0..<count {
+            let v = Int32(samples[i])
+            sum &+= Int64(v &* v)
+        }
+        return sum
     }
 
     /// Encodes 16-bit mono little-endian PCM samples into a standard RIFF WAV container.
@@ -97,20 +103,13 @@ public enum AudioUtils {
         samples.withUnsafeBufferPointer { buf in
             guard let basePtr = buf.baseAddress else { return }
             for f in 0..<frameCount {
-                let base = f * frameSize
-                var sumSq: Double = 0
-                var crossings = 0
-                var prev = basePtr[base]
-                for i in 0..<frameSize {
-                    let s = basePtr[base + i]
-                    let v = Double(s)
-                    sumSq += v * v
-                    if (s >= 0 && prev < 0) || (s < 0 && prev >= 0) {
-                        crossings += 1
-                    }
-                    prev = s
+                let frame = basePtr + f * frameSize
+                // Neighbours on either side of zero differ in their sign bit.
+                var crossings: Int32 = 0
+                for i in 1..<frameSize {
+                    crossings &+= Int32(UInt16(bitPattern: frame[i] ^ frame[i - 1]) >> 15)
                 }
-                let power = sumSq * invFrameCount
+                let power = Double(sumOfSquares(frame, frameSize)) * invFrameCount
                 let db: Float = power > 1e-14 ? Float(10.0 * log10(power)) : -120.0
                 frameDBs.append(db)
                 frameZCRs.append(Float(crossings) * invFrameSizeF)

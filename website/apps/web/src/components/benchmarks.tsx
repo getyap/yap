@@ -7,90 +7,103 @@ import {
 
 import { cn } from "@workspace/ui/lib/utils"
 
+import { PlatformMeasurements } from "@/components/platform-measurements"
+
 type MetricId = "appSize" | "memory" | "disk" | "launch" | "cpu"
 type ScaleMode = "linear" | "log"
 
-type BenchmarkMetric = {
+type Measurement = {
   id: MetricId
   label: string
   shortLabel: string
-  ratio: number
-  ratioLabel: string
+  /** Same unit for both, exactly as measured. */
+  wispr: number
+  yap: number
+  /** Decimals to show in the ratio. */
+  precision?: number
   verb: string
   wisprLabel: string
   yapLabel: string
   savingsLabel: string
-  yapPct: number
   unitNote: string
 }
 
-const METRICS: BenchmarkMetric[] = [
+const MEASUREMENTS: Measurement[] = [
   {
     id: "appSize",
     label: "App size",
     shortLabel: "App size",
-    ratio: 177,
-    ratioLabel: "177×",
+    wispr: 616.3,
+    yap: 5.5,
     verb: "smaller",
     wisprLabel: "616.3 MB",
-    yapLabel: "3.5 MB",
-    savingsLabel: "Saves 612.8 MB",
-    yapPct: (3.5 / 616.3) * 100,
-    unitNote: "Each square is 3.5 MB — one full copy of Yap.",
+    yapLabel: "5.5 MB",
+    savingsLabel: "Saves 610.8 MB",
+    unitNote: "Each square is 5.5 MB, one full copy of Yap.",
   },
   {
     id: "memory",
     label: "Idle memory",
     shortLabel: "Memory",
-    ratio: 36,
-    ratioLabel: "36×",
+    wispr: 871,
+    yap: 24,
     verb: "less RAM",
     wisprLabel: "871 MB",
     yapLabel: "24 MB",
     savingsLabel: "Saves 847 MB RAM",
-    yapPct: (24 / 871) * 100,
-    unitNote: "Each square is 24 MB — Yap's entire idle memory.",
+    unitNote: "Each square is 24 MB, all the memory Yap uses at idle.",
   },
   {
     id: "disk",
     label: "Total disk",
     shortLabel: "Disk",
-    ratio: 130,
-    ratioLabel: "130×",
+    wispr: 872.5,
+    yap: 8.7,
     verb: "smaller",
     wisprLabel: "872.5 MB",
-    yapLabel: "6.7 MB",
-    savingsLabel: "Saves 865.8 MB",
-    yapPct: (6.7 / 872.5) * 100,
-    unitNote: "Each square is 6.7 MB — app, cache, and support data.",
+    yapLabel: "8.7 MB",
+    savingsLabel: "Saves 863.8 MB",
+    unitNote: "Each square is 8.7 MB: app, cache and support data.",
   },
   {
     id: "launch",
     label: "Launch time",
     shortLabel: "Launch",
-    ratio: 11.3,
-    ratioLabel: "11.3×",
+    wispr: 1782,
+    yap: 158,
+    precision: 1,
     verb: "faster",
     wisprLabel: "1.78 s",
     yapLabel: "0.16 s",
     savingsLabel: "1.62 s faster",
-    yapPct: (0.158 / 1.782) * 100,
-    unitNote: "Each square is 0.16 s — Yap's full cold launch.",
+    unitNote: "Each square is 0.16 s, Yap's full cold launch.",
   },
   {
     id: "cpu",
     label: "Idle CPU",
     shortLabel: "Idle CPU",
-    ratio: 79,
-    ratioLabel: "79×",
+    wispr: 15.7,
+    yap: 0.2,
+    precision: 1,
     verb: "lower",
     wisprLabel: "15.7%",
     yapLabel: "0.2%",
-    savingsLabel: "15.5% less CPU",
-    yapPct: (0.2 / 15.7) * 100,
-    unitNote: "Each square is 0.2% CPU — Yap waiting in the menu bar.",
+    savingsLabel: "15.5 points less CPU",
+    unitNote: "Each square is 0.2% CPU, Yap waiting in the menu bar.",
   },
 ]
+
+const METRICS = MEASUREMENTS.map((m) => {
+  const ratio = Number((m.wispr / m.yap).toFixed(m.precision ?? 0))
+  return {
+    ...m,
+    ratio,
+    ratioLabel: `${ratio}×`,
+    yapPct: (m.yap / m.wispr) * 100,
+  }
+})
+
+type BenchmarkMetric = (typeof METRICS)[number]
 
 const PAD = { top: 24, right: 16, bottom: 34, left: 46 }
 const CHART_HEIGHT = 248
@@ -198,9 +211,7 @@ function ScaleMatrix({ metric }: { metric: BenchmarkMetric }) {
                         : "rgb(91 123 178 / 34%)"
                   }
                   stroke={
-                    isYap
-                      ? "rgb(94 234 212 / 90%)"
-                      : "rgb(91 123 178 / 45%)"
+                    isYap ? "rgb(94 234 212 / 90%)" : "rgb(91 123 178 / 45%)"
                   }
                   strokeWidth={isYap ? 1 : 0.75}
                   className="transition-colors duration-200"
@@ -212,8 +223,7 @@ function ScaleMatrix({ metric }: { metric: BenchmarkMetric }) {
       </div>
 
       <p className="mt-3 text-[12.5px] leading-[1.45] text-muted-foreground">
-        <span className="font-medium text-[#5eead4]">1 square</span> for Yap
-        vs{" "}
+        <span className="font-medium text-[#5eead4]">1 square</span> for Yap vs{" "}
         <span className="font-medium text-foreground/85">
           {metric.ratioLabel.replace("×", "")} squares
         </span>{" "}
@@ -242,8 +252,7 @@ export function Benchmarks() {
   }, [])
 
   const activeId = hoveredId ?? selectedId
-  const activeMetric =
-    METRICS.find((m) => m.id === activeId) ?? METRICS[0]
+  const activeMetric = METRICS.find((m) => m.id === activeId) ?? METRICS[0]
 
   const ticks = scale === "linear" ? LINEAR_TICKS : LOG_TICKS
 
@@ -279,13 +288,13 @@ export function Benchmarks() {
     >
       <div className="site-container">
         <div className="flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between">
-          <div className="max-w-xl">
+          <div className="max-w-2xl">
             <h2 className="section-heading text-[30px] leading-[1.15] text-foreground sm:text-[38px]">
               Benchmarked against Wispr Flow.
             </h2>
             <p className="mt-2.5 text-[15px] leading-[1.6] text-muted-foreground">
-              Dictation lives in your menu bar all day. Measured on macOS
-              (Apple M4)—hover or select any metric to compare the real scale.
+              Dictation lives in your menu bar or system tray all day. Pick a
+              metric to see the difference at true scale, measured on macOS.
             </p>
           </div>
 
@@ -408,9 +417,7 @@ export function Benchmarks() {
                             height={geo.plotH + 14}
                             rx={8}
                             fill={
-                              isActive
-                                ? "rgb(255 255 255 / 4%)"
-                                : "transparent"
+                              isActive ? "rgb(255 255 255 / 4%)" : "transparent"
                             }
                             className="transition-colors duration-200"
                           />
@@ -548,9 +555,7 @@ export function Benchmarks() {
                   onPointerLeave={() => setHoveredId(null)}
                   className={cn(
                     "relative cursor-pointer px-4 py-3.5 text-left transition-colors duration-200",
-                    isSelected
-                      ? "bg-white/[0.035]"
-                      : "hover:bg-white/[0.02]"
+                    isSelected ? "bg-white/[0.035]" : "hover:bg-white/[0.02]"
                   )}
                 >
                   <span
@@ -586,10 +591,13 @@ export function Benchmarks() {
         </div>
 
         <p className="mt-4 text-[12.5px] leading-[1.55] text-muted-foreground">
-          Measured on an Apple M4 MacBook (16 GB RAM) after 15 seconds at idle
-          using Activity Monitor readings — native Swift (1 process, 7 files) vs
-          Electron (12 processes, 1,145 files).
+          Yap v0.6.0 on an Apple M4 MacBook (16 GB RAM), using Yap Cloud, after
+          15 seconds at idle. Memory is the physical footprint Activity Monitor
+          shows. Yap runs 1 process, Wispr Flow runs 12. Yap's total disk is
+          estimated from an earlier reading plus the growth in app size.
         </p>
+
+        <PlatformMeasurements />
       </div>
     </section>
   )

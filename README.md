@@ -6,25 +6,39 @@ Hold <kbd>Fn</kbd> on macOS, <kbd>Right Ctrl</kbd> on Windows, or <kbd>Ctrl+Spac
 
 ## Features
 
-See [platform coverage](PLATFORM-PARITY.md) for differences between the desktop apps.
+Yap does the same job on macOS, Windows and Linux. [Platform parity](PLATFORM-PARITY.md) lists where they differ, including what works outside KDE Plasma 6 on Linux.
 
-- **Spoken corrections on Windows and Linux.** Turn on **Settings → Clean up dictation** to download the [Hex CleanupTagger v3.1](https://github.com/anomalyco/hex/releases/tag/model-cleanup-tagger-3) ONNX model (27 MB, Apache-2.0). It removes fillers and keeps spoken corrections in English. Audio still goes to Yap Cloud for transcription. Cleanup runs locally before history and paste. If it fails, Yap keeps the original transcript.
-- **Dual Push-to-Talk & Hands-Free shortcuts.** Bind independent **Push to talk (hold)** (`Fn` default) and **Hands-free (toggle)** (`Fn+Space` default) shortcuts—supporting combos or solo modifier keys (`Fn`, `Right ⌥`, etc.) with chord protection so normal shortcuts (`⌥+Tab`, `Fn+Delete`) never misfire.
-- **Seamless mid-hold lock-in.** When Hands-free extends Push to talk (e.g. `Fn` → `Fn+Space`, or `Fn+Space` → `+⌃`), pressing the extra key mid-hold locks into hands-free without interrupting audio. Press either shortcut (or click the HUD stop button) to finish and paste.
-- **Minimal floating HUD.** Bottom-center pill with live waveform bars while recording, cancel/stop buttons in hands-free mode, conic spinner while transcribing, retry pill on error/silence/cancel, copy card when no text field accepts the paste, and a `"Using <Mic>"` mini pill whenever the active microphone changes.
-- **Microphone picker (no AirPods HFP drops).** Pin any input device from **Settings → Audio & Dictation** or the menu bar; binds directly via CoreAudio so Bluetooth headphones stay in high-quality output mode.
-- **Cursor-context smart spacing & capitalization.** Reads surrounding text via Accessibility to insert missing leading/trailing spaces and lowercase mid-sentence continuations (while preserving `I`, `I'm`, acronyms, and `PascalCase`).
-- **Clipboard-safe pasting.** Synthesizes `⌘V` using a lazy transient/concealed pasteboard lease so clipboard managers ignore dictation text and your prior clipboard is restored afterward.
-- **Media auto-muting & optional audio cues.** Mutes system output while dictating and restores prior mute/volume state afterward (never unmuting if you were already muted). Subtle synthesized start/stop chimes are available in Settings (off by default).
-- **Cloud or on-device models.** The **Models** tab picks between free hosted streaming over Google's multilingual WebChannel speech service (~0.7–1.0 s post-release latency) and private on-device Core ML models on macOS: **Cohere Transcribe 2.0 Nano** (~530 MB, recommended, 14 languages), **Underdog Bark 3.0** (~435 MB, compact English), **Parakeet Unified** (~610 MB, fastest English), **Parakeet Ultra** (~632 MB, 25 European languages), **Cohere Transcribe 2.0** (~4.3 GB, highest accuracy), or Apple's built-in Speech recognizer. With an on-device model, audio never leaves your Mac. Only one model is loaded at a time, and it is freed after 10 minutes idle.
-- **Spoken corrections (macOS).** In **Models → Clean up dictation**, choose **Download & Enable** for the [Hex CleanupTagger v3.1](https://github.com/anomalyco/hex/releases/tag/model-cleanup-tagger-3) (30 MB, Apache-2.0). It runs locally after any recognizer and can turn “Let's meet on Tuesday, sorry, Wednesday” into “Let's meet on Wednesday” before saving and pasting. It's designed for English and can miss corrections. If cleanup fails, Yap keeps the original transcript. Turn it off or remove the download in Models.
-- **Automatic offline fallback.** When Yap Cloud is unreachable, dictation falls back to the on-device model you pick under **Models → When offline, use** (Apple Speech by default).
-- **Searchable history.** Every transcription and 16 kHz WAV clip is saved in `~/Library/Application Support/Yap/history/`, with instant search, playback (`Space`), copy (`⌘C`), save (`⌘S`), Reveal in Finder (`Return`), and delete (`Delete`).
-- **Native GitHub Releases updater.** Check for updates from **Settings** or the menu bar to download, swap, and relaunch `Yap.app` with zero third-party frameworks.
+- **Push-to-talk and hands-free shortcuts.** Bind one shortcut to hold and one to toggle. The defaults are `Fn` and `Fn+Space` on macOS, `Right Ctrl` and `Ctrl+Space` on Windows, and `Ctrl+Space` and `Ctrl+Shift+Space` on Linux. Combos and solo modifier keys both work, and ordinary shortcuts still pass through.
+- **Lock in mid-hold.** Press the hands-free shortcut while you're holding push-to-talk, and recording carries on without a gap. Press either shortcut or the HUD's stop button to finish and paste.
+- **Minimal floating HUD.** A pill at the bottom of the screen shows a live waveform while you record and a spinner while Yap transcribes. It offers Retry after an error or silence, a copy card when there's no text field to paste into, and a `"Using <Mic>"` notice when the microphone changes.
+- **Microphone picker.** Pin any input device in **Settings**, so Bluetooth headphones stay in stereo instead of dropping to call quality. Yap uses CoreAudio on macOS, WASAPI on Windows and PipeWire on Linux.
+- **Smart spacing and capitalization.** Yap reads the text around your cursor to add missing spaces and lowercase mid-sentence continuations, while keeping `I`, acronyms and `PascalCase`. It uses Accessibility on macOS, UI Automation on Windows and AT-SPI2 on Linux.
+- **Clipboard-safe pasting.** Yap restores what you had copied and asks clipboard managers, including Windows Clipboard History and Klipper, to skip the dictation.
+- **Media muting and optional chimes.** System sound is muted while you dictate, then put back as it was. Start and stop chimes are off by default.
+- **Cloud or on-device models.** Yap Cloud is the default: free, multilingual, and about 0.7–1.0 s from release to text. Or download a model in **Models**, and your audio never leaves your computer. A local model never falls back to the cloud. Yap keeps one model loaded at a time and frees it after 10 minutes idle.
+
+  | Model | macOS (Core ML) | Windows & Linux (ONNX Runtime) | Languages |
+  | --- | ---: | ---: | --- |
+  | **Cohere Transcribe 2.0 Nano** (recommended) | 530 MB | 489 MB | 14 |
+  | **Parakeet Ultra** | 632 MB | 668 MB | 25 European |
+  | **Underdog Bark 3.0** (compact) | 435 MB | – | English |
+  | **Parakeet Unified** (fastest) | 610 MB | – | English |
+  | **Cohere Transcribe 2.0** (highest accuracy, 16 GB+ RAM) | 4.3 GB | – | 14 |
+  | **Apple Speech** (lower accuracy) | Built in | – | Varies |
+  | **Parakeet TDT v3** | – | 660 MB | 25 European |
+  | **Parakeet TDT v2** | – | 646 MB | English |
+
+- **Automatic offline fallback.** When Yap Cloud is unreachable, Yap can switch to the on-device model you choose in **Models**. macOS uses Apple Speech by default. Windows and Linux need a downloaded model first.
+- **Spoken corrections.** Turn on **Models → Clean up dictation** to remove fillers and keep the correction you meant: “Let's meet on Tuesday, sorry, Wednesday” becomes “Let's meet on Wednesday.” It downloads [Hex CleanupTagger v3.1](https://github.com/anomalyco/hex/releases/tag/model-cleanup-tagger-3) (Apache-2.0; 30 MB on macOS, 27 MB on Windows and Linux) and runs locally with any speech model. It's designed for English and can miss corrections. If cleanup fails, Yap keeps the original transcript.
+- **Searchable history.** Every transcript is saved with its recording. Search tolerates typos and highlights matches, and you can play, copy, export or delete any entry from the keyboard. Recordings are stored as AAC on macOS and IMA ADPCM on Windows and Linux, then exported as M4A or PCM WAV. Files stay on your computer:
+  - macOS: `~/Library/Application Support/Yap/history/`
+  - Windows: `%APPDATA%\Yap\history\`
+  - Linux: `~/.config/yap/history/`
+- **Built-in updates.** Yap checks GitHub Releases at startup and from **About**, then installs the update from inside the app. Linux packages installed under `/usr/bin` update through your package manager.
 
 ## Benchmarks vs Wispr Flow
 
-Measured live on the same Apple M4 MacBook (16 GB unified memory, macOS 27.3) using `du -sk`, macOS `footprint` (Activity Monitor physical memory metric), and `ps -M` after 15 s steady-state idle, using Yap Cloud (an on-device model adds its download, 632 MB for Parakeet Ultra):
+Yap v0.6.0 and Wispr Flow, measured live on the same Apple M4 MacBook (16 GB unified memory, macOS 27.3) using `du -sk`, macOS `footprint` (Activity Monitor physical memory metric), and `ps -M` after 15 s steady-state idle, using Yap Cloud (an on-device model adds its download, 632 MB for Parakeet Ultra):
 
 | Metric | Wispr Flow | Yap | Delta |
 | --- | ---: | ---: | ---: |
@@ -36,7 +50,26 @@ Measured live on the same Apple M4 MacBook (16 GB unified memory, macOS 27.3) us
 | **Cold launch to ready** | 1,782 ms | **158 ms** | **11.3× faster** |
 | **Running processes** | 12 (5 renderers, 4 helpers) | **1** | **12× fewer** |
 | **OS threads** | 221 | **6** | **37× fewer** |
-| **Idle CPU (5 s avg, 15 s settled)** | 15.7% | **0.2%** | **79× lower** |
+| **Idle CPU (5 s avg, 15 s settled)** | 15.7% | **0.2%** | **78.5× lower** |
+
+Yap's total disk is an earlier reading plus the later growth in app size, not a fresh measurement.
+
+### Yap v0.9.0 on each platform
+
+CI measurements from the [v0.9.0 test gate](https://github.com/getyap/yap/pull/32), idle with no window open:
+
+| Metric | macOS | Windows | Linux |
+| --- | ---: | ---: | ---: |
+| **Idle memory (RSS)** | 68 MB | 17 MB | 43 MB |
+| **Idle CPU** | 0% | 0% | 0% |
+| **Idle wakeups** | 0/s | 0/s | 0/s |
+| **Threads** | 5 | 10 | 4 |
+| **Release to paste, median\*** | 101 ms | 38 ms | 105 ms |
+| **10 s of saved audio** | 35 KB | 81 KB | 81 KB |
+
+\* Yap's own share, timed against a local test server. It leaves out network and speech recognition.
+
+A release is published only after 120 automated checks pass across the three platforms. [Testing Yap](testing/README.md) explains what they cover.
 
 ## Install
 
@@ -78,7 +111,7 @@ Optional installer (requires Inno Setup 6):
 ```powershell
 dotnet publish windows/YapUI/YapUI.csproj -c Release -r win-x64 -o windows/YapUI/publish
 ./scripts/stage-windows-runtime.ps1
-iscc /DAppVersion=0.4.0 scripts\yap-installer.iss
+iscc /DAppVersion=0.9.0 scripts\yap-installer.iss
 ```
 
 #### Linux (KDE Plasma 6 Wayland)
@@ -93,13 +126,13 @@ cargo build --manifest-path linux/Cargo.toml --release
 ## Releases & Notarization
 
 ```sh
-# Build dist/yap-macos.zip (auto-updater) and dist/yap-v0.4.0.dmg
-./scripts/release.sh 0.4.0
+# Build dist/yap-macos.zip (auto-updater) and dist/yap-v0.9.0.dmg
+./scripts/release.sh 0.9.0
 
 # Optional: notarize with Developer ID + publish to GitHub Releases
 YAP_SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" \
 YAP_NOTARY_PROFILE="yap-notary" \
-  ./scripts/release.sh 0.4.0 --notarize --publish
+  ./scripts/release.sh 0.9.0 --notarize --publish
 ```
 
 Pushing a `v*` tag also triggers [.github/workflows/release.yml](.github/workflows/release.yml) to test, package, optionally notarize (if Apple signing secrets are configured), and publish a GitHub Release automatically.

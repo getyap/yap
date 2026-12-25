@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import {
   SegmentedControl,
   SegmentedControlIndicator,
@@ -8,6 +8,7 @@ import { Check, Copy, Mic, RotateCcw, X } from "lucide-react"
 
 import { cn } from "@workspace/ui/lib/utils"
 
+import { KeyCombo } from "@/components/key-combo"
 import { PLATFORMS, type Platform } from "@/lib/release"
 
 type HudState =
@@ -41,7 +42,7 @@ const HUD_ITEMS: {
   {
     value: "transcribing",
     label: "Transcribing",
-    caption: "Wraps up in under a second once you finish speaking.",
+    caption: "Your words land about a second after you finish speaking.",
     durationMs: 2800,
   },
   {
@@ -69,25 +70,14 @@ const HUD_ITEMS: {
 const BAR_HEIGHTS = [5, 8, 11, 14, 16, 15, 13, 10, 7, 5]
 const BAR_DELAYS = [0, 0.1, 0.2, 0.3, 0.4, -0.5, -0.4, -0.3, -0.2, -0.1]
 
+const MIC_NAMES: Record<Platform, string> = {
+  macos: "MacBook Pro Microphone",
+  windows: "Shure MV7 USB Microphone",
+  linux: "USB Condenser Microphone",
+}
+
 const SAMPLE_TRANSCRIPT =
   "Let's move the design review to Thursday afternoon—I'll share the updated link before lunch."
-
-function KeyCombo({ keys }: { keys: string[] }) {
-  return (
-    <>
-      {keys.map((k, i) => (
-        <Fragment key={k}>
-          {i > 0 && (
-            <span aria-hidden="true" className="text-xs text-muted-foreground">
-              +
-            </span>
-          )}
-          <kbd className="kbd">{k}</kbd>
-        </Fragment>
-      ))}
-    </>
-  )
-}
 
 export function HudDemo({ platform }: { platform: Platform }) {
   const sectionRef = useRef<HTMLElement>(null)
@@ -341,7 +331,7 @@ export function HudDemo({ platform }: { platform: Platform }) {
                 className="inline-flex h-[44px] max-w-[440px] items-center gap-2 rounded-[20px] border border-[#30302f] bg-black px-4 text-[14px] text-[#fcfcfb] shadow-[0_8px_28px_rgb(0_0_0/60%)]"
               >
                 <Mic className="size-4 shrink-0 text-[#fcfcfb]" strokeWidth={2} aria-hidden="true" />
-                <span className="truncate">Using MacBook Pro Microphone</span>
+                <span className="truncate">Using {MIC_NAMES[platform]}</span>
               </div>
             )}
 
@@ -463,7 +453,7 @@ export function HudDemo({ platform }: { platform: Platform }) {
                   <KeyCombo keys={workflow.finish} />
                 </div>
                 <p className="mt-2 text-[13px] text-muted-foreground">
-                  Tap again when done. Clean text drops in under a second.
+                  Tap again when you're done, and the text lands at your cursor.
                 </p>
               </div>
             </div>

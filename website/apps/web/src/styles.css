@@ -27,51 +27,6 @@
   letter-spacing: -0.022em;
 }
 
-/* Full-viewport hero with calm nocturnal horizon sitting below the foreground copy */
-.hero {
-  position: relative;
-  isolation: isolate;
-  min-height: calc(100svh - 61px);
-  display: flex;
-  flex-direction: column;
-  justify-content: flex-start;
-  overflow: hidden;
-  container-type: inline-size;
-}
-
-.hero-scene {
-  position: absolute;
-  inset: 0;
-  z-index: -2;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  object-position: 62% 66%;
-  pointer-events: none;
-  user-select: none;
-}
-
-.hero-scrim {
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  pointer-events: none;
-  background:
-    radial-gradient(
-      62% 54% at 24% 38%,
-      rgb(5 6 8 / 64%) 0%,
-      rgb(5 6 8 / 0%) 100%
-    ),
-    linear-gradient(
-      to bottom,
-      rgb(5 6 8 / 68%) 0%,
-      rgb(5 6 8 / 20%) 34%,
-      rgb(5 6 8 / 8%) 62%,
-      rgb(5 6 8 / 92%) 94%,
-      #050608 100%
-    );
-}
-
 /* Calm opening animation on load (single short lift, zero word-by-word gimmickry) */
 @keyframes calm-enter {
   from {
@@ -203,4 +158,277 @@
   .hud-stage-enter {
     animation: none;
   }
+}
+
+/* ---------- Hero: "Hold [key] and talk." with a live dictation demo ---------- */
+
+.hero-v2 {
+  position: relative;
+  isolation: isolate;
+  padding-bottom: 72px;
+}
+
+.hero-title {
+  font-size: clamp(64px, 13vw, 148px);
+  line-height: 0.95;
+  letter-spacing: -0.045em;
+  text-wrap: balance;
+}
+
+.hero-description {
+  font-size: clamp(15px, 4.5vw, 17px);
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+@media (min-width: 640px) {
+  .hero-description {
+    font-size: 19px;
+  }
+}
+
+/* Three.js renders of the different key profiles. Only the space bar
+   contracts on narrow displays, leaving room for the words on either side. */
+.combo-phrase {
+  --space: clamp(112px, 100vw - 224px, 232px);
+  display: grid;
+  grid-template-columns: auto auto auto;
+  align-items: center;
+  column-gap: 12px;
+}
+
+@media (min-width: 640px) {
+  .combo-phrase {
+    --space: min(232px, 100vw - 440px);
+  }
+}
+
+.combo-start { transform: translateX(var(--inset)); }
+.combo-end { transform: translateX(calc(-1 * var(--inset))); }
+
+.combo {
+  display: grid;
+  place-items: center;
+  padding-block: 14px;
+  margin-block: -14px;
+  mask-image: linear-gradient(transparent, black 12px, black calc(100% - 12px), transparent);
+  line-height: 1;
+}
+
+.combo-row {
+  grid-area: 1 / 1;
+  display: flex;
+  gap: var(--key-gap);
+  opacity: 0;
+}
+
+.combo-row[data-current] { opacity: 1; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .combo-start, .combo-end {
+    transition: transform 270ms cubic-bezier(.38, 0, .52, 1);
+  }
+
+  .combo-phrase[data-shrinking] :is(.combo-start, .combo-end) {
+    transition-delay: 320ms;
+  }
+
+  .combo-row[data-exit] {
+    animation: wheel-out 650ms linear both;
+  }
+
+  .combo-row[data-enter] {
+    animation: wheel-in 650ms linear both;
+  }
+
+  .combo-row[data-enter] .key::after {
+    animation: key-reflection 650ms linear both;
+  }
+}
+
+/* The two rows follow the same arc. A small overshoot on arrival softens the stop. */
+@keyframes wheel-out {
+  0% { opacity: 1; transform: perspective(310px) translateY(0) rotateX(0) scale(1); filter: blur(0); animation-timing-function: cubic-bezier(.33,0,.66,.38); }
+  28% { opacity: 1; transform: perspective(310px) translateY(12px) rotateX(-16deg) scale(.99); filter: blur(.5px); }
+  42% { transform: perspective(310px) translateY(26px) rotateX(-37deg) scale(.96); }
+  58%, 100% { opacity: 0; transform: perspective(310px) translateY(42px) rotateX(-73deg) scale(.84); filter: blur(2px); }
+}
+
+@keyframes wheel-in {
+  0%, 23% { opacity: 0; transform: perspective(310px) translateY(-42px) rotateX(73deg) scale(.84); filter: blur(2px); }
+  42% { opacity: .54; transform: perspective(310px) translateY(-29px) rotateX(43deg) scale(.94); }
+  58% { opacity: 1; transform: perspective(310px) translateY(-9px) rotateX(12deg) scale(.99); filter: blur(.4px); animation-timing-function: cubic-bezier(.33,.51,.67,1); }
+  71% { transform: perspective(310px) translateY(1.9px) rotateX(-2.5deg) scale(1); filter: blur(0); animation-timing-function: ease-in-out; }
+  88% { transform: perspective(310px) translateY(-.25px) rotateX(.3deg) scale(1); animation-timing-function: ease-out; }
+  100% { opacity: 1; transform: perspective(310px) translateY(0) rotateX(0) scale(1); filter: blur(0); }
+}
+
+@keyframes key-reflection {
+  0%, 23%, 70%, 100% { opacity: 0; }
+  43% { opacity: .82; }
+}
+
+.key {
+  position: relative;
+  height: 40px;
+  flex: none;
+  background: center / 100% 100% no-repeat;
+  color: white;
+  font-weight: 420;
+  text-shadow: 0 .6px 1px black;
+  filter: drop-shadow(0 3px 3px #000b);
+}
+
+.key[data-size="42"] { background-image: url("./assets/keys/42.webp"); }
+.key[data-size="46"] { background-image: url("./assets/keys/46.webp"); }
+.key[data-size="52"] { background-image: url("./assets/keys/52.webp"); }
+.key[data-size="64"] { background-image: url("./assets/keys/64.webp"); }
+.key[data-size="94"] { background-image: url("./assets/keys/94.webp"); }
+.key[data-size="232"] { background-image: url("./assets/keys/232.webp"); }
+
+.key::after {
+  content: "";
+  position: absolute;
+  inset: 2px 2px 5px;
+  border-radius: 6px;
+  background: linear-gradient(150deg, #e3f0ff55, transparent 65%);
+  opacity: 0;
+}
+
+.key-symbol {
+  position: absolute;
+  right: 6px;
+  top: 4.5px;
+  font-size: 13px;
+  font-weight: 450;
+}
+
+.key[data-key="fn"] .key-symbol { font-size: 11.5px; }
+
+.key-label, .key-globe {
+  position: absolute;
+  left: 6px;
+  bottom: 9px;
+  font-size: 11.5px;
+}
+
+.key-symbol + .key-label { font-size: 10.5px; }
+.key-globe { width: 13px; height: 13px; }
+
+/* The desktop the demo runs on: a dusk wallpaper keeps colour inside the screen */
+.hero-screen {
+  position: relative;
+  overflow: hidden;
+  border-radius: 18px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+  gap: 14px;
+  padding: 20px 16px 68px;
+  background:
+    radial-gradient(70% 60% at 78% 108%, #f0a46a 0%, rgb(240 164 106 / 0%) 60%),
+    radial-gradient(90% 80% at 20% 110%, #7a58c9 0%, rgb(122 88 201 / 0%) 70%),
+    linear-gradient(170deg, #0f1636 0%, #23296a 46%, #5a3f9c 82%, #b06f86 100%);
+  box-shadow: 0 28px 72px -32px rgb(90 63 156 / 45%);
+}
+
+@media (min-width: 800px) {
+  .hero-screen {
+    grid-template-columns: minmax(0, 600px) minmax(0, 34%);
+    justify-content: center;
+    gap: clamp(20px, 2.5vw, 36px);
+    padding: 40px 5% 80px;
+  }
+}
+
+.hero-window {
+  position: relative;
+  overflow: hidden;
+  border-radius: 12px;
+  background: #fdfcf9;
+  box-shadow:
+    0 0 0 1px rgb(0 0 0 / 18%),
+    0 24px 60px -12px rgb(8 10 30 / 60%);
+  text-align: left;
+}
+
+@keyframes hero-caret-blink {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0; }
+}
+
+.hero-caret {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 2px;
+  height: 1.15em;
+  margin-top: 0.28em;
+  background: #2b5bd7;
+  animation: hero-caret-blink 1.05s steps(1) infinite;
+}
+
+@keyframes hero-paste-in {
+  from { background: rgb(43 91 215 / 18%); }
+  to { background: rgb(43 91 215 / 0%); }
+}
+
+.hero-paste > span:last-child {
+  border-radius: 3px;
+  animation: hero-paste-in 1.4s var(--ease-out) both;
+}
+
+/* Speech bubble: what you are saying, word by word */
+.hero-bubble {
+  display: grid;
+  align-items: center;
+  padding: 12px 16px;
+  border-radius: 16px;
+  background: rgb(10 12 24 / 78%);
+  backdrop-filter: blur(14px);
+  color: #f6f4ff;
+  font-family: var(--font-heading);
+  font-size: 17px;
+  font-weight: 500;
+  line-height: 1.4;
+  text-align: left;
+  opacity: 0;
+  transform: translateY(6px);
+  transition:
+    opacity 220ms var(--ease-out),
+    transform 220ms var(--ease-out);
+}
+
+.hero-bubble-on {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+@media (min-width: 800px) {
+  .hero-bubble {
+    padding: 16px 18px;
+    font-size: clamp(17px, 1.7vw, 20px);
+  }
+}
+
+.hero-word {
+  opacity: 0.22;
+  transition: opacity 160ms var(--ease-out);
+}
+
+.hero-word-on {
+  opacity: 1;
+}
+
+/* The words cleanup removes: struck through once as the section arrives. */
+.cleanup-cut {
+  color: rgb(150 155 168 / 72%);
+  text-decoration: none;
+  background: linear-gradient(var(--chart-2), var(--chart-2)) 0 54% / 0% 1.5px
+    no-repeat;
+  transition: background-size 420ms var(--ease-out) 380ms;
+}
+
+.reveal[data-visible="true"] .cleanup-cut {
+  background-size: 100% 1.5px;
 }

@@ -1,49 +1,98 @@
 import { useEffect, useRef, useState } from "react"
 
-const DIAGRAM_LINES = [
-  "  ┌─────────────────────────┐      ┌──────────────────────────┐",
-  "  │ Global Shortcut         │      │ Your Pinned Mic          │",
-  "  │ Hold to talk · Tap lock ├─────▶│ Keeps headphones stereo  │",
-  "  └─────────────────────────┘      └────────────┬─────────────┘",
-  "                                                │",
-  "                        ┌───────────────────────┴───────────────────────┐",
-  "                        ▼                                               ▼",
-  "          ┌───────────────────────────┐                   ┌───────────────────────────┐",
-  "          │ Live Cloud Speech         │  ── offline ───▶  │ On-Device Apple Speech    │",
-  "          │ Multilingual · under 1 s  │                   │ Built into macOS · 0 MB   │",
-  "          └─────────────┬─────────────┘                   └─────────────┬─────────────┘",
-  "                        └───────────────────────┬───────────────────────┘",
-  "                                                ▼",
-  "  ┌─────────────────────────┐      ┌──────────────────────────┐",
-  "  │ Instant Paste           │◀─────┤ Smart Formatting         │",
-  "  │ Leaves clipboard intact │      │ Spacing & capitalization │",
-  "  └─────────────────────────┘      └──────────────────────────┘",
+import { cn } from "@workspace/ui/lib/utils"
+
+const WIDE_DIAGRAM = [
+  "  ┌──────────────────────────────────┐         ┌──────────────────────────────────┐",
+  "  │ Your shortcut                    ├────────>│ Your microphone                  │",
+  "  │ Hold to talk, tap to lock        │         │ Pinned, so AirPods stay stereo   │",
+  "  └──────────────────────────────────┘         └────────────────┬─────────────────┘",
+  "                                                                │",
+  "                   ┌────────────────────────────────────────────┤",
+  "                   ▼                                            ▼",
+  "  ┌──────────────────────────────────┐         ┌──────────────────────────────────┐",
+  "  │ Yap Cloud                        ├────────>│ On-device model                  │",
+  "  │ Free, streams while you talk     │ offline │ Core ML or ONNX Runtime          │",
+  "  └────────────────┬─────────────────┘         └────────────────┬─────────────────┘",
+  "                   └─────────────────────┬──────────────────────┘",
+  "                                         ▼",
+  "                        ┌──────────────────────────────────┐",
+  "                        │ Local cleanup, if it's on        │",
+  "                        │ Drops fillers and false starts   │",
+  "                        └────────────────┬─────────────────┘",
+  "                   ┌─────────────────────┴──────────────────────┐",
+  "                   ▼                                            ▼",
+  "  ┌──────────────────────────────────┐         ┌──────────────────────────────────┐",
+  "  │ Your cursor                      │         │ History                          │",
+  "  │ Spacing, case, clipboard kept    │         │ Searchable, with the audio       │",
+  "  └──────────────────────────────────┘         └──────────────────────────────────┘",
+]
+
+const NARROW_DIAGRAM = [
+  "┌──────────────────────────────┐",
+  "│ Your shortcut                │",
+  "│ Hold to talk, tap to lock    │",
+  "└──────────────┬───────────────┘",
+  "               ▼",
+  "┌──────────────────────────────┐",
+  "│ Your microphone              │",
+  "│ AirPods stay in stereo       │",
+  "└──────────────┬───────────────┘",
+  "               ▼",
+  "┌──────────────────────────────┐",
+  "│ Yap Cloud or local model     │",
+  "│ Switches if you go offline   │",
+  "└──────────────┬───────────────┘",
+  "               ▼",
+  "┌──────────────────────────────┐",
+  "│ Local cleanup, if it's on    │",
+  "│ Drops fillers, false starts  │",
+  "└──────────────┬───────────────┘",
+  "               ▼",
+  "┌──────────────────────────────┐",
+  "│ Your cursor + History        │",
+  "│ Clipboard kept, searchable   │",
+  "└──────────────────────────────┘",
 ]
 
 const SHADE_STEPS = ["░", "▒", "▓"]
 
-const ARCHITECTURE_NOTES = [
+const CRAFT_NOTES = [
   {
     title: "AirPods stay in crisp stereo",
-    body: "Pin your laptop or desk mic so dictating never drops your Bluetooth headphones into muddy call mode.",
+    body: "Pin your laptop or desk mic, and dictating never drops your headphones into muddy call mode.",
   },
   {
-    title: "Never overwrites your clipboard",
-    body: "Pastes cleanly without cluttering clipboard managers like Raycast, Maccy, Klipper, or Windows Clipboard History, then restores whatever you copied before.",
+    title: "Your clipboard is left alone",
+    body: "Whatever you copied comes back after the paste. Raycast, Maccy, Klipper and Win+V are told to skip the dictation.",
   },
   {
-    title: "Smart spacing and capitalization",
-    body: "Reads the words around your cursor so mid-sentence dictation gets the right spaces and casing automatically.",
+    title: "Spacing and case that fit",
+    body: "Reads the text around your cursor through Accessibility on macOS, UI Automation on Windows and AT-SPI2 on Linux.",
   },
   {
-    title: "Works offline automatically",
-    body: "Streams live while you're online, and on macOS switches silently to Apple's built-in on-device speech when you're not.",
+    title: "Every word, findable",
+    body: "Search History with typos and all, play a clip back, or export it: M4A on macOS, PCM WAV on Windows and Linux.",
+  },
+  {
+    title: "Mutes the music for you",
+    body: "Sound goes quiet while you talk, then returns to where it was. Start and stop chimes are there if you want them.",
+  },
+  {
+    title: "Native, and updates itself",
+    body: "Swift on macOS, Rust on Windows and Linux, no Electron anywhere. Updates install from inside the app.",
   },
 ]
 
-export function AsciiPipeline() {
+function AsciiDiagram({
+  lines,
+  className,
+}: {
+  lines: string[]
+  className?: string
+}) {
   const ref = useRef<HTMLPreElement>(null)
-  const [rendered, setRendered] = useState<string>(DIAGRAM_LINES.join("\n"))
+  const [rendered, setRendered] = useState<string>(lines.join("\n"))
 
   useEffect(() => {
     const node = ref.current
@@ -60,18 +109,18 @@ export function AsciiPipeline() {
       started = true
       const startTime = performance.now()
       const duration = 760
-      const totalRows = DIAGRAM_LINES.length
-      const maxCols = Math.max(...DIAGRAM_LINES.map((l) => l.length))
+      const totalRows = lines.length
+      const maxCols = Math.max(...lines.map((l) => l.length))
 
       const step = (now: number) => {
         const progress = Math.min(1, (now - startTime) / duration)
         if (progress >= 1) {
-          setRendered(DIAGRAM_LINES.join("\n"))
+          setRendered(lines.join("\n"))
           return
         }
 
         const wave = progress * (maxCols + totalRows * 2.2)
-        const lines = DIAGRAM_LINES.map((line, r) => {
+        const frame = lines.map((line, r) => {
           let out = ""
           for (let c = 0; c < line.length; c++) {
             const ch = line[c]
@@ -94,7 +143,7 @@ export function AsciiPipeline() {
           }
           return out
         })
-        setRendered(lines.join("\n"))
+        setRendered(frame.join("\n"))
         rafId = requestAnimationFrame(step)
       }
 
@@ -115,39 +164,46 @@ export function AsciiPipeline() {
       io.disconnect()
       cancelAnimationFrame(rafId)
     }
-  }, [])
+  }, [lines])
 
   return (
+    <pre
+      ref={ref}
+      role="img"
+      aria-label="Your voice goes from the pinned microphone to Yap Cloud or an on-device model, through optional local cleanup, then to your cursor and History"
+      className={cn(
+        "mx-auto w-fit font-mono text-[12.5px] leading-[1.5] text-foreground/85",
+        className
+      )}
+    >
+      {rendered}
+    </pre>
+  )
+}
+
+export function AsciiPipeline() {
+  return (
     <section
-      id="architecture"
+      id="features"
       className="border-t border-white/[0.06] py-24 sm:py-28"
     >
       <div className="site-container">
         <div className="max-w-2xl">
-          <h2 className="section-heading text-[30px] leading-[1.15] text-foreground sm:text-[38px]">
-            Thoughtful details, zero setup.
+          <h2 className="section-heading text-[30px] leading-[1.15] text-balance text-foreground sm:text-[38px]">
+            From your voice to your cursor.
           </h2>
           <p className="mt-3 text-[15.5px] leading-[1.6] text-muted-foreground">
-            Audio streams while you talk, so your words appear in under a
-            second—and fall back offline automatically if Wi-Fi drops.
+            The same path on macOS, Windows and Linux.
           </p>
         </div>
 
-        {/* Calm ASCII signal-path diagram */}
-        <div className="mt-10 overflow-x-auto rounded-[14px] border border-white/[0.09] bg-[#090b10] px-5 py-7 sm:px-8">
-          <pre
-            ref={ref}
-            role="img"
-            aria-label="How Yap turns your voice into formatted text at your cursor"
-            className="mx-auto w-fit font-mono text-[11.5px] leading-[1.55] text-foreground/85 sm:text-[12.5px]"
-          >
-            {rendered}
-          </pre>
+        <div className="mt-10 rounded-[16px] border border-white/[0.09] bg-[#090b10] px-3 py-7 sm:px-8 sm:py-9">
+          <AsciiDiagram lines={NARROW_DIAGRAM} className="md:hidden" />
+          <AsciiDiagram lines={WIDE_DIAGRAM} className="hidden md:block" />
         </div>
 
-        {/* 4 Concise Technical Pillars */}
-        <div className="mt-6 grid grid-cols-1 gap-4 md:grid-cols-2">
-          {ARCHITECTURE_NOTES.map((note) => (
+        <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+          {CRAFT_NOTES.map((note) => (
             <div
               key={note.title}
               className="rounded-xl border border-border bg-card p-6"

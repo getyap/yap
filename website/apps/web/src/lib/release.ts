@@ -33,10 +33,10 @@ export const PLATFORMS: Record<Platform, PlatformInfo> = {
     label: "macOS",
     downloadUrl: `${DOWNLOAD_BASE}/yap-${VERSION}.dmg`,
     downloadLabel: "Download .dmg",
-    size: "1.2 MB",
-    requirements: "macOS 14+ · Liquid Glass on Tahoe",
-    stack: "Swift · AppKit",
-    memory: "24 MB memory",
+    size: "2.9 MB",
+    requirements: "macOS 14+ · Liquid Glass on macOS 26",
+    stack: "Swift · AppKit · Core ML",
+    memory: "24 MB physical · 68 MB RSS",
     shortcuts: [
       { keys: ["Fn"], label: "Hold to talk" },
       { keys: ["Fn", "Space"], label: "Hands-free" },
@@ -49,7 +49,7 @@ export const PLATFORMS: Record<Platform, PlatformInfo> = {
       finish: ["Fn", "Space"],
     },
     steps:
-      "Open the disk image, drag Yap.app into Applications, and allow Microphone and Accessibility access. Built-in updates keep it current.",
+      "Open the disk image, drag Yap.app into Applications, and allow Microphone and Accessibility access. Updates install from inside the app.",
     commands: [
       {
         label: "Build from source",
@@ -63,10 +63,10 @@ export const PLATFORMS: Record<Platform, PlatformInfo> = {
     label: "Windows",
     downloadUrl: `${DOWNLOAD_BASE}/yap-${VERSION}-windows-x64-setup.exe`,
     downloadLabel: "Download installer",
-    size: "53 MB",
+    size: "57.7 MB",
     requirements: "Windows 10/11 · x64",
-    stack: "Rust · Win32 + WinUI 3",
-    memory: "~36 MB idle memory",
+    stack: "Rust · Win32 + WinUI 3 · ONNX",
+    memory: "17 MB idle daemon",
     shortcuts: [
       { keys: ["Right Ctrl"], label: "Hold to talk" },
       { keys: ["Ctrl", "Space"], label: "Hands-free" },
@@ -79,7 +79,7 @@ export const PLATFORMS: Record<Platform, PlatformInfo> = {
       finish: ["Ctrl", "Space"],
     },
     steps:
-      "Run the per-user installer—no admin rights needed. The companion window is pre-warmed to open in ~33 ms, and you can bind multi-modifier chords like Ctrl+Shift.",
+      "Run the installer. It's per user, so it doesn't need admin rights. Yap waits in the system tray, and you can change any shortcut in Settings.",
     commands: [
       {
         label: "Build from source",
@@ -93,10 +93,10 @@ export const PLATFORMS: Record<Platform, PlatformInfo> = {
     label: "Linux",
     downloadUrl: `${DOWNLOAD_BASE}/yap-${VERSION}-linux-x86_64.tar.gz`,
     downloadLabel: "Download .tar.gz",
-    size: "5.7 MB",
+    size: "15 MB",
     requirements: "KDE Plasma 6 Wayland · x86_64",
-    stack: "Rust · Wayland + Qt6 / Kirigami",
-    memory: "~22 MB daemon memory",
+    stack: "Rust · Wayland + Qt6 / Kirigami · ONNX",
+    memory: "43 MB idle · 4 threads",
     shortcuts: [
       { keys: ["Ctrl", "Space"], label: "Hold to talk" },
       { keys: ["Ctrl", "Shift", "Space"], label: "Hands-free" },
@@ -109,7 +109,7 @@ export const PLATFORMS: Record<Platform, PlatformInfo> = {
       finish: ["Ctrl", "Shift", "Space"],
     },
     steps:
-      "KGlobalAccel shortcuts, PipeWire audio with a mic picker, a wlr-layer-shell HUD, and clipboard-safe paste via /dev/uinput and ext-data-control. Rebind keys in System Settings → Shortcuts → Yap.",
+      "KDE Plasma 6 gets shortcuts, the floating pill and pasting. On GNOME, Sway or X11, bind yap --toggle in your desktop's shortcut settings. Audio needs PipeWire.",
     commands: [
       {
         label: "One-line install",

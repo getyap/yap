@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import {
   Tabs,
   TabsIndicator,
@@ -11,6 +11,7 @@ import { Check, Copy, Terminal } from "lucide-react"
 import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
 
+import { KeyCombo } from "@/components/key-combo"
 import { Cta } from "@/components/cta"
 import {
   PLATFORMS,
@@ -112,7 +113,7 @@ export function InstallSection({
                   Ready in thirty seconds.
                 </h2>
                 <p className="mt-3 text-[15px] leading-[1.6] text-muted-foreground">
-                  Native on macOS, Windows, and Linux. Free and open source.
+                  Native on macOS, Windows and Linux. Free and open source.
                 </p>
               </div>
 
@@ -166,19 +167,7 @@ export function InstallSection({
                               {s.label}
                             </dt>
                             <dd className="flex items-center gap-1">
-                              {s.keys.map((k, i) => (
-                                <Fragment key={k}>
-                                  {i > 0 && (
-                                    <span
-                                      aria-hidden="true"
-                                      className="text-xs text-muted-foreground"
-                                    >
-                                      +
-                                    </span>
-                                  )}
-                                  <kbd className="kbd">{k}</kbd>
-                                </Fragment>
-                              ))}
+                              <KeyCombo keys={s.keys} />
                             </dd>
                           </div>
                         ))}

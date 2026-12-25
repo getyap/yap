@@ -1092,6 +1092,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             // Load while the user speaks so the model is warm when they release.
             localModels.prewarm(plan.primary)
         }
+        if config.cleanupEnabled {
+            Task.detached(priority: .userInitiated) { [cleanup = localModels.cleanup] in await cleanup.prewarm() }
+        }
     }
 
     private func stopRecordingAndTranscribe() {
@@ -1181,7 +1184,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         ])
 
         activeTranscriptionTask?.cancel()
-        activeTranscriptionTask = Task { @MainActor [weak self] in
+        activeTranscriptionTask = Task(priority: .userInitiated) { @MainActor [weak self] in
             guard let self else { return }
             defer { self.activeTranscriptionTask = nil }
 

@@ -17,6 +17,12 @@ actor TranscriptCleanup {
         }
     }
 
+    /// Loads the model, which takes about a quarter of a second, while the user is still speaking.
+    func prewarm() {
+        guard tagger == nil, Self.installed else { return }
+        _ = clean("Ready.", source: .cloud) // Its first use is slower too.
+    }
+
     func clean(_ raw: String, source: TranscriptionModelID) -> String {
         do {
             if tagger == nil { tagger = try CleanupTagger(directory: Self.directory) }

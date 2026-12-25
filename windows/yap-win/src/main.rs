@@ -86,7 +86,6 @@ fn main() {
 fn run_windows(args: &[String]) -> std::result::Result<(), String> {
     use std::cell::RefCell;
     use std::sync::mpsc;
-    use std::sync::Arc;
 
     use windows::core::{w, HSTRING};
     use windows::Win32::Foundation::{
@@ -105,7 +104,8 @@ fn run_windows(args: &[String]) -> std::result::Result<(), String> {
     use yap_core::shortcut::YapEvent;
 
     use crate::app_state::{
-        AppController, AppDispatcher, AppMsg, WM_APP_OPEN_WINDOW, WM_APP_TOGGLE, WM_APP_WAKE,
+        AppController, AppDispatcher, AppMsg, WM_APP_OPEN_WINDOW, WM_APP_PREPARE_TRAY,
+        WM_APP_TOGGLE, WM_APP_WAKE,
     };
 
 
@@ -142,6 +142,14 @@ fn run_windows(args: &[String]) -> std::result::Result<(), String> {
                 APP_STATE.with(|cell| {
                     if let Some((app, _)) = cell.borrow_mut().as_mut() {
                         app.handle_msg(AppMsg::OpenWindow(None));
+                    }
+                });
+                LRESULT(0)
+            }
+            WM_APP_PREPARE_TRAY => {
+                APP_STATE.with(|cell| {
+                    if let Some((app, _)) = cell.borrow_mut().as_mut() {
+                        app.prepare_tray_menu();
                     }
                 });
                 LRESULT(0)
@@ -225,18 +233,39 @@ fn run_windows(args: &[String]) -> std::result::Result<(), String> {
         .map_err(|e| format!("CreateWindowExW coordinator: {e}"))?
     };
 
-    // 4. Start Tokio runtime and AppController.
-    let rt = Arc::new(
-        tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .worker_threads(2)
-            .build()
-            .map_err(|e| format!("tokio runtime: {e}"))?,
-    );
+    // 4. Start a single-thread Tokio runtime on one background thread to keep idle threads minimal.
+    let (rt_handle_tx, rt_handle_rx) =
+        mpsc::sync_channel::<std::result::Result<tokio::runtime::Handle, String>>(1);
+    let (rt_stop_tx, rt_stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let rt_thread = std::thread::Builder::new()
+        .name("yap-async".to_string())
+        .spawn(move || {
+            let rt = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => rt,
+                Err(err) => {
+                    let _ = rt_handle_tx.send(Err(format!("tokio runtime: {err}")));
+                    return;
+                }
+            };
+            let _ = rt_handle_tx.send(Ok(rt.handle().clone()));
+            rt.block_on(async move {
+                let _ = rt_stop_rx.await;
+            });
+            // Dropping the runtime would wait for a model that is still loading or transcribing,
+            // and keep an update from replacing yap.exe. The limit leaves time to save a dictation.
+            rt.shutdown_timeout(std::time::Duration::from_secs(3));
+        })
+        .map_err(|e| format!("tokio thread: {e}"))?;
+    let rt = rt_handle_rx
+        .recv()
+        .map_err(|_| "tokio thread exited during startup".to_string())??;
 
     let (tx, rx) = mpsc::channel();
     let dispatcher = AppDispatcher::new(tx, coord_hwnd);
-    let mut controller = AppController::new(rt.clone(), dispatcher.clone())?;
+    let mut controller = AppController::new(rt.clone(), dispatcher.clone(), coord_hwnd)?;
 
     test_control::start(&rt, dispatcher.clone());
 
@@ -272,11 +301,8 @@ fn run_windows(args: &[String]) -> std::result::Result<(), String> {
             app.shutdown();
         }
     });
-    // Dropping the runtime would wait for a model that is still loading or transcribing, and keep
-    // an update from replacing yap.exe. The limit leaves time to finish saving a dictation.
-    if let Ok(rt) = Arc::try_unwrap(rt) {
-        rt.shutdown_timeout(std::time::Duration::from_secs(3));
-    }
+    let _ = rt_stop_tx.send(());
+    let _ = rt_thread.join();
     unsafe {
         let _ = DestroyWindow(coord_hwnd);
         CoUninitialize();

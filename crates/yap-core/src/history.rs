@@ -214,19 +214,66 @@ impl HistoryStore {
         txt_ids.sort_unstable_by(|a, b| b.cmp(a));
         wav_ids.sort_unstable();
 
-        let mut entries = Vec::with_capacity(txt_ids.len());
-        for id in txt_ids {
-            let Ok(text) = fs::read_to_string(directory.join(format!("{id}.txt"))) else {
-                continue;
-            };
-            entries.push(HistoryEntry {
-                has_audio: wav_ids.binary_search(&id).is_ok(),
-                audio_path: directory.join(format!("{id}.wav")),
-                id,
-                text,
-            });
+        // Each transcript is a separate file. Read large Windows histories in bounded batches
+        // so NTFS handles multiple opens concurrently instead of paying serial file-open latency.
+        #[cfg(target_os = "windows")]
+        if txt_ids.len() >= 256 {
+            let workers =
+                std::thread::available_parallelism().map_or(1, |count| count.get().min(8));
+            if workers > 1 {
+                let batch = txt_ids.len().div_ceil(workers);
+                let read = |ids: &[String]| {
+                    Self::read_transcripts(ids.iter().cloned(), directory, &wav_ids)
+                };
+                let mut chunks = txt_ids.chunks(batch);
+                let tail = chunks.next_back().expect("nonempty history");
+                return std::thread::scope(|scope| {
+                    let mut entries = Vec::with_capacity(txt_ids.len());
+                    let mut reads = Vec::with_capacity(workers);
+                    for ids in chunks {
+                        reads.push(
+                            std::thread::Builder::new()
+                                .spawn_scoped(scope, move || read(ids))
+                                .map_err(|_| read(ids)),
+                        );
+                    }
+                    let tail = read(tail);
+                    for read in reads {
+                        entries.extend(match read {
+                            Ok(thread) => thread.join().unwrap(),
+                            Err(entries) => entries,
+                        });
+                    }
+                    entries.extend(tail);
+                    entries
+                });
+            }
         }
-        entries
+        Self::read_transcripts(txt_ids, directory, &wav_ids)
+    }
+
+    fn read_transcripts(
+        ids: impl IntoIterator<Item = String>,
+        directory: &Path,
+        wav_ids: &[String],
+    ) -> Vec<HistoryEntry> {
+        let mut path = directory.to_path_buf();
+        ids.into_iter()
+            .filter_map(|id| {
+                path.push(&id);
+                path.set_extension("txt");
+                let text = fs::read_to_string(&path);
+                path.set_extension("wav");
+                let audio_path = path.clone();
+                path.pop();
+                Some(HistoryEntry {
+                    has_audio: wav_ids.binary_search(&id).is_ok(),
+                    audio_path,
+                    id,
+                    text: text.ok()?,
+                })
+            })
+            .collect()
     }
 
     /// Newest entry in the default history directory.

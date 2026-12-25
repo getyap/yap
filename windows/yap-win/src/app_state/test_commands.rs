@@ -116,7 +116,7 @@ impl AppController {
             "window_open": self.ui_ready || self.ui.is_main_open(),
             "winui_connected": self.ui_ready,
             "shortcuts_installed": self.shortcuts.is_some(),
-            "microphones": self.audio_devices.devices().len(),
+            "microphones": self.audio_devices.as_ref().map_or(0, |m| m.devices().len()),
             "audio_source": test_seams::audio_source(),
             "faults": test_seams::active_faults(),
             "data_dir": self.data_dir,

@@ -220,6 +220,28 @@ jobs:
           path: dist/yap-v${{ steps.ver.outputs.version }}-windows-x64-setup.exe
           if-no-files-found: error
 
+      - name: Download pinned ONNX Runtime for CI tests (not bundled in installer)
+        shell: bash
+        run: |
+          set -euo pipefail
+          ORT_DIR="$RUNNER_TEMP/ort"
+          mkdir -p "$ORT_DIR"
+          curl -fsSL --retry 3 \
+            https://github.com/microsoft/onnxruntime/releases/download/v1.24.2/onnxruntime-win-x64-1.24.2.zip \
+            -o "$ORT_DIR/ort.zip"
+          echo "8e3e9c826375352e29cb2614fe44f3d7a4b0ff7b8028ad7a456af9d949a7e8b0  $ORT_DIR/ort.zip" | sha256sum -c -
+          python - "$ORT_DIR" <<'PY'
+          import pathlib, sys, zipfile
+          out = pathlib.Path(sys.argv[1])
+          with zipfile.ZipFile(out / "ort.zip") as zf:
+              for name in (
+                  "onnxruntime-win-x64-1.24.2/lib/onnxruntime.dll",
+                  "onnxruntime-win-x64-1.24.2/lib/onnxruntime_providers_shared.dll",
+              ):
+                  (out / pathlib.Path(name).name).write_bytes(zf.read(name))
+          PY
+          echo "ORT_DYLIB_PATH=$ORT_DIR/onnxruntime.dll" >> "$GITHUB_ENV"
+
       - name: Download the pinned cleanup model
         shell: bash
         run: curl -fsSL --retry 3 https://github.com/anomalyco/hex/releases/download/model-cleanup-tagger-3/HexCleanupTagger-3-onnx.zip -o cleanup-test.zip

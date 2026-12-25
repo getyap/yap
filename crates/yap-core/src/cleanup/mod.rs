@@ -71,12 +71,21 @@ async fn download(
     cancel: Arc<AtomicBool>,
     on_progress: impl Fn(f32) + Send + Sync,
 ) -> Result<PathBuf> {
+    let needs_ort = !crate::ort_runtime::is_available(&dir);
+    let (ort_share, model_start) = if needs_ort { (0.35, 0.35) } else { (0.0, 0.0) };
+    if needs_ort {
+        crate::ort_runtime::ensure_downloaded_with_progress(&dir, &cancel, |done| {
+            on_progress(done * ort_share);
+        })?;
+    }
     // The last few percent are for checking the archive.
-    let fetched = download::unless_cancelled(&cancel, fetch(|done| on_progress(done * 0.97))).await;
+    let model_span = 0.97 - model_start;
+    let fetched = download::unless_cancelled(&cancel, fetch(|done| on_progress(model_start + done * model_span))).await;
     let Some(bytes) = fetched.transpose()? else {
         bail!("cleanup download cancelled");
     };
     let path = tokio::task::spawn_blocking(move || -> Result<PathBuf> {
+        crate::ort_runtime::ensure_initialized(&dir)?;
         let mut model = Model::load(&bytes)?;
         model.clean("We can, uh, ship.", Asr::Qwen3)?;
         let directory = dir.join("models");
@@ -455,6 +464,7 @@ fn cleanable(dir: &Path, text: &str) -> bool {
 fn clean_cached(dir: &Path, text: &str, asr: Asr) -> Result<String> {
     let mut cache = CACHE.lock().map_err(|_| anyhow!("cleanup unavailable"))?;
     if !cache.as_ref().is_some_and(|(path, _, _)| path == dir) {
+        crate::ort_runtime::ensure_initialized(dir)?;
         let model = Model::load(&fs::read(archive(dir))?)?;
         *cache = Some((dir.to_owned(), model, Instant::now()));
     }
@@ -495,6 +505,7 @@ mod tests {
         fs::copy(&file, archive(&path))?;
         // `clean()` hides failures by returning the raw text, so run the model directly first to
         // put the real error in the test output.
+        crate::ort_runtime::ensure_initialized(&path)?;
         let mut model = Model::load(&fs::read(&file)?).context("loading the cleanup model")?;
         assert_eq!(
             model

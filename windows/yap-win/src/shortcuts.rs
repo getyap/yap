@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, TryLockError};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
-use tokio::runtime::Runtime;
+use tokio::runtime::Handle;
 use tokio::sync::mpsc::{self as async_mpsc, UnboundedSender};
 use tokio::task::JoinHandle as TaskHandle;
 use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
@@ -161,7 +161,7 @@ pub struct ShortcutManager {
 
 impl ShortcutManager {
     pub fn start(
-        rt: &Runtime,
+        rt: &Handle,
         config: &AppConfig,
         on_event: Box<dyn Fn(YapEvent) + Send + Sync + 'static>,
     ) -> Result<Self, String> {

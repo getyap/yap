@@ -15,11 +15,24 @@
     <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
     <SelfContained>true</SelfContained>
     <PublishReadyToRun>true</PublishReadyToRun>
+    <PublishTrimmed>true</PublishTrimmed>
+    <TrimMode>partial</TrimMode>
+    <JsonSerializerIsReflectionEnabledByDefault>true</JsonSerializerIsReflectionEnabledByDefault>
+    <SatelliteResourceLanguages>en-US</SatelliteResourceLanguages>
     <CopyOutputSymbolsToPublishDirectory>false</CopyOutputSymbolsToPublishDirectory>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <EnableMsixTooling>true</EnableMsixTooling>
   </PropertyGroup>
+
+  <!-- Strip unused non-English Windows App SDK locale folders (Yap UI is English-only). -->
+  <Target Name="PruneUnusedWinAppSdkLocales" AfterTargets="Publish">
+    <ItemGroup>
+      <_LocaleDirs Include="$([System.IO.Directory]::GetDirectories('$(PublishDir)'))" />
+      <_DropLocaleDirs Include="@(_LocaleDirs)" Condition="$([System.Text.RegularExpressions.Regex]::IsMatch('%(Filename)%(Extension)', '^[a-z]{2,3}(-[A-Za-z0-9]+)+$')) And '%(Filename)%(Extension)' != 'en-US' And '%(Filename)%(Extension)' != 'en-us'" />
+    </ItemGroup>
+    <RemoveDir Directories="@(_DropLocaleDirs)" />
+  </Target>
 
   <!-- These broad WinRT projections dominate ReadyToRun output. Keep their IL and
        JIT the APIs Yap uses, while precompiling YapUI and the smaller dependencies. -->

@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde_json::json;
-use tokio::runtime::Runtime;
+use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, PostQuitMessage, WM_APP};
@@ -43,6 +43,7 @@ mod test_commands;
 pub const WM_APP_WAKE: u32 = WM_APP + 100;
 pub const WM_APP_TOGGLE: u32 = WM_APP + 200;
 pub const WM_APP_OPEN_WINDOW: u32 = WM_APP + 201;
+pub const WM_APP_PREPARE_TRAY: u32 = WM_APP + 202;
 
 /// Plugging in one headset fires a burst of endpoint callbacks. Waiting this long after the
 /// first lets Windows finish picking the new default, so we enumerate and notify once.
@@ -158,7 +159,7 @@ struct ActiveRecording {
 }
 
 pub struct AppController {
-    rt: Arc<Runtime>,
+    rt: Handle,
     dispatcher: AppDispatcher,
     data_dir: PathBuf,
     config: AppConfig,
@@ -167,12 +168,12 @@ pub struct AppController {
     state: DictationState,
     generation: u64,
 
-    audio_devices: AudioDeviceManager,
+    audio_devices: Option<AudioDeviceManager>,
     device_watcher: Option<DeviceWatcher>,
     media_muter: MediaMuter,
     sounds: SoundEffects,
 
-    hud: HudWindow,
+    hud: Option<HudWindow>,
     tray: TrayIcon,
     ui: UiWindows,
     ui_ipc: UiIpcServer,
@@ -197,54 +198,28 @@ pub struct AppController {
 }
 
 impl AppController {
-    pub fn new(rt: Arc<Runtime>, dispatcher: AppDispatcher) -> Result<Self, String> {
+    pub fn new(rt: Handle, dispatcher: AppDispatcher, coord_hwnd: HWND) -> Result<Self, String> {
         let mut config = ConfigStore::load_from(&paths::config_file());
         let data_dir = paths::data_dir();
         config.cleanup_enabled &= cleanup::installed(&data_dir);
         let last_transcript = HistoryStore::latest_in(&paths::history_dir()).map(|e| e.text);
 
-        // Before the first enumeration, so no change falls between the two.
-        let d_dev = dispatcher.clone();
-        let rt_dev = rt.handle().clone();
-        let device_watcher = match DeviceWatcher::start(Box::new(move || {
-            let d = d_dev.clone();
-            rt_dev.spawn(async move {
-                tokio::time::sleep(DEVICE_SETTLE).await;
-                d.send(AppMsg::DevicesChanged);
-            });
-        })) {
-            Ok(watcher) => Some(watcher),
-            Err(err) => {
-                crate::yap_log!("audio: no hot-plug notifications, refresh manually: {err}");
-                None
-            }
-        };
-
-        let audio_devices = AudioDeviceManager::new(config.selected_mic_id.clone());
-        let devices = audio_devices.devices();
-        let active_mic_name = audio_devices.active_device().map(|d| d.name);
-
-        let d_hud_ev = dispatcher.clone();
-        let d_hud_vis = dispatcher.clone();
-        let hud = HudWindow::new(
-            Box::new(move |ev| d_hud_ev.send(AppMsg::Event(ev))),
-            Box::new(move |vis| d_hud_vis.send(AppMsg::HudVisibility(vis))),
-        )?;
-
+        // Defer audio COM enumeration, DeviceWatcher, and HUD window creation until first use so
+        // an idle background instance keeps minimal memory, DLLs, and threads.
         let d_tray = dispatcher.clone();
         let mut tray = TrayIcon::new(Box::new(move |act| d_tray.send(AppMsg::Tray(act))))?;
+        tray.set_prepare_target(coord_hwnd, WM_APP_PREPARE_TRAY);
         tray.update_state(
             false,
             false,
             last_transcript.is_some(),
             &config,
-            devices,
-            active_mic_name.as_deref(),
+            &[],
+            None,
         );
 
         let d_ui = dispatcher.clone();
-        let mut ui = UiWindows::new(config.clone(), Box::new(move |act| d_ui.send(AppMsg::Ui(act))));
-        ui.set_devices(devices.to_vec());
+        let ui = UiWindows::new(config.clone(), Box::new(move |act| d_ui.send(AppMsg::Ui(act))));
 
         let ui_ipc = UiIpcServer::start(&rt, dispatcher.clone());
 
@@ -270,11 +245,11 @@ impl AppController {
             cleanup: Download::default(),
             state: DictationState::Idle,
             generation: 0,
-            audio_devices,
-            device_watcher,
+            audio_devices: None,
+            device_watcher: None,
             media_muter: MediaMuter::new(),
             sounds: SoundEffects::new(),
-            hud,
+            hud: None,
             tray,
             ui,
             ui_ipc,
@@ -297,11 +272,11 @@ impl AppController {
             controller.open_onboarding_window();
         }
 
-        // Silent background update check ~6s after startup so users get notified
-        // automatically whenever a newer GitHub Release is published.
+        // Silent background update check 60s after startup so settled idle stays quiet without
+        // loading TLS/DNS stacks immediately at launch.
         let d_upd = controller.dispatcher.clone();
         controller.rt.spawn(async move {
-            tokio::time::sleep(Duration::from_secs(6)).await;
+            tokio::time::sleep(Duration::from_secs(60)).await;
             let st = updater::check_for_updates().await;
             if matches!(st, UpdateState::Available(_)) {
                 d_upd.send(AppMsg::UpdateStateChanged(st));
@@ -311,12 +286,65 @@ impl AppController {
         Ok(controller)
     }
 
+    pub fn prepare_tray_menu(&mut self) {
+        self.ensure_audio_devices();
+        self.sync_tray();
+    }
+
+    fn ensure_audio_devices(&mut self) -> &mut AudioDeviceManager {
+        if self.audio_devices.is_none() {
+            // Start watcher before the first enumeration, so no change falls between the two.
+            let d_dev = self.dispatcher.clone();
+            let rt_dev = self.rt.clone();
+            self.device_watcher = match DeviceWatcher::start(Box::new(move || {
+                let d = d_dev.clone();
+                rt_dev.spawn(async move {
+                    tokio::time::sleep(DEVICE_SETTLE).await;
+                    d.send(AppMsg::DevicesChanged);
+                });
+            })) {
+                Ok(watcher) => Some(watcher),
+                Err(err) => {
+                    crate::yap_log!("audio: no hot-plug notifications, refresh manually: {err}");
+                    None
+                }
+            };
+            let mgr = AudioDeviceManager::new(self.config.selected_mic_id.clone());
+            self.ui.set_devices(mgr.devices().to_vec());
+            self.audio_devices = Some(mgr);
+        }
+        self.audio_devices.as_mut().expect("initialized above")
+    }
+
+    fn send_hud(&mut self, cmd: HudCommand) {
+        if matches!(cmd, HudCommand::Hide) && self.hud.is_none() {
+            return;
+        }
+        if self.hud.is_none() {
+            let d_hud_ev = self.dispatcher.clone();
+            let d_hud_vis = self.dispatcher.clone();
+            match HudWindow::new(
+                Box::new(move |ev| d_hud_ev.send(AppMsg::Event(ev))),
+                Box::new(move |vis| d_hud_vis.send(AppMsg::HudVisibility(vis))),
+            ) {
+                Ok(hud) => self.hud = Some(hud),
+                Err(err) => {
+                    crate::yap_log!("hud: failed to create window: {err}");
+                    return;
+                }
+            }
+        }
+        if let Some(hud) = &self.hud {
+            hud.apply(cmd);
+        }
+    }
+
     pub fn handle_msg(&mut self, msg: AppMsg) {
         match msg {
             AppMsg::Event(ev) => self.handle_event(ev),
             AppMsg::AudioLevel(lvl) => {
                 if matches!(self.state, DictationState::Recording { .. }) {
-                    self.hud.apply(HudCommand::SetLevel(lvl));
+                    self.send_hud(HudCommand::SetLevel(lvl));
                 }
             }
             AppMsg::TranscriptionFinished {
@@ -421,7 +449,7 @@ impl AppController {
             }
             AppMsg::ExportFailed => {
                 if matches!(self.state, DictationState::Idle) {
-                    self.hud.apply(HudCommand::Notice {
+                    self.send_hud(HudCommand::Notice {
                         text: "Couldn\u{2019}t save the recording".to_string(),
                         icon: NoticeIcon::Mic,
                     });
@@ -445,7 +473,7 @@ impl AppController {
                     self.set_state(DictationState::Idle);
                 } else {
                     self.state = DictationState::Idle;
-                    self.hud.apply(HudCommand::Offer(text));
+                    self.send_hud(HudCommand::Offer(text));
                     self.sync_tray();
                 }
             }
@@ -473,7 +501,7 @@ impl AppController {
                 if newly_available {
                     if let UpdateState::Available(ref rel) = self.update_state {
                         if matches!(self.state, DictationState::Idle) {
-                            self.hud.apply(HudCommand::Notice {
+                            self.send_hud(HudCommand::Notice {
                                 text: format!("Update v{} available — open About to install", rel.version),
                                 icon: NoticeIcon::Check,
                             });
@@ -486,6 +514,7 @@ impl AppController {
             }
             AppMsg::UiConnected => {
                 self.ui_ready = true;
+                self.ensure_audio_devices();
                 self.ensure_history_loaded();
                 self.sync_ui_ipc();
             }
@@ -508,8 +537,12 @@ impl AppController {
                 if let Some(watcher) = &self.device_watcher {
                     watcher.rearm();
                 }
-                let prev_devices = self.audio_devices.devices().to_vec();
-                let (devices, switched) = self.audio_devices.refresh();
+                let (prev_devices, devices, switched) = {
+                    let audio = self.ensure_audio_devices();
+                    let prev = audio.devices().to_vec();
+                    let (cur, sw) = audio.refresh();
+                    (prev, cur, sw)
+                };
                 let devices_changed = prev_devices.len() != devices.len()
                     || prev_devices.iter().zip(devices.iter()).any(|(a, b)| {
                         a.id != b.id || a.name != b.name || a.is_default != b.is_default
@@ -521,7 +554,7 @@ impl AppController {
                 }
                 if let Some(active) = switched {
                     if matches!(self.state, DictationState::Idle) {
-                        self.hud.apply(HudCommand::Notice {
+                        self.send_hud(HudCommand::Notice {
                             text: format!("Using {}", active.name),
                             icon: NoticeIcon::Mic,
                         });
@@ -555,7 +588,9 @@ impl AppController {
         }
         self.ui_ipc.close_ui();
         self.ui.close_all();
-        self.hud.destroy();
+        if let Some(hud) = &self.hud {
+            hud.destroy();
+        }
         self.tray.destroy();
     }
 
@@ -570,6 +605,7 @@ impl AppController {
     }
 
     fn open_onboarding_window(&mut self) {
+        self.ensure_audio_devices();
         if !self.ui_ipc.open(UiTarget::Onboarding) {
             self.ui.open_onboarding();
             test_seams::emit("window_opened", || json!({ "ui": "win32" }));
@@ -596,7 +632,10 @@ impl AppController {
         if !self.ui_ready {
             return;
         }
-        let devices = self.audio_devices.devices();
+        let devices = self
+            .audio_devices
+            .as_ref()
+            .map_or(&[][..], AudioDeviceManager::devices);
         self.ui_ipc.update_state(UiState {
             config: &self.config,
             models: &self.models,
@@ -775,12 +814,12 @@ impl AppController {
     fn set_state(&mut self, new_state: DictationState) {
         self.state = new_state;
         match new_state {
-            DictationState::Idle => self.hud.apply(HudCommand::Hide),
+            DictationState::Idle => self.send_hud(HudCommand::Hide),
             DictationState::Recording { hands_free } => {
-                self.hud.apply(HudCommand::ShowRecording { hands_free })
+                self.send_hud(HudCommand::ShowRecording { hands_free })
             }
-            DictationState::Transcribing => self.hud.apply(HudCommand::Busy),
-            DictationState::Failed(why) => self.hud.apply(HudCommand::Fail(why)),
+            DictationState::Transcribing => self.send_hud(HudCommand::Busy),
+            DictationState::Failed(why) => self.send_hud(HudCommand::Fail(why)),
         }
         self.sync_tray();
     }
@@ -788,8 +827,10 @@ impl AppController {
     fn sync_tray(&mut self) {
         let is_recording = matches!(self.state, DictationState::Recording { .. });
         let is_busy = matches!(self.state, DictationState::Transcribing);
-        let devices = self.audio_devices.devices();
-        let active_name = self.audio_devices.active_device().map(|d| d.name);
+        let (devices, active_name) = match &self.audio_devices {
+            Some(audio) => (audio.devices(), audio.active_device().map(|d| d.name)),
+            None => (&[][..], None),
+        };
         self.tray.update_state(
             is_recording,
             is_busy,
@@ -882,7 +923,7 @@ impl AppController {
         });
         self.failed_samples = None;
         self.state = DictationState::Idle;
-        self.hud.apply(HudCommand::Notice {
+        self.send_hud(HudCommand::Notice {
             text: MODEL_MISSING.to_string(),
             icon: NoticeIcon::Mic,
         });
@@ -906,7 +947,10 @@ impl AppController {
         let _guard = self.rt.enter();
         let session = plan.uses_cloud().then(GoogleSpeechSession::new);
         let session_tx = session.as_ref().map(GoogleSpeechSession::audio_sender);
-        let target_device_id = self.audio_devices.active_device().map(|d| d.id);
+        let target_device_id = self
+            .ensure_audio_devices()
+            .active_device()
+            .map(|d| d.id);
         let d_lvl = self.dispatcher.clone();
 
         match AudioRecorder::start(
@@ -1122,13 +1166,13 @@ impl AppController {
             TrayAction::SelectMic(mic_id) => {
                 self.config.selected_mic_id = mic_id.clone();
                 let _ = ConfigStore::save_to(&self.config, &paths::config_file());
-                let switched = self.audio_devices.set_selected_id(mic_id);
+                let switched = self.ensure_audio_devices().set_selected_id(mic_id);
                 self.ui.set_config(self.config.clone());
                 self.sync_ui_ipc();
                 self.sync_tray();
                 if let Some(dev) = switched {
                     if matches!(self.state, DictationState::Idle) {
-                        self.hud.apply(HudCommand::Notice {
+                        self.send_hud(HudCommand::Notice {
                             text: format!("Using {}", dev.name),
                             icon: NoticeIcon::Mic,
                         });
@@ -1163,12 +1207,11 @@ impl AppController {
                     sc.update_config(&self.config);
                 }
                 if mic_changed {
-                    let switched = self
-                        .audio_devices
-                        .set_selected_id(self.config.selected_mic_id.clone());
+                    let mic_id = self.config.selected_mic_id.clone();
+                    let switched = self.ensure_audio_devices().set_selected_id(mic_id);
                     if let Some(dev) = switched {
                         if matches!(self.state, DictationState::Idle) {
-                            self.hud.apply(HudCommand::Notice {
+                            self.send_hud(HudCommand::Notice {
                                 text: format!("Using {}", dev.name),
                                 icon: NoticeIcon::Mic,
                             });
@@ -1184,7 +1227,7 @@ impl AppController {
                 }
             }
             UiAction::RefreshDevices => {
-                let (devices, _) = self.audio_devices.refresh();
+                let (devices, _) = self.ensure_audio_devices().refresh();
                 self.ui.set_devices(devices);
                 self.sync_ui_ipc();
                 self.sync_tray();
@@ -1275,7 +1318,7 @@ impl AppController {
                         .or(self.config.hands_free)
                         .map(|b| b.display_string())
                         .unwrap_or_else(|| "Right Ctrl".to_string());
-                    self.hud.apply(HudCommand::Notice {
+                    self.send_hud(HudCommand::Notice {
                         text: format!("Ready — hold {shortcut} anywhere"),
                         icon: NoticeIcon::Check,
                     });

@@ -7,6 +7,7 @@ pub mod google_speech;
 pub mod history;
 pub mod hud_render;
 pub mod local_asr;
+pub mod ort_runtime;
 pub mod shortcut;
 pub mod sound_synth;
 pub mod text_context;

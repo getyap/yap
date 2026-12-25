@@ -1,0 +1,29 @@
+name: Temporary audio probe (#39)
+on:
+  push:
+    branches: ['tmp/39-macos-audio-probe']
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - name: Virtual audio device
+        run: |
+          brew install --cask blackhole-2ch
+          sudo killall coreaudiod || true
+          sleep 3
+          SwitchAudioSource -a
+          SwitchAudioSource -t output -s 'BlackHole 2ch'
+          SwitchAudioSource -t input -s 'BlackHole 2ch'
+      - name: Build both versions
+        run: |
+          git worktree add --detach ../old origin/main
+          (cd ../old && swift build -c release --product yap 2>&1 | tail -2) &
+          swift build -c release --product yap 2>&1 | tail -2
+          wait
+      - name: Probe
+        run: python3 .github/audio_probe.py old=../old/.build/release/yap new=.build/release/yap

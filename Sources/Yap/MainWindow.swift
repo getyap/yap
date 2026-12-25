@@ -101,47 +101,54 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
 
     @Published var config: AppConfig
     @Published var inputDevices: [AudioInputDevice] = []
-    @Published var hasAccessibility: Bool = ShortcutManager.hasAccessibilityPermission(prompt: false)
-    @Published var hasMicrophone: Bool = (AVCaptureDevice.authorizationStatus(for: .audio) == .authorized)
-    @Published var launchAtLogin: Bool = (SMAppService.mainApp.status == .enabled)
+    @Published var hasAccessibility = ShortcutManager.hasAccessibilityPermission(prompt: false)
+    @Published var hasMicrophone: Bool
+    /// Read when a window opens; asking takes a round trip to another process.
+    @Published var launchAtLogin = false
     @Published var recordingTarget: ShortcutTarget?
     @Published var recordingPreview: String?
     @Published var updateState: UpdateChecker.State = .idle
     @Published var onboardingTestText: String = ""
 
     private var player: AVAudioPlayer?
-    private var permissionTimer: Timer?
     private var shortcutMonitor: Any?
     private var shortcutRecorder: ShortcutRecorder?
     private var lastHistoryMtime: Date?
     private var hasLoadedHistory = false
     private var historyLoadTask: Task<Void, Never>?
     private var pendingSavedEntries: [HistoryEntry] = []
+    private var lastPermissionRead: ContinuousClock.Instant
     private var lastPermissionRefresh: ContinuousClock.Instant?
     private let onConfigChanged: (AppConfig) -> Void
     private let onShortcutCaptureChanged: (Bool) -> Void
     private let onTabChanged: (MainTab) -> Void
     let onRefreshDevices: () -> Void
+    private let onPermissionsRead: () -> Void
     private let appIconProvider: () -> NSImage?
     var appIcon: NSImage? { appIconProvider() }
     let localModels: LocalModelManager
 
     init(
         config: AppConfig,
+        hasMicrophone: Bool,
         appIconProvider: @escaping () -> NSImage? = { nil },
         localModels: LocalModelManager,
         onConfigChanged: @escaping (AppConfig) -> Void,
         onShortcutCaptureChanged: @escaping (Bool) -> Void,
         onTabChanged: @escaping (MainTab) -> Void = { _ in },
-        onRefreshDevices: @escaping () -> Void = {}
+        onRefreshDevices: @escaping () -> Void = {},
+        onPermissionsRead: @escaping () -> Void = {}
     ) {
         self.config = config
+        self.hasMicrophone = hasMicrophone
+        lastPermissionRead = .now
         self.appIconProvider = appIconProvider
         self.localModels = localModels
         self.onConfigChanged = onConfigChanged
         self.onShortcutCaptureChanged = onShortcutCaptureChanged
         self.onTabChanged = onTabChanged
         self.onRefreshDevices = onRefreshDevices
+        self.onPermissionsRead = onPermissionsRead
         super.init()
     }
 
@@ -221,47 +228,21 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
         let now = ContinuousClock.now
         if coalesced, let last = lastPermissionRefresh, now - last < .milliseconds(250) { return }
         lastPermissionRefresh = now
-        let ax = ShortcutManager.hasAccessibilityPermission(prompt: false)
-        let mic = (AVCaptureDevice.authorizationStatus(for: .audio) == .authorized)
         let login = (SMAppService.mainApp.status == .enabled)
-        if hasAccessibility != ax { hasAccessibility = ax }
-        if hasMicrophone != mic { hasMicrophone = mic }
         if launchAtLogin != login { launchAtLogin = login }
         onRefreshDevices()
-        if hasMicrophone && hasAccessibility {
-            stopPermissionTimer()
-        }
+        readPermissions(coalesced: coalesced)
     }
 
-    /// Polls ONLY while Microphone or Accessibility permission is still missing, and stops
-    /// automatically the instant both are granted. Never polls `SMAppService` or CoreAudio
-    /// on a timer (those refresh on window focus / CoreAudio notifications).
-    func startPermissionPolling() {
-        refreshPermissions(coalesced: true)
-        guard !hasMicrophone || !hasAccessibility else { return }
-        guard permissionTimer == nil else { return }
-        permissionTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                let ax = ShortcutManager.hasAccessibilityPermission(prompt: false)
-                let mic = (AVCaptureDevice.authorizationStatus(for: .audio) == .authorized)
-                if self.hasAccessibility != ax { self.hasAccessibility = ax }
-                if self.hasMicrophone != mic { self.hasMicrophone = mic }
-                if self.hasMicrophone && self.hasAccessibility {
-                    self.stopPermissionTimer()
-                }
-            }
-        }
-    }
-
-    private func stopPermissionTimer() {
-        permissionTimer?.invalidate()
-        permissionTimer = nil
-    }
-
-    func stopPermissionPolling() {
-        stopPermissionTimer()
-        stopShortcutRecording()
+    /// Only the two permissions, without the login item and the microphones.
+    func readPermissions(coalesced: Bool = false) {
+        if coalesced, .now - lastPermissionRead < .milliseconds(250) { return }
+        let ax = ShortcutManager.hasAccessibilityPermission(prompt: false)
+        let mic = AudioRecorder.isAuthorized
+        lastPermissionRead = .now
+        if hasAccessibility != ax { hasAccessibility = ax }
+        if hasMicrophone != mic { hasMicrophone = mic }
+        onPermissionsRead()
     }
 
     func updateConfig(_ mutate: (inout AppConfig) -> Void) {
@@ -588,6 +569,29 @@ final class AppViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     }
 }
 
+/// One tab's SwiftUI view, made when the tab is first shown, so that opening the window for one tab
+/// doesn't set up the others.
+private final class TabContentController<Content: View>: NSHostingController<Content?> {
+    private let makeContent: () -> Content
+
+    init(_ tab: MainTab, makeContent: @escaping () -> Content) {
+        self.makeContent = makeContent
+        super.init(rootView: nil)
+        sizingOptions = []
+        title = tab.title
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewWillAppear() {
+        if rootView == nil { rootView = makeContent() }
+        super.viewWillAppear()
+    }
+}
+
 /// Native AppKit `NSTabViewController` with `.toolbar` style so macOS renders the
 /// classic Preferences top icon-tab bar (History · Settings · About) with smooth
 /// crossfade + top-anchored animated window resize between tabs (matching Safari / Maccy).
@@ -609,38 +613,18 @@ final class MainTabViewController: NSTabViewController {
         self.tabStyle = .toolbar
         self.transitionOptions = []
 
-        let historyHC = NSHostingController(rootView: HistoryView(vm: vm))
-        historyHC.sizingOptions = []
-        historyHC.title = MainTab.history.title
-        let historyItem = NSTabViewItem(viewController: historyHC)
-        historyItem.label = MainTab.history.title
-        historyItem.image = NSImage(systemSymbolName: MainTab.history.icon, accessibilityDescription: MainTab.history.title)
-
-        let modelsHC = NSHostingController(rootView: ModelsView(vm: vm, models: vm.localModels))
-        modelsHC.sizingOptions = []
-        modelsHC.title = MainTab.models.title
-        let modelsItem = NSTabViewItem(viewController: modelsHC)
-        modelsItem.label = MainTab.models.title
-        modelsItem.image = NSImage(systemSymbolName: MainTab.models.icon, accessibilityDescription: MainTab.models.title)
-
-        let settingsHC = NSHostingController(rootView: SettingsView(vm: vm))
-        settingsHC.sizingOptions = []
-        settingsHC.title = MainTab.settings.title
-        let settingsItem = NSTabViewItem(viewController: settingsHC)
-        settingsItem.label = MainTab.settings.title
-        settingsItem.image = NSImage(systemSymbolName: MainTab.settings.icon, accessibilityDescription: MainTab.settings.title)
-
-        let aboutHC = NSHostingController(rootView: AboutView(vm: vm))
-        aboutHC.sizingOptions = []
-        aboutHC.title = MainTab.about.title
-        let aboutItem = NSTabViewItem(viewController: aboutHC)
-        aboutItem.label = MainTab.about.title
-        aboutItem.image = NSImage(systemSymbolName: MainTab.about.icon, accessibilityDescription: MainTab.about.title)
-
-        addTabViewItem(historyItem)
-        addTabViewItem(modelsItem)
-        addTabViewItem(settingsItem)
-        addTabViewItem(aboutItem)
+        for tab in MainTab.allCases {
+            let content: NSViewController = switch tab {
+            case .history: TabContentController(tab) { HistoryView(vm: vm) }
+            case .models: TabContentController(tab) { ModelsView(vm: vm, models: vm.localModels) }
+            case .settings: TabContentController(tab) { SettingsView(vm: vm) }
+            case .about: TabContentController(tab) { AboutView(vm: vm) }
+            }
+            let item = NSTabViewItem(viewController: content)
+            item.label = tab.title
+            item.image = NSImage(systemSymbolName: tab.icon, accessibilityDescription: tab.title)
+            addTabViewItem(item)
+        }
         self.title = vm.selectedTab.title
     }
 
@@ -1097,7 +1081,7 @@ private struct SettingsView: View {
         }
         .formStyle(.grouped)
         .navigationTitle(MainTab.settings.title)
-        .onAppear { vm.refreshPermissions() }
+        .onAppear { vm.refreshPermissions(coalesced: true) }
         .onDisappear { vm.stopShortcutRecording() }
     }
 }

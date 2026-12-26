@@ -33,6 +33,7 @@ use smithay_client_toolkit::reexports::{
         ext_data_control_source_v1::{self, ExtDataControlSourceV1},
     },
 };
+use tokio::sync::oneshot;
 
 use crate::telemetry::{self, Fault};
 
@@ -45,23 +46,11 @@ const TEXT_TYPES: [&str; 5] = [
     "TEXT",
 ];
 const SAVE_WAIT: Duration = Duration::from_millis(500);
-const SETTLE: Duration = Duration::from_millis(40);
 const PASTE_WAIT: Duration = Duration::from_secs(1);
 const QUIET: Duration = Duration::from_millis(250);
 
-type Contents = Arc<Vec<(String, Vec<u8>)>>;
-
-/// What the last lease put back, so the next one needn't read it all back over Wayland.
-/// Cleared once that clipboard is replaced, since it can hold a large image.
-static RESTORED: Mutex<Option<Contents>> = Mutex::new(None);
-
-/// Drops `contents`, including the copy kept in [`RESTORED`].
-fn forget(contents: Contents) {
-    let mut restored = RESTORED.lock().unwrap();
-    if restored.as_ref().is_some_and(|c| Arc::ptr_eq(c, &contents)) {
-        *restored = None;
-    }
-}
+type ClipboardFormat = (String, Arc<Vec<u8>>);
+type Contents = Arc<Vec<ClipboardFormat>>;
 
 /// Text temporarily lent to the clipboard for a single paste.
 pub struct Lease {
@@ -71,61 +60,78 @@ pub struct Lease {
     saved: Option<Contents>,
 }
 
-/// Saves the clipboard and places `text` on it ready for `Ctrl+V`.
-pub fn lend(text: &str) -> Result<Lease> {
-    telemetry::check(Fault::ClipboardBusy)?;
-    let conn = Connection::connect_to_env().context("connecting to Wayland")?;
-    let (globals, mut queue) = registry_queue_init::<State>(&conn)?;
-    let qh = queue.handle();
-    let manager: ExtDataControlManagerV1 = globals
-        .bind(&qh, 1..=1, ())
-        .context("compositor does not support ext-data-control")?;
-    let seat: WlSeat = globals.bind(&qh, 1..=1, ()).context("no wl_seat")?;
-    let device = manager.get_data_device(&seat, &qh, ());
-    let mut state = State {
-        manager,
-        device,
-        selection: None,
-        sources: HashMap::new(),
-        fetched: None,
-        first_fetched: None,
-        finished: false,
-    };
-    queue.roundtrip(&mut state)?;
+pub struct Clipboard {
+    connection: Connection,
+    queue: EventQueue<State>,
+    state: State,
+}
 
-    let saved = state.selection.take().map(|offer| {
-        let types = worth_saving(
-            offer
-                .data::<Mutex<Vec<String>>>()
-                .map(|t| t.lock().unwrap().clone())
-                .unwrap_or_default(),
-        );
-        let ours = RESTORED
-            .lock()
-            .unwrap()
-            .clone()
-            .filter(|c| c.iter().map(|(t, _)| t).eq(types.iter()));
-        let contents = ours.unwrap_or_else(|| save(&conn, &offer, types));
-        offer.destroy();
-        contents
-    });
-    let saved = saved.filter(|c| !c.is_empty());
+impl Clipboard {
+    pub fn connect() -> Result<Self> {
+        telemetry::check(Fault::ClipboardBusy)?;
+        let connection = Connection::connect_to_env().context("connecting to Wayland")?;
+        let (globals, queue) = registry_queue_init::<State>(&connection)?;
+        let qh = queue.handle();
+        let manager: ExtDataControlManagerV1 = globals
+            .bind(&qh, 1..=1, ())
+            .context("compositor does not support ext-data-control")?;
+        let seat: WlSeat = globals.bind(&qh, 1..=1, ()).context("no wl_seat")?;
+        let device = manager.get_data_device(&seat, &qh, ());
+        Ok(Self {
+            connection,
+            queue,
+            state: State {
+                manager,
+                device,
+                selection: None,
+                sources: HashMap::new(),
+                fetched: None,
+                first_fetched: None,
+                finished: false,
+            },
+        })
+    }
 
-    let mut contents: Vec<(String, Vec<u8>)> = TEXT_TYPES
-        .iter()
-        .map(|t| (t.to_string(), text.as_bytes().to_vec()))
-        .collect();
-    contents.push((SECRET_HINT.into(), b"secret".to_vec()));
-    let lent = state.offer(&qh, Arc::new(contents));
-    dispatch_for(&mut queue, &mut state, SETTLE)?;
-    state.fetched = None;
-    state.first_fetched = None;
-    Ok(Lease {
-        queue,
-        state,
-        lent,
-        saved,
-    })
+    /// Saves the current clipboard and offers the text after AT-SPI has formatted it.
+    pub fn lend(self, text: &str) -> Result<Lease> {
+        let Self {
+            connection,
+            mut queue,
+            mut state,
+        } = self;
+        queue.roundtrip(&mut state)?;
+        let saved = state.selection.take().map(|offer| {
+            let types = worth_saving(
+                offer
+                    .data::<Mutex<Vec<String>>>()
+                    .map(|t| t.lock().unwrap().clone())
+                    .unwrap_or_default(),
+            );
+            // Another application can copy new data with the same MIME types as the old offer.
+            let contents = save(&connection, &offer, types);
+            offer.destroy();
+            contents
+        });
+        let saved = saved.filter(|c| !c.is_empty());
+
+        let text = Arc::new(text.as_bytes().to_vec());
+        let mut contents: Vec<_> = TEXT_TYPES
+            .iter()
+            .map(|t| (t.to_string(), text.clone()))
+            .collect();
+        contents.push((SECRET_HINT.into(), Arc::new(b"secret".to_vec())));
+        let lent = state.offer(&queue.handle(), Arc::new(contents));
+        // The compositor queues the new offer for the focused client before answering sync.
+        queue.roundtrip(&mut state)?;
+        state.fetched = None;
+        state.first_fetched = None;
+        Ok(Lease {
+            queue,
+            state,
+            lent,
+            saved,
+        })
+    }
 }
 
 impl Lease {
@@ -146,20 +152,29 @@ impl Lease {
         });
     }
 
-    /// Waits for an app to fetch the text after `Ctrl+V`, then restores the old clipboard.
-    /// Returns `true` if any app fetched the text.
-    pub fn give_back(mut self) -> bool {
-        let start = Instant::now();
+    /// Serves the paste as the keys are sent. An app can request the text on key-down while
+    /// the portal still needs to release the keys and close its session.
+    pub fn give_back(mut self, mut pressed: oneshot::Receiver<bool>) -> bool {
+        use oneshot::error::TryRecvError;
+
+        let mut sent_at = None;
         loop {
             // Cancelled sources are removed, so a missing one means something else was copied.
             if !self.state.sources.contains_key(&self.lent.id()) || self.state.finished {
                 self.report(false);
                 return self.state.fetched.is_some();
             }
-            let waited = match self.state.fetched {
+            if sent_at.is_none() {
+                match pressed.try_recv() {
+                    Ok(true) => sent_at = Some(Instant::now()),
+                    Ok(false) | Err(TryRecvError::Closed) => break,
+                    Err(TryRecvError::Empty) => {}
+                }
+            }
+            let waited = sent_at.is_some_and(|sent| match self.state.fetched {
                 Some(last) => last.elapsed() >= QUIET,
-                None => start.elapsed() >= PASTE_WAIT,
-            };
+                None => sent.elapsed() >= PASTE_WAIT,
+            });
             if waited
                 || dispatch_for(&mut self.queue, &mut self.state, Duration::from_millis(20)).is_err()
             {
@@ -167,14 +182,18 @@ impl Lease {
             }
         }
         let pasted = self.state.fetched.is_some();
-        self.report(true);
         let qh = self.queue.handle();
-        *RESTORED.lock().unwrap() = self.saved.clone();
-        match self.saved.take() {
+        match &self.saved {
             Some(contents) => {
-                self.state.offer(&qh, contents);
+                self.state.offer(&qh, contents.clone());
             }
             None => self.state.device.set_selection(None),
+        }
+        let restored = self.queue.roundtrip(&mut self.state).is_ok() && !self.state.finished;
+        self.report(restored);
+        self.saved = None;
+        if !restored || self.state.sources.is_empty() {
+            return pasted;
         }
         std::thread::spawn(move || {
             let Self {
@@ -187,8 +206,7 @@ impl Lease {
                     break;
                 }
             }
-            // Nothing serves these any more if the compositor went away.
-            state.sources.into_values().for_each(forget);
+            drop(state);
             // glibc keeps freed blocks under 32 MB, which is most screenshots.
             #[cfg(target_env = "gnu")]
             unsafe {
@@ -300,7 +318,7 @@ fn save(conn: &Connection, offer: &ExtDataControlOfferV1, types: Vec<String>) ->
             }
             if done {
                 let (mime, _, data) = pending.remove(i);
-                saved.push((mime, data));
+                saved.push((mime, Arc::new(data)));
             } else {
                 i += 1;
             }
@@ -435,9 +453,7 @@ impl Dispatch<ExtDataControlSourceV1, ()> for State {
                 std::thread::spawn(move || write_type(fd, &data, &mime_type));
             }
             ext_data_control_source_v1::Event::Cancelled => {
-                if let Some(contents) = state.sources.remove(&source.id()) {
-                    forget(contents);
-                }
+                state.sources.remove(&source.id());
                 source.destroy();
             }
             _ => {}
@@ -445,7 +461,7 @@ impl Dispatch<ExtDataControlSourceV1, ()> for State {
     }
 }
 
-fn write_type(fd: OwnedFd, contents: &[(String, Vec<u8>)], mime: &str) {
+fn write_type(fd: OwnedFd, contents: &[ClipboardFormat], mime: &str) {
     if let Some((_, data)) = contents.iter().find(|(m, _)| m == mime) {
         let _ = std::fs::File::from(fd).write_all(data);
     }
@@ -457,22 +473,6 @@ mod tests {
 
     fn types(list: &[&str]) -> Vec<String> {
         list.iter().map(|t| t.to_string()).collect()
-    }
-
-    #[test]
-    fn forgetting_the_restored_clipboard_frees_it() {
-        let image = || Arc::new(vec![("image/png".to_string(), vec![0u8; 1 << 20])]);
-        let restored: Contents = image();
-        let freed = Arc::downgrade(&restored);
-        *RESTORED.lock().unwrap() = Some(restored.clone());
-
-        // An equal but separate clipboard, such as the lent text, leaves it alone.
-        forget(image());
-        assert!(RESTORED.lock().unwrap().is_some());
-
-        forget(restored);
-        assert!(RESTORED.lock().unwrap().is_none());
-        assert!(freed.upgrade().is_none());
     }
 
     #[test]

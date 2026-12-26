@@ -72,11 +72,24 @@ impl LoadedAsr {
         let vocab = Vocab::parse(&fs::read_to_string(dir.join("vocab.txt"))?)?;
         let config: ModelConfig = serde_json::from_slice(&fs::read(dir.join("config.json"))?)
             .context("reading config.json")?;
-        let preprocessor = session(&dir.join("nemo128.onnx"))?;
-        let encoder = session(&dir.join("encoder-model.int8.onnx"))?;
+        let logical_cpus = std::thread::available_parallelism().map_or(4, |n| n.get());
+        // Half the logical CPUs is about one thread per core, like ONNX Runtime's default.
+        let inference_threads = (logical_cpus / 2).clamp(1, 8);
+        // Linux keeps the three sessions resident between dictations. The small mel transform
+        // does not need its own worker pool in addition to the encoder and decoder pools.
+        let feature_threads = if cfg!(target_os = "linux") {
+            1
+        } else {
+            inference_threads
+        };
+        let preprocessor = session(&dir.join("nemo128.onnx"), feature_threads)?;
+        let encoder = session(&dir.join("encoder-model.int8.onnx"), inference_threads)?;
         let (decoder, encoder_outputs, decoder_outputs, kind) = match arch {
             ModelArch::NemoTdt => {
-                let decoder = session(&dir.join("decoder_joint-model.int8.onnx"))?;
+                let decoder = session(
+                    &dir.join("decoder_joint-model.int8.onnx"),
+                    inference_threads,
+                )?;
                 // Parakeet Ultra's config leaves these out, but the graph has them.
                 let shape = input_shape(&decoder, "input_states_1")?;
                 let dimension = |index: usize, configured: Option<usize>| {
@@ -100,7 +113,7 @@ impl LoadedAsr {
                 )
             }
             ModelArch::CohereAed => {
-                let decoder = session(&dir.join("decoder-model.int8.onnx"))?;
+                let decoder = session(&dir.join("decoder-model.int8.onnx"), inference_threads)?;
                 let shape = input_shape(&decoder, "decoder_mems")?;
                 let dimension = |index: usize| {
                     shape
@@ -311,12 +324,10 @@ fn decode_aed(
     Ok(String::from_utf8_lossy(&bytes).trim().to_owned())
 }
 
-fn session(path: &Path) -> Result<Session> {
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+fn session(path: &Path, threads: usize) -> Result<Session> {
     let build = || -> ort::Result<Session> {
         Session::builder()?
-            // Half the logical CPUs is about one thread per core, like ONNX Runtime's default.
-            .with_intra_threads((threads / 2).clamp(1, 8))
+            .with_intra_threads(threads)
             .map_err(ort::Error::<()>::from)?
             // Without this, int8 math overflows on x86-64 CPUs that lack VNNI and the transcript
             // turns to garbage. CPUs with VNNI ignore the setting.

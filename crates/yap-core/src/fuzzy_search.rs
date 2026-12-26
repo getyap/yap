@@ -42,6 +42,7 @@ pub struct FuzzyQuery {
     chars: Vec<char>,
     /// The same query as bytes, or `None` when it has characters no ASCII text can contain.
     ascii: Option<Vec<u8>>,
+    ascii_chars: u64,
     /// For each byte, the query positions holding it (bit `i` = position `i`). Empty for
     /// non-ASCII queries and past 64 characters.
     position_masks: Vec<u64>,
@@ -67,6 +68,7 @@ impl FuzzyQuery {
         }
         Self {
             chars,
+            ascii_chars: ascii.as_deref().map_or(0, ascii_chars),
             ascii,
             position_masks,
         }
@@ -88,7 +90,7 @@ pub struct FuzzyCandidate {
 #[derive(Debug, Clone)]
 enum Lowered {
     /// Plain ASCII, i.e. nearly every transcript: byte, char and UTF-16 offsets are all equal.
-    Ascii(Vec<u8>),
+    Ascii { bytes: Vec<u8>, chars: u64 },
     Unicode {
         /// One entry per `char` of the original text.
         chars: Vec<char>,
@@ -99,21 +101,34 @@ enum Lowered {
 
 impl FuzzyCandidate {
     pub fn new(text: &str) -> Self {
+        if text.is_ascii() && !text.as_bytes().contains(&b'\r') {
+            let mut bytes = Vec::with_capacity(text.len());
+            let mut bonus = Vec::with_capacity(text.len());
+            let mut previous = b' ';
+            let mut chars = 0;
+            for byte in text.bytes() {
+                bonus.push(ascii_boundary_bonus(previous, byte));
+                previous = byte;
+                let lowered = byte.to_ascii_lowercase();
+                bytes.push(lowered);
+                chars |= ascii_bit(lowered);
+            }
+            return Self {
+                text: Lowered::Ascii { bytes, chars },
+                bonus,
+            };
+        }
         let mut previous = None;
         let bonus = text
             .chars()
             .map(|c| boundary_bonus(previous.replace(c), c))
             .collect();
-        let text = if text.bytes().all(|b| b < 0x80 && b != b'\r') {
-            Lowered::Ascii(text.to_ascii_lowercase().into_bytes())
-        } else {
-            Lowered::Unicode {
-                chars: text.chars().map(lowercase).collect(),
-                widths: text
-                    .chars()
-                    .map(|c| (c.len_utf8() as u8, c.len_utf16() as u8))
-                    .collect(),
-            }
+        let text = Lowered::Unicode {
+            chars: text.chars().map(lowercase).collect(),
+            widths: text
+                .chars()
+                .map(|c| (c.len_utf8() as u8, c.len_utf16() as u8))
+                .collect(),
         };
         Self { text, bonus }
     }
@@ -127,7 +142,7 @@ impl FuzzyCandidate {
             return None;
         }
         let (byte_ranges, utf16_ranges) = match &self.text {
-            Lowered::Ascii(_) => (ranges.clone(), ranges.clone()),
+            Lowered::Ascii { .. } => (ranges.clone(), ranges.clone()),
             Lowered::Unicode { widths, .. } => {
                 let (mut position, mut byte, mut utf16) = (0, 0, 0);
                 let mut offsets_at = |target: usize| {
@@ -182,16 +197,46 @@ pub fn match_prepared_with(
     }
     let limits = Limits::new(m, min_score_ratio, max_span_factor);
     let best = match &candidate.text {
-        Lowered::Ascii(text) => match_ascii(
-            query.ascii.as_ref()?,
-            &query.position_masks,
-            text,
-            &candidate.bonus,
-            &limits,
-        ),
+        Lowered::Ascii { bytes, chars } => {
+            if query.ascii_chars & chars != query.ascii_chars {
+                return None;
+            }
+            match_ascii(
+                query.ascii.as_ref()?,
+                &query.position_masks,
+                bytes,
+                &candidate.bonus,
+                &limits,
+            )
+        }
         Lowered::Unicode { chars, .. } => align_whole(&query.chars, chars, &candidate.bonus),
     };
     candidate.finish(best, &limits)
+}
+
+fn ascii_chars(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0, |mask, &byte| mask | ascii_bit(byte))
+}
+
+fn ascii_bit(byte: u8) -> u64 {
+    // Collisions only trigger the usual alignment for more candidates.
+    1u64.wrapping_shl(u32::from(byte))
+}
+
+fn ascii_boundary_bonus(previous: u8, current: u8) -> u8 {
+    if previous.is_ascii_whitespace() || previous == b'\x0b' {
+        BONUS_WHITESPACE_BOUNDARY
+    } else if DELIMITERS.as_bytes().contains(&previous) {
+        BONUS_DELIMITER_BOUNDARY
+    } else if !previous.is_ascii_alphanumeric() && current.is_ascii_alphanumeric() {
+        BONUS_OTHER_BOUNDARY
+    } else if (previous.is_ascii_lowercase() && current.is_ascii_uppercase())
+        || (!previous.is_ascii_digit() && current.is_ascii_digit())
+    {
+        BONUS_CAMEL
+    } else {
+        0
+    }
 }
 
 /// Whether a query can match an entry's `HH:MM` time: only digits and colons, and not empty.
@@ -492,6 +537,19 @@ fn align(
 #[allow(clippy::single_range_in_vec_init)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ascii_boundaries_match_unicode_scoring() {
+        for previous in 0..=127 {
+            for current in 0..=127 {
+                assert_eq!(
+                    ascii_boundary_bonus(previous, current),
+                    boundary_bonus(Some(char::from(previous)), char::from(current)),
+                    "{previous} followed by {current}"
+                );
+            }
+        }
+    }
 
     fn ranges(query: &str, text: &str) -> Vec<Range<usize>> {
         fuzzy_match(query, text).map_or(vec![], |m| m.char_ranges)

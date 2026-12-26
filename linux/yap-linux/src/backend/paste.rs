@@ -35,6 +35,8 @@ use yap_core::text_context;
 const XK_CONTROL_L: i32 = 0xffe3;
 const XK_V: i32 = 0x0076;
 const MODIFIERS_WAIT: Duration = Duration::from_secs(10);
+// The copy-and-paste fallback cannot observe when the target has fetched its selection.
+const FALLBACK_KEY_INTERVAL: Duration = Duration::from_millis(10);
 /// Long enough for any responsive app, and too short to notice.
 const CONTEXT_WAIT: Duration = Duration::from_millis(80);
 
@@ -66,6 +68,7 @@ impl Paster {
     /// its spacing and capitalization to the text already there.
     /// Returns `true` if an app accepted the pasted text, `false` if nothing took it.
     pub async fn paste(&mut self, text: &str, context: Option<&FocusWatcher>) -> Result<bool> {
+        let clipboard = tokio::task::spawn_blocking(clipboard::Clipboard::connect);
         if !NO_KEYSTATE.load(Ordering::Relaxed) {
             match tokio::task::spawn_blocking(|| modifiers_released(MODIFIERS_WAIT)).await? {
                 Ok(true) => {}
@@ -95,11 +98,13 @@ impl Paster {
             landed: None,
         });
 
-        let lease = tokio::task::spawn_blocking({
-            let text = text.clone();
-            move || clipboard::lend(&text)
-        })
-        .await?;
+        let lease = match clipboard.await? {
+            Ok(clipboard) => {
+                let text = text.clone();
+                tokio::task::spawn_blocking(move || clipboard.lend(&text)).await?
+            }
+            Err(error) => Err(error),
+        };
 
         let lease = match lease {
             Ok(lease) => lease,
@@ -109,22 +114,25 @@ impl Paster {
                 ));
                 desktop::copy_to_clipboard(text).await?;
                 tokio::time::sleep(Duration::from_millis(100)).await;
-                self.press().await?;
+                self.press(FALLBACK_KEY_INTERVAL).await?;
                 telemetry::note_landed(Instant::now());
                 return Ok(true);
             }
         };
 
-        let pressed = self.press().await;
-        let landed = tokio::task::spawn_blocking(move || lease.give_back()).await?;
+        let (keys_sent, pressed) = tokio::sync::oneshot::channel();
+        let clipboard = tokio::task::spawn_blocking(move || lease.give_back(pressed));
+        let pressed = self.press(Duration::ZERO).await;
+        let _ = keys_sent.send(pressed.is_ok());
+        let landed = clipboard.await?;
         pressed.map(|()| landed)
     }
 
-    async fn press(&mut self) -> Result<()> {
+    async fn press(&mut self, key_interval: Duration) -> Result<()> {
         telemetry::check(Fault::PasteUnavailable)?;
         match &mut self.keyboard {
-            Some(keyboard) => uinput_paste(keyboard).await,
-            None => portal_paste().await,
+            Some(keyboard) => uinput_paste(keyboard, key_interval).await,
+            None => portal_paste(key_interval).await,
         }
     }
 }
@@ -215,22 +223,25 @@ pub async fn has_portal() -> bool {
         .is_ok_and(|types| types.is_ok_and(|types| types.contains(DeviceType::Keyboard)))
 }
 
-async fn uinput_paste(keyboard: &mut VirtualDevice) -> Result<()> {
-    for (key, value) in [
+async fn uinput_paste(keyboard: &mut VirtualDevice, key_interval: Duration) -> Result<()> {
+    let events = [
         (KeyCode::KEY_LEFTCTRL, 1),
         (KeyCode::KEY_V, 1),
         (KeyCode::KEY_V, 0),
         (KeyCode::KEY_LEFTCTRL, 0),
-    ] {
-        keyboard
-            .emit(&[InputEvent::new(EventType::KEY.0, key.0, value)])
-            .context("sending key via uinput")?;
-        tokio::time::sleep(Duration::from_millis(10)).await;
+    ]
+    .map(|(key, value)| InputEvent::new(EventType::KEY.0, key.0, value));
+    if key_interval.is_zero() {
+        return keyboard.emit(&events).context("sending key via uinput");
+    }
+    for event in events {
+        keyboard.emit(&[event]).context("sending key via uinput")?;
+        tokio::time::sleep(key_interval).await;
     }
     Ok(())
 }
 
-async fn portal_paste() -> Result<()> {
+async fn portal_paste(key_interval: Duration) -> Result<()> {
     let token_path = config::data_dir()?.join("portal-token");
     let token = tokio::fs::read_to_string(&token_path).await.ok();
 
@@ -270,7 +281,9 @@ async fn portal_paste() -> Result<()> {
             proxy
                 .notify_keyboard_keysym(&session, keysym, state, Default::default())
                 .await?;
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            if !key_interval.is_zero() {
+                tokio::time::sleep(key_interval).await;
+            }
         }
         anyhow::Ok(())
     }

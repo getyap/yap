@@ -214,39 +214,43 @@ impl HistoryStore {
         txt_ids.sort_unstable_by(|a, b| b.cmp(a));
         wav_ids.sort_unstable();
 
-        // Each transcript is a separate file. Read large Windows histories in bounded batches
-        // so NTFS handles multiple opens concurrently instead of paying serial file-open latency.
-        #[cfg(target_os = "windows")]
-        if txt_ids.len() >= 256 {
-            let workers =
-                std::thread::available_parallelism().map_or(1, |count| count.get().min(8));
-            if workers > 1 {
-                let batch = txt_ids.len().div_ceil(workers);
-                let read = |ids: &[String]| {
-                    Self::read_transcripts(ids.iter().cloned(), directory, &wav_ids)
-                };
-                let mut chunks = txt_ids.chunks(batch);
-                let tail = chunks.next_back().expect("nonempty history");
-                return std::thread::scope(|scope| {
-                    let mut entries = Vec::with_capacity(txt_ids.len());
-                    let mut reads = Vec::with_capacity(workers);
-                    for ids in chunks {
-                        reads.push(
-                            std::thread::Builder::new()
-                                .spawn_scoped(scope, move || read(ids))
-                                .map_err(|_| read(ids)),
-                        );
-                    }
-                    let tail = read(tail);
-                    for read in reads {
-                        entries.extend(match read {
-                            Ok(thread) => thread.join().unwrap(),
-                            Err(entries) => entries,
-                        });
-                    }
-                    entries.extend(tail);
-                    entries
-                });
+        // Each transcript is a separate file. Read large histories in bounded batches
+        // so the filesystem can service multiple opens concurrently instead of serially.
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        {
+            const PARALLEL_THRESHOLD: usize = if cfg!(target_os = "windows") { 256 } else { 512 };
+            const MAX_WORKERS: usize = if cfg!(target_os = "windows") { 8 } else { 4 };
+            if txt_ids.len() >= PARALLEL_THRESHOLD {
+                let workers = std::thread::available_parallelism()
+                    .map_or(1, |count| count.get().min(MAX_WORKERS));
+                if workers > 1 {
+                    let batch = txt_ids.len().div_ceil(workers);
+                    let read = |ids: &[String]| {
+                        Self::read_transcripts(ids.iter().cloned(), directory, &wav_ids)
+                    };
+                    let mut chunks = txt_ids.chunks(batch);
+                    let tail = chunks.next_back().expect("nonempty history");
+                    return std::thread::scope(|scope| {
+                        let mut entries = Vec::with_capacity(txt_ids.len());
+                        let mut reads = Vec::with_capacity(workers);
+                        for ids in chunks {
+                            reads.push(
+                                std::thread::Builder::new()
+                                    .spawn_scoped(scope, move || read(ids))
+                                    .map_err(|_| read(ids)),
+                            );
+                        }
+                        let tail = read(tail);
+                        for read in reads {
+                            entries.extend(match read {
+                                Ok(thread) => thread.join().unwrap(),
+                                Err(entries) => entries,
+                            });
+                        }
+                        entries.extend(tail);
+                        entries
+                    });
+                }
             }
         }
         Self::read_transcripts(txt_ids, directory, &wav_ids)
@@ -284,18 +288,21 @@ impl HistoryStore {
     /// Newest entry in `directory`, the same one `list_in` puts first. Reads only that entry's
     /// text, so the cost doesn't grow with the amount of saved text.
     pub fn latest_in(directory: &Path) -> Option<HistoryEntry> {
-        let mut newest: Option<String> = None;
+        let mut newest = String::new();
         for item in fs::read_dir(directory).ok()?.flatten() {
             let name = item.file_name();
             let Some(id) = name.to_str().and_then(|n| n.strip_suffix(".txt")) else {
                 continue;
             };
-            if newest.as_deref().map_or(true, |best| id > best) && Self::is_valid_id(id) {
-                newest = Some(id.to_string());
+            if id > newest.as_str() && Self::is_valid_id(id) {
+                id.clone_into(&mut newest);
             }
         }
         // An unreadable newest file is rare; fall back so older entries still count.
-        Self::get_in(&newest?, directory).or_else(|| Self::list_in(directory).into_iter().next())
+        if newest.is_empty() {
+            return None;
+        }
+        Self::get_in(&newest, directory).or_else(|| Self::list_in(directory).into_iter().next())
     }
 
     pub fn delete(id: &str) -> io::Result<()> {
@@ -319,6 +326,29 @@ impl HistoryStore {
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn large_history_keeps_newest_first_and_skips_invalid_text() {
+        let dir = tempfile::tempdir().unwrap();
+        for i in 0..600 {
+            let id = format!("2026-10-06_14-03-{:02}-{}", i % 60, i / 60 + 2);
+            fs::write(dir.path().join(format!("{id}.txt")), &id).unwrap();
+            if i % 2 == 0 {
+                fs::write(dir.path().join(format!("{id}.wav")), b"RIFF").unwrap();
+            }
+        }
+        fs::write(dir.path().join("2026-10-07_14-03-00.txt"), [0xff]).unwrap();
+        let entries = HistoryStore::list_in(dir.path());
+        assert_eq!(entries.len(), 600);
+        assert!(entries.windows(2).all(|pair| pair[0].id > pair[1].id));
+        assert!(entries
+            .iter()
+            .all(|entry| entry.text == entry.id && entry.has_audio == entry.audio_path.is_file()));
+        assert_eq!(
+            HistoryStore::latest_in(dir.path()).as_ref(),
+            entries.first()
+        );
+    }
 
     #[test]
     fn history_save_list_delete_and_id_validation() {

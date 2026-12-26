@@ -1,8 +1,7 @@
 //! Native KDE Plasma 6 Kirigami window (`yap --window [history|models|settings|about|onboarding]`).
 //!
-//! Runs in its own process so the background dictation daemon stays tiny (~5 MB RSS)
-//! and never loads Qt unless the user opens the window. A second invocation activates
-//! the running window over D-Bus and switches to the requested page.
+//! The executable links Qt, but only the window process initializes Qt and QML. A second
+//! invocation activates the running window over D-Bus and switches to the requested page.
 
 mod app;
 mod model;

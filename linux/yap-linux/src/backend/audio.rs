@@ -132,9 +132,12 @@ impl Recording {
         if let Some(pid) = child.id() {
             unsafe { libc::kill(pid as i32, libc::SIGINT) };
         }
-        let out = child.wait_with_output().await?;
+        // PipeWire closes stdout once all PCM has been delivered. The child can be reaped
+        // in parallel with transcription, and only an empty clip needs its exit diagnostics.
+        let exit = tokio::spawn(child.wait_with_output());
         let pcm = reader.await?.context("reading audio from pw-record")?;
         if pcm.len() < MIN_PCM_BYTES {
+            let out = exit.await??;
             let err = String::from_utf8_lossy(&out.stderr);
             if !out.status.success() && !err.trim().is_empty() {
                 bail!("pw-record failed: {}", err.trim());
@@ -183,6 +186,10 @@ pub fn list_input_devices() -> Vec<AudioInputDevice> {
     }
     let text = String::from_utf8_lossy(&output.stdout);
     parse_pactl_sources(&text, default_source.as_deref())
+}
+
+pub fn prepare_recording() {
+    let _ = raw_flag();
 }
 
 fn parse_pactl_sources(output: &str, default_source: Option<&str>) -> Vec<AudioInputDevice> {

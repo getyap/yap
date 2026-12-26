@@ -79,8 +79,9 @@ CONFIG_NAMES = {
 }
 LOCAL_MODEL = "cohere-transcribe-2-nano"
 LOCAL_MODEL_FILES = (
-    "cohere-transcribe-2.0-nano/q8/cohere_encoder.mlmodelc",
-    "cohere-transcribe-2.0-nano/q8/cohere_decoder_cache_external_v3.mlmodelc",
+    "cohere-transcribe-2.0-nano/q8/cohere_encoder_v3.mlmodelc",
+    "cohere-transcribe-2.0-nano/q8/cohere_decoder_cache_external_v5_int8.mlmodelc",
+    "cohere-transcribe-2.0-nano/q8/cohere_cross_kv.mlmodelc",
     "cohere-transcribe-2.0-nano/q8/vocab.json",
 )
 

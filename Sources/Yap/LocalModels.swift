@@ -57,9 +57,10 @@ final class LocalModelManager: ObservableObject {
         refresh()
     }
 
-    /// Models whose files are on disk and ready to load.
-    var downloaded: Set<TranscriptionModelID> {
-        Set(status.compactMap { $0.value == .downloaded ? $0.key : nil })
+    /// Whether the model can be used now. Looks at the disk, but only for this model's files.
+    func isReady(_ id: TranscriptionModelID) -> Bool {
+        if case .downloading = status[id] { return false }
+        return Self.isOnDisk(id)
     }
 
     func status(of id: TranscriptionModelID) -> LocalModelStatus {
@@ -180,7 +181,7 @@ final class LocalModelManager: ObservableObject {
 
     /// Starts loading the model in the background so it is warm by the time recording ends.
     func prewarm(_ id: TranscriptionModelID) {
-        guard id.needsDownload, status(of: id) == .downloaded else { return }
+        guard id.needsDownload, isReady(id) else { return }
         let dir = Self.directory(for: id)
         Task { await engine.prewarm(id: id, directory: dir) }
     }
@@ -315,7 +316,9 @@ actor LocalAsrEngine {
     private var backend: LoadedBackend?
     private var loadingId: TranscriptionModelID?
     private var loadTask: Task<LoadedBackend, Error>?
-    private var idleTask: Task<Void, Never>?
+    private var idleTimer: Deadline?
+    /// Counts uses, so that a timer that was already firing when the next one began does nothing.
+    private var idleUse = 0
     private let idleUnloadDelay: TimeInterval
 
     init(idleUnloadDelay: TimeInterval) {
@@ -323,13 +326,13 @@ actor LocalAsrEngine {
     }
 
     func prewarm(id: TranscriptionModelID, directory: URL) async {
-        idleTask?.cancel()
+        cancelIdleUnload()
         _ = try? await load(id: id, directory: directory)
         scheduleIdleUnload()
     }
 
     func transcribe(id: TranscriptionModelID, samples: [Int16], directory: URL) async throws -> String {
-        idleTask?.cancel()
+        cancelIdleUnload()
         defer { scheduleIdleUnload() }
         let active = try await load(id: id, directory: directory)
 
@@ -365,8 +368,7 @@ actor LocalAsrEngine {
     }
 
     func unload() async {
-        idleTask?.cancel()
-        idleTask = nil
+        cancelIdleUnload()
         loadTask?.cancel()
         loadTask = nil
         loadingId = nil
@@ -449,16 +451,20 @@ actor LocalAsrEngine {
     }
 
     private func scheduleIdleUnload() {
-        idleTask?.cancel()
-        let delay = idleUnloadDelay
-        idleTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-            guard !Task.isCancelled else { return }
-            await self?.unloadIfIdle()
+        cancelIdleUnload()
+        idleTimer = Deadline(after: idleUnloadDelay) { [weak self, use = idleUse] in
+            Task { await self?.unload(ifUnusedSince: use) }
         }
     }
 
-    private func unloadIfIdle() async {
-        await unload()
+    private func cancelIdleUnload() {
+        idleTimer?.cancel()
+        idleTimer = nil
+        idleUse += 1
+    }
+
+    /// Unless a dictation got in between the timer and this.
+    private func unload(ifUnusedSince use: Int) async {
+        if use == idleUse { await unload() }
     }
 }

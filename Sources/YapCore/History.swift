@@ -5,12 +5,43 @@ import Foundation
 public struct HistoryEntry: Identifiable, Equatable, Hashable, Sendable {
     public let id: String
     public let text: String
-    public let audioURL: URL
+    private let audio: Audio
+
+    /// Listing History makes an entry for every file, but few recordings are ever played, so their URLs
+    /// are only made when asked for.
+    private enum Audio: Equatable, Sendable {
+        case url(URL)
+        case named(folder: URL, isM4A: Bool)
+    }
 
     public init(id: String, text: String, audioURL: URL) {
         self.id = id
         self.text = text
-        self.audioURL = audioURL
+        audio = .url(audioURL)
+    }
+
+    fileprivate init(id: String, text: String, folder: URL, isM4A: Bool) {
+        self.id = id
+        self.text = text
+        audio = .named(folder: folder, isM4A: isM4A)
+    }
+
+    public var audioURL: URL {
+        switch audio {
+        case .url(let url):
+            return url
+        case .named(let folder, let isM4A):
+            // `isDirectory: false` matters: without it Foundation stats the path to find out.
+            return folder.appendingPathComponent(isM4A ? "\(id).m4a" : "\(id).wav", isDirectory: false)
+        }
+    }
+
+    public static func == (a: HistoryEntry, b: HistoryEntry) -> Bool {
+        a.id == b.id && a.text == b.text && (a.audio == b.audio || a.audioURL == b.audioURL)
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(id)
     }
 
     /// `2026-10-06`
@@ -135,7 +166,7 @@ public enum HistoryStore {
     }
 
     private static func isValidID(_ bytes: UnsafeRawBufferPointer) -> Bool {
-        guard bytes.count >= 19 else { return false }
+        guard bytes.count >= 19, bytes.count <= EntryName.maximumLength else { return false }
         for i in 0..<19 {
             let c = bytes[i]
             switch i {
@@ -161,6 +192,10 @@ public enum HistoryStore {
         )
     }
 
+    /// One entry at a time. Encoding a long recording can outlast the short dictation after it, and the
+    /// note about the newest entry has to be right whichever of them is done first.
+    private static let saving = NSLock()
+
     /// Saves `<id>.m4a` (AAC compressed, falling back to `<id>.wav` if encoding fails) and `<id>.txt` atomically.
     @discardableResult
     public static func save(
@@ -169,8 +204,13 @@ public enum HistoryStore {
         in directory: URL = AppPaths.historyDir(),
         now: Date = Date()
     ) throws -> HistoryEntry {
+        saving.lock()
+        defer { saving.unlock() }
         let fm = FileManager.default
         try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        let folder = open(directory.path, O_RDONLY | O_CLOEXEC)
+        defer { if folder >= 0 { close(folder) } }
+        let newestBefore = LatestNote.read(folder)
         let base = makeID(for: now)
         var n = 1
         var id = base
@@ -197,6 +237,9 @@ public enum HistoryStore {
 
         try Data(text.utf8).write(to: tmpTxt, options: .atomic)
         try fm.moveItem(at: tmpTxt, to: txtURL)
+        if let newestBefore, let saved = EntryName(id: id) {
+            LatestNote.write(max(newestBefore, saved), folder)
+        }
         return HistoryEntry(id: id, text: text, audioURL: audioURL)
     }
 
@@ -315,21 +358,22 @@ public enum HistoryStore {
         return Date(timeIntervalSince1970: Double(info.st_mtimespec.tv_sec) + Double(info.st_mtimespec.tv_nsec) / 1e9)
     }
 
-    /// Reads only the single newest entry (scans filenames only, reading 1 `.txt` file instead of all).
-    /// Falls back to a full scan only if the newest `.txt` is unreadable or invalid UTF-8.
+    /// Reads only the single newest entry. Falls back to a full scan only if the newest `.txt` is
+    /// unreadable or invalid UTF-8.
     public static func latest(in directory: URL = AppPaths.historyDir()) -> HistoryEntry? {
         let fast: HistoryEntry? = withDirectory(directory) { dir, fd in
-            var newest: [UInt8] = []
-            forEachEntryFile(in: dir) { id, ext in
-                guard ext == .txt, newest.withUnsafeBytes({ $0.lexicographicallyPrecedes(id) }) else { return }
-                newest = Array(id)
+            if let name = LatestNote.read(fd), let entry = entry(name, isM4A: nil, in: directory, fd: fd) {
+                return entry
             }
-            guard !newest.isEmpty else { return nil }
-            let id = String(decoding: newest, as: UTF8.self)
-            var buffer = [UInt8](repeating: 0, count: readBufferSize)
-            guard let text = readText(id: id, directoryFD: fd, buffer: &buffer) else { return nil }
-            let hasM4A = faccessat(fd, "\(id).m4a", F_OK, 0) == 0
-            return HistoryEntry(id: id, text: text, audioURL: audioURL(id: id, isM4A: hasM4A, in: directory))
+            // From before the scan, so that a change during it counts as one.
+            let changed = LatestNote.modified(fd)
+            var newest: EntryName?
+            forEachEntryFile(in: dir) { name in
+                if name.isText, newest.map({ $0 < name }) ?? true { newest = name }
+            }
+            guard let newest, let entry = entry(newest, isM4A: nil, in: directory, fd: fd) else { return nil }
+            LatestNote.write(newest, fd, as: changed)
+            return entry
         }
         return fast ?? list(in: directory).first
     }
@@ -338,31 +382,28 @@ public enum HistoryStore {
     /// formats, so there are no per-entry `stat` calls; each entry costs one open/read/close.
     public static func list(in directory: URL = AppPaths.historyDir()) -> [HistoryEntry] {
         withDirectory(directory) { dir, fd in
-            var found: [String] = []
-            var audioIDs = Set<String>()
-            forEachEntryFile(in: dir) { id, ext in
-                switch ext {
-                case .txt: found.append(String(decoding: id, as: UTF8.self))
-                case .m4a: audioIDs.insert(String(decoding: id, as: UTF8.self))
-                }
+            var names: [EntryName] = []
+            forEachEntryFile(in: dir) { names.append($0) }
+            // Newest first, and an entry's recording right before its text.
+            names.sort(by: >)
+            var texts: [(name: EntryName, isM4A: Bool)] = []
+            texts.reserveCapacity(names.count / 2 + 1)
+            for (i, name) in names.enumerated() where name.isText {
+                texts.append((name, i > 0 && names[i - 1].isRecording(of: name)))
             }
-            let ids = found.sorted(by: >)
-            let m4aIDs = audioIDs
 
             // Opening files dominates the cost, so large histories are split across four threads
             // (more made it slower on an M4: the extra ones contend in the kernel).
-            let workers = ids.count >= 64 ? 4 : 1
-            return [HistoryEntry?](unsafeUninitializedCapacity: ids.count) { entries, initialized in
+            let workers = texts.count >= 64 ? 4 : 1
+            let all = texts
+            return [HistoryEntry?](unsafeUninitializedCapacity: all.count) { entries, initialized in
                 entries.initialize(repeating: nil)
-                initialized = ids.count
+                initialized = all.count
                 nonisolated(unsafe) let slots = entries
                 DispatchQueue.concurrentPerform(iterations: workers) { worker in
-                    var buffer = [UInt8](repeating: 0, count: readBufferSize)
-                    for index in stride(from: worker, to: ids.count, by: workers) {
-                        let id = ids[index]
-                        guard let text = readText(id: id, directoryFD: fd, buffer: &buffer) else { continue }
-                        let url = audioURL(id: id, isM4A: m4aIDs.contains(id), in: directory)
-                        slots[index] = HistoryEntry(id: id, text: text, audioURL: url)
+                    var buffer = ReadBuffer()
+                    for index in stride(from: worker, to: all.count, by: workers) {
+                        slots[index] = entry(all[index].name, isM4A: all[index].isM4A, in: directory, fd: fd, buffer: &buffer)
                     }
                 }
             }.compactMap { $0 }
@@ -371,8 +412,108 @@ public enum HistoryStore {
 
     // MARK: - Fast directory access
 
-    private enum EntryFile { case txt, m4a }
-    private static let readBufferSize = 64 * 1024
+    /// `<id>.txt` or `<id>.m4a` in 48 bytes that compare like the ID as text, without allocating.
+    private struct EntryName: Comparable {
+        /// Longer than any ID Yap makes: the time, a dash and a 64-bit number.
+        static let maximumLength = 47
+        private static let text: UInt8 = 1, recording: UInt8 = 2
+
+        /// The ID padded with zeros, then the kind of file.
+        private var words: (UInt64, UInt64, UInt64, UInt64, UInt64, UInt64) = (0, 0, 0, 0, 0, 0)
+
+        init(id: UnsafeRawBufferPointer, isText: Bool) {
+            withUnsafeMutableBytes(of: &words) {
+                $0.copyMemory(from: id)
+                $0[Self.maximumLength] = isText ? Self.text : Self.recording
+            }
+        }
+
+        init?(id: String) {
+            guard isValidID(id) else { return nil }
+            var id = id
+            self = id.withUTF8 { EntryName(id: UnsafeRawBufferPointer($0), isText: true) }
+        }
+
+        private var kind: UInt8 { withUnsafeBytes(of: words) { $0[Self.maximumLength] } }
+        var isText: Bool { kind == Self.text }
+
+        func isRecording(of text: EntryName) -> Bool {
+            var twin = text
+            withUnsafeMutableBytes(of: &twin.words) { $0[Self.maximumLength] = Self.recording }
+            return self == twin
+        }
+
+        /// The ID followed by zeros.
+        func withBytes<T>(_ body: (UnsafeRawBufferPointer) -> T) -> T {
+            var bytes = words
+            return withUnsafeMutableBytes(of: &bytes) {
+                $0[Self.maximumLength] = 0
+                return body(UnsafeRawBufferPointer($0))
+            }
+        }
+
+        var id: String {
+            withBytes { bytes in String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self) }
+        }
+
+        static func == (a: EntryName, b: EntryName) -> Bool {
+            a.words.0 == b.words.0 && a.words.1 == b.words.1 && a.words.2 == b.words.2
+                && a.words.3 == b.words.3 && a.words.4 == b.words.4 && a.words.5 == b.words.5
+        }
+
+        static func < (a: EntryName, b: EntryName) -> Bool {
+            if a.words.0 != b.words.0 { return a.words.0.bigEndian < b.words.0.bigEndian }
+            if a.words.1 != b.words.1 { return a.words.1.bigEndian < b.words.1.bigEndian }
+            if a.words.2 != b.words.2 { return a.words.2.bigEndian < b.words.2.bigEndian }
+            if a.words.3 != b.words.3 { return a.words.3.bigEndian < b.words.3.bigEndian }
+            if a.words.4 != b.words.4 { return a.words.4.bigEndian < b.words.4.bigEndian }
+            return a.words.5.bigEndian < b.words.5.bigEndian
+        }
+    }
+
+    /// Which entry is the newest, kept as an extended attribute of the folder, so that finding it at launch
+    /// doesn't take a scan of every name. It holds the folder's modification time too, and counts only
+    /// while that is still the same: any file added, removed or renamed since then changes it. Yap carries
+    /// it over when it saves an entry.
+    private enum LatestNote {
+        private static let attribute = "io.github.mohiwalla.yap.latest"
+
+        private struct Note {
+            var modified: Modified
+            var name: EntryName
+        }
+
+        struct Modified: Equatable {
+            var seconds: Int
+            var nanoseconds: Int
+        }
+
+        static func modified(_ fd: Int32) -> Modified? {
+            var folder = stat()
+            guard fstat(fd, &folder) == 0 else { return nil }
+            return Modified(seconds: folder.st_mtimespec.tv_sec, nanoseconds: folder.st_mtimespec.tv_nsec)
+        }
+
+        static func read(_ fd: Int32) -> EntryName? {
+            withUnsafeTemporaryAllocation(of: Note.self, capacity: 1) { note in
+                let size = MemoryLayout<Note>.size
+                guard fgetxattr(fd, attribute, note.baseAddress!, size, 0, 0) == size, note[0].modified == modified(fd),
+                      note[0].name.isText, isValidID(note[0].name.id)
+                else { return nil }
+                return note[0].name
+            }
+        }
+
+        static func write(_ name: EntryName, _ fd: Int32) {
+            write(name, fd, as: modified(fd))
+        }
+
+        static func write(_ name: EntryName, _ fd: Int32, as modified: Modified?) {
+            guard let modified else { return }
+            var note = Note(modified: modified, name: name)
+            _ = fsetxattr(fd, attribute, &note, MemoryLayout<Note>.size, 0, 0)
+        }
+    }
 
     private static func withDirectory<T>(_ directory: URL, _ body: (UnsafeMutablePointer<DIR>, Int32) -> T?) -> T? {
         guard let dir = opendir(directory.path) else { return nil }
@@ -381,54 +522,68 @@ public enum HistoryStore {
     }
 
     /// Visits every valid `<id>.txt` / `<id>.m4a` name without allocating for the rest.
-    private static func forEachEntryFile(
-        in dir: UnsafeMutablePointer<DIR>,
-        _ body: (_ id: UnsafeRawBufferPointer, _ ext: EntryFile) -> Void
-    ) {
+    private static func forEachEntryFile(in dir: UnsafeMutablePointer<DIR>, _ body: (EntryName) -> Void) {
         let nameOffset = MemoryLayout<dirent>.offset(of: \dirent.d_name)!
+        let txt = UInt32(littleEndianBytes: ".txt"), m4a = UInt32(littleEndianBytes: ".m4a")
         while let entry = readdir(dir) {
             let count = Int(entry.pointee.d_namlen)
             guard count >= 23 else { continue }
             let name = UnsafeRawBufferPointer(start: UnsafeRawPointer(entry) + nameOffset, count: count)
-            let suffix = name[(count - 4)...]
-            let ext: EntryFile
-            if suffix.elementsEqual(".txt".utf8) {
-                ext = .txt
-            } else if suffix.elementsEqual(".m4a".utf8) {
-                ext = .m4a
-            } else {
-                continue
-            }
+            let ext = name.loadUnaligned(fromByteOffset: count - 4, as: UInt32.self)
+            guard ext == txt || ext == m4a else { continue }
             let id = UnsafeRawBufferPointer(rebasing: name[..<(count - 4)])
-            if isValidID(id) { body(id, ext) }
+            if isValidID(id) { body(EntryName(id: id, isText: ext == txt)) }
         }
     }
 
-    /// `isDirectory: false` matters: without it Foundation stats the path to find out.
-    private static func audioURL(id: String, isM4A: Bool, in directory: URL) -> URL {
-        directory.appendingPathComponent(isM4A ? "\(id).m4a" : "\(id).wav", isDirectory: false)
+    private struct ReadBuffer {
+        var bytes = [UInt8](unsafeUninitializedCapacity: 64 * 1024) { $1 = $0.count }
     }
 
-    /// Reads `<id>.txt`, or nil if it is missing, unreadable, or not valid UTF-8.
-    private static func readText(id: String, directoryFD: Int32, buffer: inout [UInt8]) -> String? {
-        let fd = openat(directoryFD, "\(id).txt", O_RDONLY | O_CLOEXEC)
+    /// The entry, or nil if its text is missing, unreadable, or not valid UTF-8.
+    private static func entry(
+        _ name: EntryName, isM4A: Bool?, in directory: URL, fd: Int32, buffer: inout ReadBuffer
+    ) -> HistoryEntry? {
+        guard let text = readText(name, directoryFD: fd, buffer: &buffer.bytes) else { return nil }
+        let id = name.id
+        return HistoryEntry(id: id, text: text, folder: directory, isM4A: isM4A ?? (faccessat(fd, "\(id).m4a", F_OK, 0) == 0))
+    }
+
+    private static func entry(_ name: EntryName, isM4A: Bool?, in directory: URL, fd: Int32) -> HistoryEntry? {
+        var buffer = ReadBuffer()
+        return entry(name, isM4A: isM4A, in: directory, fd: fd, buffer: &buffer)
+    }
+
+    private static func readText(_ name: EntryName, directoryFD: Int32, buffer: inout [UInt8]) -> String? {
+        let fd = name.withBytes { id in
+            withUnsafeTemporaryAllocation(byteCount: EntryName.maximumLength + 5, alignment: 1) { path in
+                let length = id.firstIndex(of: 0) ?? id.count
+                path.copyMemory(from: UnsafeRawBufferPointer(rebasing: id[..<length]))
+                for (i, byte) in ".txt\0".utf8.enumerated() { path[length + i] = byte }
+                return openat(directoryFD, path.baseAddress!.assumingMemoryBound(to: CChar.self), O_RDONLY | O_CLOEXEC)
+            }
+        }
         guard fd >= 0 else { return nil }
         defer { close(fd) }
         var length = 0
         while true {
-            if length == buffer.count {
-                buffer.append(contentsOf: repeatElement(0, count: buffer.count))
-            }
             let capacity = buffer.count - length
             let n = buffer.withUnsafeMutableBytes { read(fd, $0.baseAddress! + length, capacity) }
             if n < 0 {
                 if errno == EINTR { continue }
                 return nil
             }
-            if n == 0 { break }
             length += n
+            // A file gives less than asked for only at its end, so there's no need to ask again.
+            if n < capacity { break }
+            buffer.append(contentsOf: repeatElement(0, count: buffer.count))
         }
-        return buffer.withUnsafeBytes { String(bytes: $0[..<length], encoding: .utf8) }
+        return buffer.withUnsafeBytes { all in
+            let text = UnsafeRawBufferPointer(rebasing: all[..<length])
+            // Nearly every transcript, and `String(bytes:encoding:)` takes the long way for it.
+            if text.allSatisfy({ $0 < 0x80 }) { return String(decoding: text, as: UTF8.self) }
+            return String(bytes: text, encoding: .utf8)
+        }
     }
 
     public static func delete(id: String, in directory: URL = AppPaths.historyDir()) throws {
@@ -439,5 +594,12 @@ public enum HistoryStore {
         try fm.removeItem(at: directory.appendingPathComponent("\(id).txt"))
         try? fm.removeItem(at: directory.appendingPathComponent("\(id).m4a"))
         try? fm.removeItem(at: directory.appendingPathComponent("\(id).wav"))
+    }
+}
+
+private extension UInt32 {
+    /// Four characters as they lie in memory on a little-endian Mac, for comparing file extensions at once.
+    init(littleEndianBytes text: StaticString) {
+        self = UnsafeRawPointer(text.utf8Start).loadUnaligned(as: UInt32.self)
     }
 }

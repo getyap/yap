@@ -153,23 +153,36 @@ public final class CleanupTagger {
         }.joined(separator: "\n")
     }
 
-    private func extractHead(_ output: MLFeatureProvider, name: String, seqLen: Int, width: Int) throws -> MLMultiArray {
-        guard let arr = output.featureValue(for: name)?.multiArrayValue,
-              arr.shape == [1, NSNumber(value: seqLen), NSNumber(value: width)] else {
+    /// The model's `width` numbers for each position. Read from memory, because `MLMultiArray` boxes every
+    /// number it hands out, and there are 158 for each word: that took as long as running the model.
+    private func rows(of name: String, in output: MLFeatureProvider, seqLen: Int, width: Int, at positions: [Int]) throws -> [[Float]] {
+        guard let array = output.featureValue(for: name)?.multiArrayValue,
+              array.shape == [1, NSNumber(value: seqLen), NSNumber(value: width)] else {
             throw CleanupError.invalidPrediction
         }
-        return arr
-    }
-
-    private func readRow(_ arr: MLMultiArray, pos: Int, width: Int) throws -> [Float] {
-        var row = Array(repeating: Float(0), count: width)
-        let p = NSNumber(value: pos)
-        for k in 0..<width {
-            let v = arr[[0, p, NSNumber(value: k)]].floatValue
-            guard v.isFinite else { throw CleanupError.invalidPrediction }
-            row[k] = v
+        let rowStride = array.strides[1].intValue, step = array.strides[2].intValue
+        func read<Number: BinaryFloatingPoint>(_ numbers: UnsafeBufferPointer<Number>) throws -> [[Float]] {
+            try positions.map { position in
+                let row = (0..<width).map { Float(numbers[position * rowStride + $0 * step]) }
+                guard row.allSatisfy(\.isFinite) else { throw CleanupError.invalidPrediction }
+                return row
+            }
         }
-        return row
+        if array.dataType == .float32 {
+            return try array.withUnsafeBufferPointer(ofType: Float.self, read)
+        }
+        #if arch(arm64)
+        if #available(macOS 15, *), array.dataType == .float16 {
+            return try array.withUnsafeBufferPointer(ofType: Float16.self, read)
+        }
+        #endif
+        return try positions.map { position in
+            try (0..<width).map { index in
+                let value = array[[0, NSNumber(value: position), NSNumber(value: index)]].floatValue
+                guard value.isFinite else { throw CleanupError.invalidPrediction }
+                return value
+            }
+        }
     }
 
     private func predict(_ ids: [Int], positions: [Int]) throws -> [CleanupLogits] {
@@ -177,27 +190,23 @@ public final class CleanupTagger {
         let shape: [NSNumber] = [1, NSNumber(value: seqLen)]
         let tokens = try MLMultiArray(shape: shape, dataType: .int32)
         let mask = try MLMultiArray(shape: shape, dataType: .int32)
-        for (i, id) in ids.enumerated() {
-            tokens[i] = NSNumber(value: id)
-            mask[i] = 1
+        tokens.withUnsafeMutableBufferPointer(ofType: Int32.self) { numbers, _ in
+            for (i, id) in ids.enumerated() { numbers[i] = Int32(id) }
+        }
+        mask.withUnsafeMutableBufferPointer(ofType: Int32.self) { numbers, _ in
+            for i in ids.indices { numbers[i] = 1 }
         }
         let input = try MLDictionaryFeatureProvider(dictionary: ["input_ids": tokens, "attention_mask": mask])
         let output = try model.prediction(from: input)
 
-        let actionArr = try extractHead(output, name: "action_logits", seqLen: seqLen, width: 15)
-        let leftArr = try extractHead(output, name: "left_punct_proj", seqLen: seqLen, width: 64)
-        let rightArr = try extractHead(output, name: "right_punct_proj", seqLen: seqLen, width: 64)
-        let caseArr = try extractHead(output, name: "case_logits", seqLen: seqLen, width: 4)
-        let spanArr = try extractHead(output, name: "span_logits", seqLen: seqLen, width: 11)
-
-        return try positions.map { pos in
-            CleanupLogits(
-                action: try readRow(actionArr, pos: pos, width: 15),
-                left: try readRow(leftArr, pos: pos, width: 64),
-                right: try readRow(rightArr, pos: pos, width: 64),
-                caseLogits: try readRow(caseArr, pos: pos, width: 4),
-                span: try readRow(spanArr, pos: pos, width: 11)
-            )
+        func rows(_ name: String, _ width: Int) throws -> [[Float]] {
+            try self.rows(of: name, in: output, seqLen: seqLen, width: width, at: positions)
+        }
+        let action = try rows("action_logits", 15)
+        let left = try rows("left_punct_proj", 64), right = try rows("right_punct_proj", 64)
+        let caseLogits = try rows("case_logits", 4), span = try rows("span_logits", 11)
+        return positions.indices.map {
+            CleanupLogits(action: action[$0], left: left[$0], right: right[$0], caseLogits: caseLogits[$0], span: span[$0])
         }
     }
 }

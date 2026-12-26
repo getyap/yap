@@ -4,8 +4,8 @@ import CoreAudio
 import YapCore
 import Foundation
 
-/// Records 16 kHz mono signed 16-bit PCM from the default input device via AVAudioEngine,
-/// streaming chunks as they arrive and reporting live RMS loudness for the HUD bars.
+/// Records 16 kHz mono signed 16-bit PCM from a microphone, passing it on as it arrives and keeping
+/// track of its loudness for the HUD bars.
 final class AudioRecorder: @unchecked Sendable {
     enum RecorderError: LocalizedError {
         case microphonePermissionDenied
@@ -29,8 +29,14 @@ final class AudioRecorder: @unchecked Sendable {
 
     private static let minSamples = 512 // ~32 ms at 16 kHz
     /// One minute (1.9 MB of address space, resident only as it fills), so typical dictations never
-    /// regrow and copy the buffer inside the audio callback.
+    /// regrow and copy the buffer.
     private static let reservedSamples = 16_000 * 60
+    /// 20 ms: how much audio each loudness reading covers.
+    private static let meterSamples = 320
+    /// 100 ms: what is passed on at a time. The last piece can be shorter.
+    private static let chunkSamples = 1_600
+    /// A working microphone that is read directly delivers within a few hundredths of a second.
+    private static let firstAudioTimeout: DispatchTimeInterval = .milliseconds(400)
 
     static let hardwareQueue: OperationQueue = {
         let queue = OperationQueue()
@@ -40,15 +46,32 @@ final class AudioRecorder: @unchecked Sendable {
         return queue
     }()
 
-    private lazy var engine = AVAudioEngine()
-    private lazy var inputNode = engine.inputNode
-    private let lock = NSLock()
-    private var samples: [Int16] = []
-    private var isStopped = false
-    /// Set when `YAP_TEST_AUDIO_WAV` replaces the microphone; left once the whole file is fed.
-    private var injectedFeed: DispatchGroup?
+    private enum Source {
+        case device(DeviceInput)
+        case engine(AVAudioEngine)
+        /// `YAP_TEST_AUDIO_WAV` in place of the microphone; left once the whole file is fed.
+        case injected(DispatchGroup)
+    }
 
-    private init() {}
+    private let onChunk: (@Sendable (Data) -> Void)?
+
+    /// Guards everything below. Real-time threads never take it.
+    private let lock = NSLock()
+    /// Opened and replaced on `hardwareQueue`, except for injected audio.
+    private var source: Source?
+    private var samples: [Int16] = []
+    private var passedOn = 0
+    private var metered = 0
+    private var loudness: Float = 0
+    private var isStopped = false
+
+    private init(onChunk: (@Sendable (Data) -> Void)?) {
+        self.onChunk = onChunk
+    }
+
+    static var isAuthorized: Bool {
+        AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+    }
 
     static func checkPermission() async -> Bool {
         if TestFaults.trips(.permissionDenied) { return false }
@@ -65,23 +88,81 @@ final class AudioRecorder: @unchecked Sendable {
         }
     }
 
+    /// Loudness of the latest audio, from 0 to 1.
+    var level: Float {
+        lock.lock()
+        defer { lock.unlock() }
+        return loudness
+    }
+
+    /// - Parameter device: a specific microphone, or `nil` for the system's. Naming one avoids opening
+    ///   the output device too, which would switch Bluetooth headphones from stereo to their call profile.
     static func start(
-        deviceID: AudioDeviceID? = nil,
+        device: AudioInputDevice? = nil,
         cancelled: () -> Bool,
-        onChunk: (@Sendable (Data) -> Void)?,
-        onLevel: @escaping @Sendable (Float) -> Void
+        onChunk: (@Sendable (Data) -> Void)?
     ) throws -> AudioRecorder {
         if TestFaults.trips(.micStall) {
             while !cancelled() { usleep(5_000) }
             throw CancellationError()
         }
+        let recorder = AudioRecorder(onChunk: onChunk)
         if let wav = TestAudio.wavPath {
-            return try startInjected(TestAudio.loadWAV(at: wav), onChunk: onChunk, onLevel: onLevel)
+            recorder.startInjected(try TestAudio.loadWAV(at: wav))
+            return recorder
         }
-
-        let recorder = AudioRecorder()
         recorder.samples.reserveCapacity(reservedSamples)
-        let inputNode = recorder.inputNode
+        guard !cancelled() else { throw CancellationError() }
+
+        if let device, device.transport.opensPredictably {
+            do {
+                try recorder.startDevice(device.deviceID)
+                return recorder
+            } catch {
+                fputs("yap: couldn't read \(device.name) directly (\(error)), using AVAudioEngine\n", stderr)
+                guard !cancelled() else { throw CancellationError() }
+            }
+        }
+        try recorder.startEngine(deviceID: device?.deviceID, cancelled: cancelled)
+        return recorder
+    }
+
+    private func startDevice(_ deviceID: AudioDeviceID) throws {
+        let input = try DeviceInput(device: deviceID) { [weak self] in self?.append($0) }
+        try input.start()
+        use(.device(input))
+        // A device can open and then stay silent. Rather than record nothing, open it the other way.
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + Self.firstAudioTimeout) { [weak self] in
+            Self.hardwareQueue.addOperation { [weak self] in
+                guard let self, !self.hasStopped, !input.hasDelivered else { return }
+                fputs("yap: the microphone opened but delivered nothing, using AVAudioEngine\n", stderr)
+                input.close()
+                try? self.startEngine(deviceID: deviceID, cancelled: { false })
+            }
+        }
+    }
+
+    private var hasStopped: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return isStopped
+    }
+
+    private func use(_ next: Source?) {
+        lock.lock()
+        defer { lock.unlock() }
+        source = next
+    }
+
+    private var current: Source? {
+        lock.lock()
+        defer { lock.unlock() }
+        return source
+    }
+
+    private func startEngine(deviceID: AudioDeviceID?, cancelled: () -> Bool) throws {
+        let engine = AVAudioEngine()
+        let inputNode = engine.inputNode
         guard !cancelled() else { throw CancellationError() }
 
         // Pin a specific CoreAudio input device if requested (avoids switching Bluetooth headphones to HFP).
@@ -124,16 +205,16 @@ final class AudioRecorder: @unchecked Sendable {
             throw RecorderError.converterFailed
         }
 
-        // Request ~20ms buffers at the native input rate for responsive HUD bars.
-        let bufferFrames = AVAudioFrameCount(max(256, Int(inputFormat.sampleRate * 0.02)))
+        // The smallest that macOS supports for a tap.
+        let bufferFrames = AVAudioFrameCount(inputFormat.sampleRate * 0.1)
         let ratio = targetFormat.sampleRate / inputFormat.sampleRate
         var scratchBuffer = AVAudioPCMBuffer(
             pcmFormat: targetFormat,
             frameCapacity: AVAudioFrameCount(ceil(Double(bufferFrames) * ratio)) + 128
         )
 
-        inputNode.installTap(onBus: 0, bufferSize: bufferFrames, format: inputFormat) { [weak recorder] buffer, _ in
-            guard let recorder else { return }
+        inputNode.installTap(onBus: 0, bufferSize: bufferFrames, format: inputFormat) { [weak self] buffer, _ in
+            guard let self else { return }
             let needed = AVAudioFrameCount(ceil(Double(buffer.frameLength) * ratio)) + 64
             if scratchBuffer == nil || scratchBuffer!.frameCapacity < needed {
                 scratchBuffer = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: needed)
@@ -155,75 +236,92 @@ final class AudioRecorder: @unchecked Sendable {
             guard status != .error, error == nil, outBuffer.frameLength > 0,
                   let channelData = outBuffer.int16ChannelData
             else { return }
-
-            let count = Int(outBuffer.frameLength)
-            let bufPtr = UnsafeBufferPointer(start: channelData[0], count: count)
-
-            recorder.lock.lock()
-            let stopped = recorder.isStopped
-            if !stopped {
-                recorder.samples.append(contentsOf: bufPtr)
-            }
-            recorder.lock.unlock()
-
-            if !stopped {
-                onLevel(AudioUtils.level(samples: bufPtr))
-                onChunk?(AudioUtils.toLittleEndianBytes(bufPtr))
-            }
+            self.append(UnsafeBufferPointer(start: channelData[0], count: Int(outBuffer.frameLength)))
         }
 
-        recorder.engine.prepare()
+        engine.prepare()
         guard !cancelled() else { throw CancellationError() }
-        try recorder.engine.start()
-        return recorder
+        try engine.start()
+        use(.engine(engine))
     }
 
-    /// Feeds `source` through the same buffer and callbacks as the microphone tap, without opening
-    /// audio hardware. Runs faster than real time; `stop()` waits so every run records every sample.
-    private static func startInjected(
-        _ source: [Int16],
-        onChunk: (@Sendable (Data) -> Void)?,
-        onLevel: @escaping @Sendable (Float) -> Void
-    ) -> AudioRecorder {
-        let recorder = AudioRecorder()
+    /// Feeds `audio` through the same buffer and callbacks as the microphone, without opening audio
+    /// hardware. Runs faster than real time; `stop()` waits so every run records every sample.
+    private func startInjected(_ audio: [Int16]) {
         let feed = DispatchGroup()
-        recorder.injectedFeed = feed
-        let end = TestFaults.trips(.micDisconnect) ? source.count / 2 : source.count
-        DispatchQueue.global(qos: .userInitiated).async(group: feed) {
-            let frame = 320 // 20 ms, like the microphone tap
-            for start in stride(from: 0, to: end, by: frame) {
-                let chunk = Array(source[start..<min(start + frame, end)])
-                recorder.lock.lock()
-                let stopped = recorder.isStopped
-                if !stopped { recorder.samples.append(contentsOf: chunk) }
-                recorder.lock.unlock()
-                if stopped { return }
-                onLevel(AudioUtils.level(samples: chunk))
-                onChunk?(AudioUtils.toLittleEndianBytes(chunk))
+        use(.injected(feed))
+        let end = TestFaults.trips(.micDisconnect) ? audio.count / 2 : audio.count
+        DispatchQueue.global(qos: .userInitiated).async(group: feed) { [self] in
+            audio.withUnsafeBufferPointer { all in
+                let frame = 160 // 10 ms, like a microphone
+                for start in stride(from: 0, to: end, by: frame) {
+                    append(UnsafeBufferPointer(rebasing: all[start..<min(start + frame, end)]))
+                }
             }
         }
-        return recorder
+    }
+
+    /// One caller at a time, in order.
+    private func append(_ new: UnsafeBufferPointer<Int16>) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !isStopped else { return }
+        samples.append(contentsOf: new)
+        if samples.count - metered >= Self.meterSamples {
+            loudness = samples.withUnsafeBufferPointer { AudioUtils.level(samples: UnsafeBufferPointer(rebasing: $0[metered...])) }
+            metered = samples.count
+        }
+        if samples.count - passedOn >= Self.chunkSamples { passOnRest() }
+    }
+
+    /// From the recording itself, under its lock, so what is uploaded can't differ from what is kept.
+    private func passOnRest() {
+        guard let onChunk, passedOn < samples.count else { return }
+        samples.withUnsafeBufferPointer { onChunk(AudioUtils.toLittleEndianBytes(UnsafeBufferPointer(rebasing: $0[passedOn...]))) }
+        passedOn = samples.count
     }
 
     func stop() throws -> [Int16] {
-        injectedFeed?.wait()
+        switch current {
+        case .injected(let feed): feed.wait()
+        case .device(let input): input.finish()
+        case .engine, nil: break
+        }
         lock.lock()
         isStopped = true
+        passOnRest()
         let collected = samples
-        samples.removeAll(keepingCapacity: false)
+        samples = []
         lock.unlock()
 
-        // Close the tap before the next open, without waiting on hardware from AppKit.
-        if injectedFeed == nil {
-            Self.hardwareQueue.addOperation { [self] in
-                inputNode.removeTap(onBus: 0)
+        // Close the microphone before the next one opens, without waiting on hardware from AppKit.
+        Self.hardwareQueue.addOperation { [self] in
+            switch current {
+            case .device(let input):
+                input.close()
+            case .engine(let engine):
+                engine.inputNode.removeTap(onBus: 0)
                 engine.stop()
+            case .injected, nil:
+                break
             }
+            use(nil)
         }
 
         guard collected.count >= Self.minSamples else {
             throw RecorderError.recordingEmpty
         }
         return collected
+    }
+}
+
+extension AudioInputDevice.Transport {
+    /// Bluetooth microphones take a second or two to open and change their format on the way, and other
+    /// kinds, such as an iPhone, can too. `AVAudioEngine` deals with that.
+    var opensPredictably: Bool {
+        switch self {
+        case .builtIn, .usb, .virtual: return true
+        case .bluetooth, .other: return false
+        }
     }
 }

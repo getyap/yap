@@ -26,6 +26,8 @@ let package = Package(
                 .product(name: "FluidAudio", package: "FluidAudio")
             ],
             path: "Sources/Yap",
+            // The 1024 px original of AppIcon.icns, also used by the other platforms. The app draws logo.png.
+            exclude: ["Resources/icon.png"],
             resources: [
                 .process("Resources")
             ],
@@ -34,7 +36,9 @@ let package = Package(
                 .linkedFramework("AVFoundation"),
                 .linkedFramework("Carbon"),
                 .linkedFramework("ApplicationServices"),
-                .linkedFramework("ServiceManagement")
+                .linkedFramework("ServiceManagement"),
+                // Nothing loads symbols from an app, and the table of their names was 0.7 MB.
+                .unsafeFlags(["-Xlinker", "-no_exported_symbols"])
             ]
         ),
         .executableTarget(

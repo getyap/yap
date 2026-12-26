@@ -26,8 +26,13 @@ rm -rf "$APP_DIR"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 
 cp "$BIN_PATH" "$APP_DIR/Contents/MacOS/$BIN_NAME"
-# Drop local symbols (~40% of the binary once FluidAudio is linked); crash logs keep global symbols.
+# Drop the symbols (half of the binary once FluidAudio is linked). The dSYM beside the app names every
+# function in a crash log: atos -o dist/yap.dSYM -l <load address> <address>
 strip -x "$APP_DIR/Contents/MacOS/$BIN_NAME"
+if [[ -d "$BIN_PATH.dSYM" ]]; then
+  rm -rf "$ROOT/dist/$BIN_NAME.dSYM"
+  cp -R "$BIN_PATH.dSYM" "$ROOT/dist/$BIN_NAME.dSYM"
+fi
 # Stamp the real macOS SDK version into LC_BUILD_VERSION so macOS 26+ enables Liquid Glass UI
 # instead of falling back to legacy macOS 14 compatibility chrome.
 if command -v vtool >/dev/null 2>&1; then
@@ -39,14 +44,8 @@ if [[ -d "$BUNDLE_RES" ]]; then
   cp -R "$BUNDLE_RES" "$APP_DIR/Contents/Resources/"
 fi
 
-# Copy app icon and menu bar template icon directly into Contents/Resources so Bundle.main finds them cleanly.
 ICON_SRC="$ROOT/Sources/Yap/Resources/icon.png"
-MENUBAR_ICON_SRC="$ROOT/Sources/Yap/Resources/menubar-icon.png"
-if [[ -f "$MENUBAR_ICON_SRC" ]]; then
-  cp "$MENUBAR_ICON_SRC" "$APP_DIR/Contents/Resources/menubar-icon.png"
-fi
 if [[ -f "$ICON_SRC" ]]; then
-  cp "$ICON_SRC" "$APP_DIR/Contents/Resources/icon.png"
   ICONSET="$(mktemp -d)/AppIcon.iconset"
   mkdir -p "$ICONSET"
   for size in 16 32 128 256 512; do
@@ -87,6 +86,12 @@ cat > "$APP_DIR/Contents/Info.plist" <<EOF
   <string>14.0</string>
   <key>LSUIElement</key>
   <true/>
+  <key>LSEnvironment</key>
+  <dict>
+    <!-- Has the allocator return freed memory; see useSpaceEfficientHeap in main.swift. -->
+    <key>MallocSpaceEfficient</key>
+    <string>1</string>
+  </dict>
   <key>NSMicrophoneUsageDescription</key>
   <string>Yap records audio from your microphone while you hold the dictation shortcut.</string>
   <key>NSSpeechRecognitionUsageDescription</key>

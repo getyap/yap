@@ -14,7 +14,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
-use tokio::runtime::Runtime;
+use tokio::runtime::Handle;
 use tokio::sync::oneshot;
 use windows::Win32::Foundation::{CloseHandle, BOOL, FILETIME, HANDLE};
 use windows::Win32::System::Threading::{
@@ -39,7 +39,7 @@ pub fn failure(message: impl std::fmt::Display) -> Value {
 }
 
 /// Starts listening if a control pipe is configured.
-pub fn start(rt: &Runtime, dispatcher: AppDispatcher) {
+pub fn start(rt: &Handle, dispatcher: AppDispatcher) {
     let Some(pipe) = paths::instance().control_pipe.clone() else {
         return;
     };

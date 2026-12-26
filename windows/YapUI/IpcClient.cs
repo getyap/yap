@@ -128,6 +128,7 @@ public sealed class IpcClient : IDisposable
             switch (msg?.Type)
             {
                 case "state":
+                    msg.ReuseHistoryFrom(LatestState);
                     LatestState = msg;
                     HasReceivedState = true;
                     StateReceived?.Invoke(msg);

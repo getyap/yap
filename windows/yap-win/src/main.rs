@@ -77,13 +77,6 @@ fn main() {
         std::process::exit(test_control::run_client(command));
     }
 
-    log::init();
-    yap_log!(
-        "yap v{} starting (pid={}, log={})",
-        updater::CURRENT_VERSION,
-        std::process::id(),
-        log::log_path().display()
-    );
     if let Err(err) = run_windows(&args) {
         yap_log!("fatal error: {err}");
     }
@@ -93,7 +86,6 @@ fn main() {
 fn run_windows(args: &[String]) -> std::result::Result<(), String> {
     use std::cell::RefCell;
     use std::sync::mpsc;
-    use std::sync::Arc;
 
     use windows::core::{w, HSTRING};
     use windows::Win32::Foundation::{
@@ -102,9 +94,6 @@ fn run_windows(args: &[String]) -> std::result::Result<(), String> {
     use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::System::Threading::CreateMutexW;
-    use windows::Win32::UI::Controls::{
-        InitCommonControlsEx, ICC_STANDARD_CLASSES, ICC_TAB_CLASSES, INITCOMMONCONTROLSEX,
-    };
     use windows::Win32::UI::HiDpi::{
         SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
     };
@@ -115,7 +104,8 @@ fn run_windows(args: &[String]) -> std::result::Result<(), String> {
     use yap_core::shortcut::YapEvent;
 
     use crate::app_state::{
-        AppController, AppDispatcher, AppMsg, WM_APP_OPEN_WINDOW, WM_APP_TOGGLE, WM_APP_WAKE,
+        AppController, AppDispatcher, AppMsg, WM_APP_OPEN_WINDOW, WM_APP_PREPARE_TRAY,
+        WM_APP_TOGGLE, WM_APP_WAKE,
     };
 
 
@@ -156,6 +146,14 @@ fn run_windows(args: &[String]) -> std::result::Result<(), String> {
                 });
                 LRESULT(0)
             }
+            WM_APP_PREPARE_TRAY => {
+                APP_STATE.with(|cell| {
+                    if let Some((app, _)) = cell.borrow_mut().as_mut() {
+                        app.prepare_tray_menu();
+                    }
+                });
+                LRESULT(0)
+            }
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),
         }
     }
@@ -190,17 +188,20 @@ fn run_windows(args: &[String]) -> std::result::Result<(), String> {
         return Ok(());
     }
 
+    // Secondary launcher processes only signal the existing instance.
+    log::init();
+    yap_log!(
+        "yap v{} starting (pid={}, log={})",
+        updater::CURRENT_VERSION,
+        std::process::id(),
+        log::log_path().display()
+    );
     test_seams::init();
 
-    // 2. Per-Monitor V2 DPI awareness, COM, Common Controls.
+    // 2. Per-Monitor V2 DPI awareness and COM.
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        let icc = INITCOMMONCONTROLSEX {
-            dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
-            dwICC: ICC_STANDARD_CLASSES | ICC_TAB_CLASSES,
-        };
-        let _ = InitCommonControlsEx(&icc);
     }
 
     // 3. Create hidden coordinator message window.
@@ -232,18 +233,39 @@ fn run_windows(args: &[String]) -> std::result::Result<(), String> {
         .map_err(|e| format!("CreateWindowExW coordinator: {e}"))?
     };
 
-    // 4. Start Tokio runtime and AppController.
-    let rt = Arc::new(
-        tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .worker_threads(2)
-            .build()
-            .map_err(|e| format!("tokio runtime: {e}"))?,
-    );
+    // 4. Start a single-thread Tokio runtime on one background thread to keep idle threads minimal.
+    let (rt_handle_tx, rt_handle_rx) =
+        mpsc::sync_channel::<std::result::Result<tokio::runtime::Handle, String>>(1);
+    let (rt_stop_tx, rt_stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let rt_thread = std::thread::Builder::new()
+        .name("yap-async".to_string())
+        .spawn(move || {
+            let rt = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => rt,
+                Err(err) => {
+                    let _ = rt_handle_tx.send(Err(format!("tokio runtime: {err}")));
+                    return;
+                }
+            };
+            let _ = rt_handle_tx.send(Ok(rt.handle().clone()));
+            rt.block_on(async move {
+                let _ = rt_stop_rx.await;
+            });
+            // Dropping the runtime would wait for a model that is still loading or transcribing,
+            // and keep an update from replacing yap.exe. The limit leaves time to save a dictation.
+            rt.shutdown_timeout(std::time::Duration::from_secs(3));
+        })
+        .map_err(|e| format!("tokio thread: {e}"))?;
+    let rt = rt_handle_rx
+        .recv()
+        .map_err(|_| "tokio thread exited during startup".to_string())??;
 
     let (tx, rx) = mpsc::channel();
     let dispatcher = AppDispatcher::new(tx, coord_hwnd);
-    let mut controller = AppController::new(rt.clone(), dispatcher.clone())?;
+    let mut controller = AppController::new(rt.clone(), dispatcher.clone(), coord_hwnd)?;
 
     test_control::start(&rt, dispatcher.clone());
 
@@ -279,11 +301,8 @@ fn run_windows(args: &[String]) -> std::result::Result<(), String> {
             app.shutdown();
         }
     });
-    // Dropping the runtime would wait for a model that is still loading or transcribing, and keep
-    // an update from replacing yap.exe. The limit leaves time to finish saving a dictation.
-    if let Ok(rt) = Arc::try_unwrap(rt) {
-        rt.shutdown_timeout(std::time::Duration::from_secs(3));
-    }
+    let _ = rt_stop_tx.send(());
+    let _ = rt_thread.join();
     unsafe {
         let _ = DestroyWindow(coord_hwnd);
         CoUninitialize();

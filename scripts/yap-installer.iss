@@ -55,7 +55,10 @@ Source: "..\windows\target\release\concrt140.dll"; DestDir: "{app}"; Flags: igno
 Source: "..\ONNX-RUNTIME-LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\windows\target\release\{#AppExeName}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\favicon.ico"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\windows\YapUI\publish\*"; DestDir: "{app}\ui"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\windows\YapUI\publish\*"; DestDir: "{app}\ui"; Excludes: "*.pdb"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[InstallDelete]
+Type: files; Name: "{app}\ui\YapUI.pdb"
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExeName}"; IconFilename: "{app}\favicon.ico"

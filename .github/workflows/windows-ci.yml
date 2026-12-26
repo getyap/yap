@@ -45,6 +45,28 @@ jobs:
         with:
           workspaces: windows -> target
 
+      - name: Download pinned ONNX Runtime for CI tests (not bundled in installer)
+        shell: bash
+        run: |
+          set -euo pipefail
+          ORT_DIR="$RUNNER_TEMP/ort"
+          mkdir -p "$ORT_DIR"
+          curl -fsSL --retry 3 \
+            https://github.com/microsoft/onnxruntime/releases/download/v1.24.2/onnxruntime-win-x64-1.24.2.zip \
+            -o "$ORT_DIR/ort.zip"
+          echo "8e3e9c826375352e29cb2614fe44f3d7a4b0ff7b8028ad7a456af9d949a7e8b0  $ORT_DIR/ort.zip" | sha256sum -c -
+          python - "$ORT_DIR" <<'PY'
+          import pathlib, sys, zipfile
+          out = pathlib.Path(sys.argv[1])
+          with zipfile.ZipFile(out / "ort.zip") as zf:
+              for name in (
+                  "onnxruntime-win-x64-1.24.2/lib/onnxruntime.dll",
+                  "onnxruntime-win-x64-1.24.2/lib/onnxruntime_providers_shared.dll",
+              ):
+                  (out / pathlib.Path(name).name).write_bytes(zf.read(name))
+          PY
+          echo "ORT_DYLIB_PATH=$ORT_DIR/onnxruntime.dll" >> "$GITHUB_ENV"
+
       - name: Exercise the pinned cleanup model on Windows
         shell: bash
         run: |
@@ -107,8 +129,11 @@ jobs:
         shell: pwsh
         run: |
           $exe = Get-Item "windows/target/release/yap.exe"
+          $uiFiles = Get-ChildItem -LiteralPath "windows/YapUI/publish" -File -Recurse | Where-Object { $_.Extension -ne '.pdb' }
+          $uiBytes = ($uiFiles | Measure-Object -Property Length -Sum).Sum
           $setup = Get-Item "dist/yap-v${{ steps.ver.outputs.version }}-windows-x64-setup.exe"
           Write-Host ("yap.exe:   {0:N2} MB ({1:N0} bytes)" -f ($exe.Length / 1MB), $exe.Length)
+          Write-Host ("YapUI:     {0:N2} MB ({1:N0} bytes across {2} files)" -f ($uiBytes / 1MB), $uiBytes, $uiFiles.Count)
           Write-Host ("installer: {0:N2} MB ({1:N0} bytes)" -f ($setup.Length / 1MB), $setup.Length)
 
       - name: Upload build artifacts

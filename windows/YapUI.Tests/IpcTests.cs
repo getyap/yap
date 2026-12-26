@@ -91,6 +91,25 @@ public static class IpcTests
             Check.That(client.HasReceivedState && client.LatestState.Version == "1.2.3", "latest state");
         }));
 
+        suite.Add("ipc: reuses omitted history and clears an explicit empty list", () => WithConnection(async (daemon, client) =>
+        {
+            var states = System.Threading.Channels.Channel.CreateUnbounded<StateSnapshot>();
+            client.StateReceived += state => states.Writer.TryWrite(state);
+
+            await daemon.SendAsync("""{"type":"state","history":[{"id":"1","text":"dictated text"}]}""");
+            var first = await Step("first state", states.Reader.ReadAsync().AsTask());
+
+            await daemon.SendAsync("""{"type":"state","playing_id":"1"}""");
+            var playback = await Step("playback state", states.Reader.ReadAsync().AsTask());
+            Check.That(ReferenceEquals(first.History, playback.History), "unchanged history list");
+            Check.Equal("dictated text", playback.History.Single().Text);
+            Check.Equal("1", playback.PlayingId);
+
+            await daemon.SendAsync("""{"type":"state","history":[]}""");
+            var cleared = await Step("history cleared", states.Reader.ReadAsync().AsTask());
+            Check.Equal(0, cleared.History.Count);
+        }));
+
         suite.Add("ipc: a malformed line doesn't stop later ones", () => WithConnection(async (daemon, client) =>
         {
             var target = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);

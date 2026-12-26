@@ -1,8 +1,9 @@
 #![cfg(windows)]
 
+use std::cell::RefCell;
 use std::ffi::c_void;
 use std::ptr;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -34,7 +35,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClassNameW,
-    GetForegroundWindow, GetWindowLongPtrW, MsgWaitForMultipleObjects, PeekMessageW,
+    GetForegroundWindow, GetWindowLongPtrW, IsWindow, MsgWaitForMultipleObjects, PeekMessageW,
     RegisterClassW, SetWindowLongPtrW, TranslateMessage, GWLP_USERDATA, HWND_MESSAGE, MSG,
     PM_REMOVE, QS_ALLINPUT, WM_DESTROYCLIPBOARD, WM_NCDESTROY, WM_RENDERALLFORMATS,
     WM_RENDERFORMAT, WNDCLASSW,
@@ -59,6 +60,39 @@ const MAX_SNAPSHOT_FORMAT_BYTES: usize = 32 * 1024 * 1024;
 
 const LEASE_WND_CLASS: PCWSTR = w!("YapClipboardLeaseWindow");
 static LEASE_WND_CLASS_INIT: OnceLock<Result<(), String>> = OnceLock::new();
+static PASTE_LOCK: Mutex<()> = Mutex::new(());
+
+// Per-thread hidden HWND so WM_RENDERFORMAT always arrives on the pumping thread and
+// GWLP_USERDATA always points to this thread's stack. Destroyed automatically on thread exit.
+struct ThreadLeaseWindow(Option<HWND>);
+
+impl Drop for ThreadLeaseWindow {
+    fn drop(&mut self) {
+        if let Some(hwnd) = self.0.take() {
+            unsafe {
+                if IsWindow(hwnd).as_bool() {
+                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                    let _ = DestroyWindow(hwnd);
+                }
+            }
+        }
+    }
+}
+
+thread_local! {
+    static THREAD_LEASE_HWND: RefCell<ThreadLeaseWindow> =
+        const { RefCell::new(ThreadLeaseWindow(None)) };
+}
+
+struct LeaseStateGuard(HWND);
+
+impl Drop for LeaseStateGuard {
+    fn drop(&mut self) {
+        unsafe {
+            SetWindowLongPtrW(self.0, GWLP_USERDATA, 0);
+        }
+    }
+}
 
 const VK_V: VIRTUAL_KEY = VIRTUAL_KEY(0x56);
 
@@ -159,21 +193,15 @@ impl ClipboardPaster {
     /// Blocking call; intended to run on a background worker thread.
     /// Returns `true` if the focused app fetched the text, `false` otherwise (so the HUD shows Copy Offer).
     pub fn paste(text: &str, smart_context: bool) -> bool {
+        // Concurrent Paste Last requests must not snapshot each other's transient text.
+        let _paste = PASTE_LOCK.lock().unwrap_or_else(|err| err.into_inner());
         // 1. Wait up to 10s for physical modifier keys to be released so Ctrl+V isn't corrupted.
         if !wait_for_modifiers_released(Duration::from_secs(10)) {
             crate::yap_log!("paste: modifier keys still held after 10s, aborting");
             return false;
         }
 
-        let fg_class = foreground_window_class();
-        crate::yap_log!(
-            "paste: begin (chars={}, smart_context={}, fg_class={})",
-            text.chars().count(),
-            smart_context,
-            fg_class
-        );
-
-        // 2. Optionally inspect surrounding text around the focused caret via UI Automation.
+        // Read the current caret because the user may have moved it during dictation.
         let (before, after) = if smart_context {
             read_cursor_context()
         } else {
@@ -182,11 +210,8 @@ impl ClipboardPaster {
         let text_to_paste =
             yap_core::text_context::format(text, before.as_deref(), after.as_deref());
 
-        // 3. Snapshot the current clipboard formats (safe HGLOBAL formats only).
-        let saved = snapshot_clipboard();
-
-        // 4. Create a temporary hidden message-only HWND to own the clipboard with delayed rendering.
-        let Some(hwnd) = create_lease_window() else {
+        // The persistent message-only window owns and renders this paste on demand.
+        let Some(hwnd) = acquire_lease_window() else {
             crate::yap_log!("paste: failed to create hidden clipboard lease window");
             return false;
         };
@@ -197,25 +222,31 @@ impl ClipboardPaster {
             lost_ownership: false,
         };
 
+        // Drain stale messages targeting this thread's cached HWND before binding stack state.
         unsafe {
+            let mut stale = MSG::default();
+            while PeekMessageW(&mut stale, hwnd, 0, 0, PM_REMOVE).as_bool() {
+                let _ = TranslateMessage(&stale);
+                DispatchMessageW(&stale);
+            }
             SetWindowLongPtrW(
                 hwnd,
                 GWLP_USERDATA,
                 &mut state as *mut LeaseState as isize,
             );
         }
+        let _lease_guard = LeaseStateGuard(hwnd);
 
-        let placed = {
+        let (saved, placed) = {
             let Some(_guard) = ClipboardGuard::open_with_retry(hwnd) else {
                 crate::yap_log!("paste: OpenClipboard failed after retries");
-                unsafe {
-                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-                    let _ = DestroyWindow(hwnd);
-                }
                 return false;
             };
 
-            unsafe {
+            // Keep the clipboard open from snapshot through replacement so another owner
+            // cannot change it between those operations.
+            let saved = snapshot_open_clipboard();
+            let placed = unsafe {
                 if let Err(err) = EmptyClipboard() {
                     crate::yap_log!("paste: EmptyClipboard failed: {err}");
                     false
@@ -233,100 +264,88 @@ impl ClipboardPaster {
                     if delayed_ok {
                         set_clipboard_exclusion_markers();
                     } else {
+                        restore_open_clipboard(&saved);
                         crate::yap_log!(
                             "paste: delayed SetClipboardData failed (res={res:?}, last_err={last_err:?})"
                         );
                     }
                     delayed_ok
                 }
-            }
+            };
+            (saved, placed)
         };
 
         if !placed {
-            unsafe {
-                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-                let _ = DestroyWindow(hwnd);
-            }
             return false;
         }
 
-        // 5. Brief 35ms settle + synthesize Ctrl+V using SendInput.
-        thread::sleep(Duration::from_millis(35));
+        // CloseClipboard made the delayed format available. The reader will wake this window
+        // with WM_RENDERFORMAT as soon as it handles Ctrl+V.
         let sent_events = send_ctrl_v();
-        if sent_events != 4 {
-            crate::yap_log!(
-                "paste: SendInput inserted {sent_events}/4 events (target window may be elevated/UIPI-blocked)"
-            );
-        }
 
-        // 6. Pump messages on the hidden HWND for up to 650ms (or 180ms quiet after WM_RENDERFORMAT).
+        // Keep the lease alive for slow targets and readers requesting additional formats.
         let start = Instant::now();
         let max_wait = Duration::from_millis(650);
         let quiet_after_fetch = Duration::from_millis(180);
 
-        loop {
-            unsafe {
-                let mut msg = MSG::default();
-                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
-                    let _ = TranslateMessage(&msg);
-                    DispatchMessageW(&msg);
+        if sent_events > 0 {
+            loop {
+                unsafe {
+                    let mut msg = MSG::default();
+                    while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                        let _ = TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
                 }
-            }
 
-            if state.lost_ownership {
-                break;
-            }
-            let owner = unsafe { GetClipboardOwner() };
-            if owner != Ok(hwnd) {
-                // Another application replaced the clipboard; stop waiting and leave it untouched.
-                state.lost_ownership = true;
-                break;
-            }
-
-            let remaining = if let Some(fetched_at) = state.fetched_at {
-                let elapsed = fetched_at.elapsed();
-                if elapsed >= quiet_after_fetch {
+                if state.lost_ownership {
                     break;
                 }
-                quiet_after_fetch - elapsed
-            } else {
-                let elapsed = start.elapsed();
-                if elapsed >= max_wait {
+                let owner = unsafe { GetClipboardOwner() };
+                if owner != Ok(hwnd) {
+                    // Another application replaced the clipboard; stop waiting and leave it untouched.
+                    state.lost_ownership = true;
                     break;
                 }
-                max_wait - elapsed
-            };
 
-            let wait_ms = (remaining.as_millis() as u32).clamp(1, 15);
-            unsafe {
-                let _ = MsgWaitForMultipleObjects(None, false, wait_ms, QS_ALLINPUT);
+                let remaining = if let Some(fetched_at) = state.fetched_at {
+                    let elapsed = fetched_at.elapsed();
+                    if elapsed >= quiet_after_fetch {
+                        break;
+                    }
+                    quiet_after_fetch - elapsed
+                } else {
+                    let elapsed = start.elapsed();
+                    if elapsed >= max_wait {
+                        break;
+                    }
+                    max_wait - elapsed
+                };
+
+                let wait_ms = (remaining.as_millis() as u32).clamp(1, 15);
+                unsafe {
+                    let _ = MsgWaitForMultipleObjects(None, false, wait_ms, QS_ALLINPUT);
+                }
             }
         }
 
         let fetched = state.fetched_at.is_some();
-        let lost_before_restore = state.lost_ownership;
-
-        // 7. Restore the saved clipboard snapshot if nobody else replaced the clipboard.
-        let still_owner = !lost_before_restore && unsafe { GetClipboardOwner() == Ok(hwnd) };
-        if still_owner {
-            let restored = restore_clipboard(&saved);
-            test_seams::emit("clipboard_restored", || {
-                serde_json::json!({ "ok": restored, "formats": saved.len() })
-            });
+        if !state.lost_ownership && unsafe { GetClipboardOwner() == Ok(hwnd) } {
+            let restored = restore_clipboard(hwnd, &saved);
+            test_seams::emit(
+                "clipboard_restored",
+                || serde_json::json!({ "ok": restored, "formats": saved.len() }),
+            );
         }
 
-        // 8. Destroy the hidden HWND (state stays alive on stack until DestroyWindow returns).
-        unsafe {
-            let _ = DestroyWindow(hwnd);
-        }
+        // Detach stack-allocated LeaseState before releasing PASTE_LOCK; the thread-local HWND stays cached.
+        drop(_lease_guard);
 
         crate::yap_log!(
-            "paste: done (fetched={}, elapsed_ms={}, restored_formats={}, lost_ownership={}, fg_class={})",
+            "paste: done (fetched={}, sent_events={sent_events}/4, elapsed_ms={}, fg_class={})",
             fetched,
             start.elapsed().as_millis(),
-            if still_owner { saved.len() } else { 0 },
-            lost_before_restore,
-            fg_class
+            foreground_window_class()
         );
 
         if let Some(fetched_at) = state.fetched_at {
@@ -536,11 +555,8 @@ fn get_registered_format_name(fmt: u32) -> Option<String> {
     String::from_utf16(&buf[..len as usize]).ok()
 }
 
-fn snapshot_clipboard() -> Vec<SavedFormat> {
-    let Some(_guard) = ClipboardGuard::open_with_retry(HWND::default()) else {
-        return Vec::new();
-    };
-
+/// Called with the clipboard open.
+fn snapshot_open_clipboard() -> Vec<SavedFormat> {
     let mut saved = Vec::new();
     let mut fmt = 0u32;
 
@@ -578,31 +594,38 @@ fn snapshot_clipboard() -> Vec<SavedFormat> {
 }
 
 /// Returns whether every saved format is back on the clipboard.
-fn restore_clipboard(saved: &[SavedFormat]) -> bool {
+fn restore_clipboard(owner: HWND, saved: &[SavedFormat]) -> bool {
     let Some(_guard) = ClipboardGuard::open_with_retry(HWND::default()) else {
         return false;
     };
     unsafe {
-        if EmptyClipboard().is_err() {
-            return false;
-        }
-        let mut all = true;
-        for item in saved {
-            all &= set_clipboard_bytes(item.format, &item.bytes);
-        }
-        all
+        // A new owner can win the race before OpenClipboard succeeds.
+        GetClipboardOwner() == Ok(owner)
+            && EmptyClipboard().is_ok()
+            && restore_open_clipboard(saved)
     }
 }
 
+fn restore_open_clipboard(saved: &[SavedFormat]) -> bool {
+    let mut all = true;
+    for item in saved {
+        all &= unsafe { set_clipboard_bytes(item.format, &item.bytes) };
+    }
+    all
+}
+
 fn set_clipboard_exclusion_markers() {
+    static FORMATS: OnceLock<[u32; 3]> = OnceLock::new();
+    let formats = FORMATS.get_or_init(|| {
+        [
+            w!("ExcludeClipboardContentFromMonitorProcessing"),
+            w!("CanIncludeInClipboardHistory"),
+            w!("CanUploadToCloudClipboard"),
+        ]
+        .map(|name| unsafe { RegisterClipboardFormatW(name) })
+    });
     let zero_dword = 0u32.to_le_bytes();
-    let marker_names = [
-        w!("ExcludeClipboardContentFromMonitorProcessing"),
-        w!("CanIncludeInClipboardHistory"),
-        w!("CanUploadToCloudClipboard"),
-    ];
-    for name in marker_names {
-        let fmt = unsafe { RegisterClipboardFormatW(name) };
+    for &fmt in formats {
         if fmt != 0 {
             unsafe {
                 let _ = set_clipboard_bytes(fmt, &zero_dword);
@@ -667,6 +690,21 @@ fn ensure_lease_window_class() -> Result<(), String> {
         .clone()
 }
 
+fn acquire_lease_window() -> Option<HWND> {
+    THREAD_LEASE_HWND.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if let Some(hwnd) = slot.0 {
+            if unsafe { IsWindow(hwnd).as_bool() } {
+                return Some(hwnd);
+            }
+            slot.0 = None;
+        }
+        let hwnd = create_lease_window()?;
+        slot.0 = Some(hwnd);
+        Some(hwnd)
+    })
+}
+
 fn create_lease_window() -> Option<HWND> {
     ensure_lease_window_class().ok()?;
     unsafe {
@@ -711,7 +749,9 @@ unsafe extern "system" fn clipboard_wnd_proc(
             if !ptr.is_null() {
                 let state = &mut *ptr;
                 if OpenClipboard(hwnd).is_ok() {
-                    let _ = set_clipboard_bytes(CF_UNICODETEXT, &state.utf16_bytes);
+                    if GetClipboardOwner() == Ok(hwnd) {
+                        let _ = set_clipboard_bytes(CF_UNICODETEXT, &state.utf16_bytes);
+                    }
                     let _ = CloseClipboard();
                 }
             }
@@ -758,9 +798,15 @@ mod tests {
 
     #[test]
     fn delayed_rendering_registers_renders_and_restores_clipboard() {
+        let _paste = PASTE_LOCK.lock().unwrap_or_else(|err| err.into_inner());
         // Seed clipboard with prior content that should be restored afterward.
-        assert!(ClipboardPaster::copy_to_clipboard("prior-clipboard-content"));
-        let saved = snapshot_clipboard();
+        assert!(ClipboardPaster::copy_to_clipboard(
+            "prior-clipboard-content"
+        ));
+        let saved = {
+            let _guard = ClipboardGuard::open_with_retry(HWND::default()).expect("open clipboard");
+            snapshot_open_clipboard()
+        };
         assert!(!saved.is_empty(), "snapshot should capture CF_UNICODETEXT");
 
         let hwnd = create_lease_window().expect("create hidden lease HWND");
@@ -817,10 +863,79 @@ mod tests {
         assert_eq!(unsafe { GetClipboardOwner() }, Ok(hwnd));
 
         // Restore previous clipboard and verify it matches prior content.
-        restore_clipboard(&saved);
+        assert!(restore_clipboard(hwnd, &saved));
+        assert_eq!(
+            read_clipboard_text().as_deref(),
+            Some("prior-clipboard-content")
+        );
+
+        // A lease that has lost ownership must leave subsequent clipboard data alone.
+        assert!(ClipboardPaster::copy_to_clipboard("new-clipboard-content"));
+        assert!(!restore_clipboard(hwnd, &saved));
         unsafe {
             let _ = DestroyWindow(hwnd);
         }
-        assert_eq!(read_clipboard_text().as_deref(), Some("prior-clipboard-content"));
+        assert_eq!(
+            read_clipboard_text().as_deref(),
+            Some("new-clipboard-content")
+        );
+    }
+
+    #[test]
+    fn thread_local_lease_window_works_across_distinct_threads() {
+        let _paste = PASTE_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        let run_delayed_render = |payload: &'static str| {
+            let hwnd = acquire_lease_window().expect("acquire thread-local lease HWND");
+            let mut state = LeaseState {
+                utf16_bytes: encode_utf16_nul_bytes(payload),
+                fetched_at: None,
+                lost_ownership: false,
+            };
+            unsafe {
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, &mut state as *mut LeaseState as isize);
+            }
+            let _guard = LeaseStateGuard(hwnd);
+            {
+                let _cb = ClipboardGuard::open_with_retry(hwnd).expect("open clipboard");
+                unsafe {
+                    EmptyClipboard().expect("empty clipboard");
+                    SetLastError(ERROR_SUCCESS);
+                    let res = SetClipboardData(CF_UNICODETEXT, HANDLE::default());
+                    let last_err = GetLastError();
+                    assert!(
+                        res.is_ok()
+                            || (last_err == ERROR_SUCCESS
+                                && IsClipboardFormatAvailable(CF_UNICODETEXT).is_ok())
+                    );
+                }
+            }
+            let reader = thread::spawn(|| {
+                thread::sleep(Duration::from_millis(20));
+                read_clipboard_text()
+            });
+            let start = Instant::now();
+            while state.fetched_at.is_none() && start.elapsed() < Duration::from_secs(2) {
+                unsafe {
+                    let mut msg = MSG::default();
+                    while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                        let _ = TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                    let _ = MsgWaitForMultipleObjects(None, false, 15, QS_ALLINPUT);
+                }
+            }
+            let got = reader.join().expect("reader thread");
+            assert_eq!(got.as_deref(), Some(payload));
+            assert!(state.fetched_at.is_some());
+            hwnd.0 as usize
+        };
+
+        let h1 = thread::spawn(move || run_delayed_render("first thread"))
+            .join()
+            .expect("thread 1");
+        let h2 = thread::spawn(move || run_delayed_render("second thread"))
+            .join()
+            .expect("thread 2");
+        assert_ne!(h1, h2, "each worker thread must own its own lease HWND");
     }
 }

@@ -8,6 +8,7 @@
 //! It starts when the user opens a window and exits when the last one closes, so nothing
 //! but `yap.exe` stays resident.
 
+use std::cell::RefCell;
 use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -16,7 +17,7 @@ use std::time::Instant;
 use serde_json::json;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::windows::named_pipe::ServerOptions;
-use tokio::runtime::Runtime;
+use tokio::runtime::Handle;
 use tokio::sync::broadcast::{self, error::RecvError};
 use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY};
 
@@ -79,14 +80,24 @@ fn lock(companion: &Mutex<Companion>) -> MutexGuard<'_, Companion> {
     companion.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+#[derive(Clone)]
+enum Outbound {
+    Line(Arc<String>),
+    State {
+        line: Arc<String>,
+        history: Arc<String>,
+    },
+}
+
 pub struct UiIpcServer {
-    outbound_tx: broadcast::Sender<Arc<String>>,
+    outbound_tx: broadcast::Sender<Outbound>,
     companion: SharedCompanion,
     ui_exe_path: Option<PathBuf>,
+    history_json: RefCell<Option<Arc<String>>>,
 }
 
 impl UiIpcServer {
-    pub fn start(rt: &Arc<Runtime>, dispatcher: AppDispatcher) -> Self {
+    pub fn start(rt: &Handle, dispatcher: AppDispatcher) -> Self {
         let (outbound_tx, _) = broadcast::channel(32);
         let companion = SharedCompanion::default();
         rt.spawn(run_pipe_loop(
@@ -98,17 +109,22 @@ impl UiIpcServer {
             outbound_tx,
             companion,
             ui_exe_path: find_winui_exe(),
+            history_json: RefCell::default(),
         }
     }
 
-    /// Pushes a full snapshot to the companion. Costs nothing while it isn't running: no copy
+    pub fn invalidate_history(&self) {
+        self.history_json.borrow_mut().take();
+    }
+
+    /// Pushes the current state to the companion. Costs nothing while it isn't running: no copy
     /// is kept, because [`AppMsg::UiConnected`] makes the controller push a fresh one.
     pub fn update_state(&self, state: UiState<'_>) {
         if !lock(&self.companion).link.is_connected() {
             return;
         }
         let data_dir = paths::data_dir();
-        self.send(&ServerMsg::State(StateSnapshot {
+        let message = ServerMsg::State(StateSnapshot {
             config: state.config,
             cleanup_status: legacy_cleanup_status(state.cleanup),
             cleanup_state: state.cleanup.status(yap_core::cleanup::installed(&data_dir)),
@@ -119,16 +135,31 @@ impl UiIpcServer {
             launch_at_login: autostart::is_enabled(),
             version: CURRENT_VERSION,
             devices: map_devices(state.devices),
-            history: map_history(state.history),
+            history: None,
             playing_id: state.playing_id,
             update_state: IpcUpdateState::from(state.update_state),
-        }));
+        });
+        if let Some(line) = message.to_line() {
+            let mut cached = self.history_json.borrow_mut();
+            if cached.is_none() {
+                let Ok(history) = serde_json::to_string(&map_history(state.history)) else {
+                    return;
+                };
+                *cached = Some(Arc::new(history));
+            }
+            if let Some(history) = &*cached {
+                let _ = self.outbound_tx.send(Outbound::State {
+                    line,
+                    history: Arc::clone(history),
+                });
+            }
+        }
     }
 
     /// Returns `false` if no companion is listening.
     fn send(&self, msg: &ServerMsg<'_>) -> bool {
         msg.to_line()
-            .is_some_and(|line| self.outbound_tx.send(line).is_ok())
+            .is_some_and(|line| self.outbound_tx.send(Outbound::Line(line)).is_ok())
     }
 
     /// Opens or focuses a WinUI 3 companion window. Returns `true` if handled by WinUI 3,
@@ -228,7 +259,7 @@ fn find_winui_exe() -> Option<PathBuf> {
 }
 
 async fn run_pipe_loop(
-    outbound_tx: broadcast::Sender<Arc<String>>,
+    outbound_tx: broadcast::Sender<Outbound>,
     companion: SharedCompanion,
     dispatcher: AppDispatcher,
 ) {
@@ -284,7 +315,7 @@ async fn run_pipe_loop(
 
 async fn write_messages(
     mut pipe: impl AsyncWrite + Unpin,
-    mut rx: broadcast::Receiver<Arc<String>>,
+    mut rx: broadcast::Receiver<Outbound>,
     queued: Option<UiTarget>,
 ) {
     // A target clicked while the companion was still starting.
@@ -298,18 +329,46 @@ async fn write_messages(
             return;
         }
     }
+    let mut sent_history = None;
     loop {
         match rx.recv().await {
-            Ok(line) => {
+            Ok(Outbound::State { line, history })
+                if !sent_history
+                    .as_ref()
+                    .is_some_and(|last| Arc::ptr_eq(last, &history)) =>
+            {
+                // Both fragments are serialized JSON. Attach the history to the state object
+                // when the connection starts or the history changes.
+                let body = &line.as_bytes()[..line.len() - 2]; // omit the final } and newline
+                if write_state_with_history(&mut pipe, body, history.as_bytes())
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                sent_history = Some(history);
+            }
+            Ok(Outbound::Line(line) | Outbound::State { line, .. }) => {
                 if pipe.write_all(line.as_bytes()).await.is_err() {
                     return;
                 }
             }
-            // Snapshots are complete, so the ones still buffered supersede those skipped.
-            Err(RecvError::Lagged(_)) => {}
+            // Every queued state carries its history, including after a skipped update.
+            Err(RecvError::Lagged(_)) => sent_history = None,
             Err(RecvError::Closed) => return,
         }
     }
+}
+
+async fn write_state_with_history(
+    pipe: &mut (impl AsyncWrite + Unpin),
+    state_body: &[u8],
+    history: &[u8],
+) -> std::io::Result<()> {
+    pipe.write_all(state_body).await?;
+    pipe.write_all(b",\"history\":").await?;
+    pipe.write_all(history).await?;
+    pipe.write_all(b"}\n").await
 }
 
 async fn read_messages(pipe: impl AsyncRead + Unpin, dispatcher: &AppDispatcher) {
@@ -403,5 +462,57 @@ pub fn handle_client_msg(msg: ClientMsg, dispatcher: &AppDispatcher) {
         ClientMsg::CompleteOnboarding { open_settings } => {
             dispatcher.send(AppMsg::Ui(UiAction::OnboardingCompleted { open_settings }));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::AsyncReadExt;
+
+    #[tokio::test]
+    async fn state_sends_history_on_connect_change_and_channel_lag() {
+        let (tx, rx) = broadcast::channel(2);
+        let line = Arc::new("{\"type\":\"state\"}\n".into());
+        let history = Arc::new("[{\"id\":\"1\"}]".into());
+        let (reader, writer) = tokio::io::duplex(4096);
+        let task = tokio::spawn(write_messages(writer, rx, None));
+        let mut reader = BufReader::new(reader);
+
+        let send = |history: &Arc<String>| {
+            assert!(tx
+                .send(Outbound::State {
+                    line: Arc::clone(&line),
+                    history: Arc::clone(history),
+                })
+                .is_ok());
+        };
+
+        send(&history);
+        let mut frame = String::new();
+        reader.read_line(&mut frame).await.unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&frame).unwrap()["history"][0]["id"],
+            "1"
+        );
+        frame.clear();
+
+        send(&history);
+        reader.read_line(&mut frame).await.unwrap();
+        assert_eq!(frame, *line);
+
+        let cleared = Arc::new("[]".to_string());
+        send(&cleared);
+        send(&cleared);
+        send(&cleared); // The writer hasn't been polled since these sends.
+        drop(tx);
+
+        let mut tail = String::new();
+        reader.read_to_string(&mut tail).await.unwrap();
+        task.await.unwrap();
+        assert_eq!(
+            tail,
+            "{\"type\":\"state\",\"history\":[]}\n{\"type\":\"state\"}\n"
+        );
     }
 }

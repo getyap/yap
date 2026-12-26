@@ -8,6 +8,23 @@ fn main() {
         return;
     }
 
+    // Delay-load non-startup subsystems so idle yap.exe skips mapping TLS, audio, and DWM DLLs
+    // until a recording, dictation, HUD notice, or HTTPS request actually needs them.
+    let target_env = std::env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
+    if target_env == "msvc" {
+        println!("cargo:rustc-link-lib=delayimp");
+        for dll in [
+            "secur32.dll",
+            "crypt32.dll",
+            "winmm.dll",
+            "propsys.dll",
+            "dwmapi.dll",
+            "oleaut32.dll",
+        ] {
+            println!("cargo:rustc-link-arg-bins=/DELAYLOAD:{dll}");
+        }
+    }
+
     if cfg!(windows) {
         let mut res = winresource::WindowsResource::new();
         res.set_manifest_file("yap.manifest");
@@ -26,6 +43,7 @@ fn main() {
         // so favicon.ico and Common Controls v6 / PerMonitorV2 manifest are embedded into yap.exe.
         let res_path = std::path::PathBuf::from(out_dir).join("yap.res");
         let status = std::process::Command::new("llvm-rc")
+            .arg("-no-preprocess")
             .arg("/FO")
             .arg(&res_path)
             .arg("yap.rc")

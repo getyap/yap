@@ -81,8 +81,8 @@ export function Powers({ platform }: { platform: Platform }) {
 
         <ul className="mt-10 grid grid-cols-1 gap-4 lg:grid-cols-12">
           <Power
-            title="Your AirPods keep sounding gorgeous"
-            body="Headphones go full drive-through the moment their mic wakes up. Let Yap listen through your laptop, and the music never flinches."
+            title="Your AirPods stay in stereo"
+            body="Bluetooth can't do hi-fi and a mic at once, so using the AirPods mic drops your music to phone-call quality (HFP). Set Yap to your Mac's mic, and you keep listening in full."
             action={<Listen />}
             className="lg:col-span-7"
           >

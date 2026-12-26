@@ -3,6 +3,8 @@ import type { CSSProperties } from "react"
 import { Globe } from "lucide-react"
 import { animate, time } from "motion/react"
 
+import { WindowsLogo } from "@/components/brand-logos"
+
 const widths = {
   fn: 42,
   option: 42,
@@ -53,6 +55,8 @@ function Key({ name }: { name: KeyName }) {
       {symbol && <span className="key-symbol">{symbol}</span>}
       {name === "fn" ? (
         <Globe className="key-globe" strokeWidth={1.6} />
+      ) : name === "Meta" ? (
+        <WindowsLogo className="key-windows" />
       ) : name !== "Space" ? (
         <span className="key-label">{name}</span>
       ) : null}
@@ -131,7 +135,18 @@ export function ComboKeys({
     const node = line.current
     const lens = blur.current
     if (!node || !lens) return
-    const set = (p: number) => node.style.setProperty("--p", String(p))
+    const [enter, exit] = [current, previous].map(
+      (i) => node.querySelectorAll<HTMLElement>(".combo-row")[i]
+    )
+    const [to, from] = [enter.offsetWidth, exit.offsetWidth]
+    // Nothing crops the caps, so a row that is wider than the gap between the words
+    // shrinks to fit it. That keeps every cap whole and off the text on every frame.
+    const set = (p: number) => {
+      const gap = from + (to - from) * p
+      node.style.setProperty("--p", String(p))
+      enter.style.setProperty("--fit", String(Math.min(1, gap / to)))
+      exit.style.setProperty("--fit", String(Math.min(1, gap / from)))
+    }
     // Only the vertical axis ever blurs, so the sides of the caps stay sharp. At rest
     // the filter comes off entirely instead of running with nothing to do.
     const focus = (y: number) => {
@@ -139,7 +154,7 @@ export function ComboKeys({
       node.toggleAttribute("data-smear", y > 0)
     }
     focus(0)
-    if (!swapping) return set(1)
+    if (!swapping) return node.style.setProperty("--p", "1")
     set(0)
     let last = 0
     let at = time.now()
@@ -159,18 +174,18 @@ export function ComboKeys({
       spring.stop()
       focus(0)
     }
-  }, [step, swapping])
+  }, [step, swapping, current, previous])
 
   return (
     <span ref={line} className="combo-phrase" style={style}>
       <svg aria-hidden="true" className="absolute size-0">
-        {/* The default region adds 10%, which would slice the smear off a 40px cap. */}
+        {/* Room for three times the widest smear above and below a 40px cap. */}
         <filter
           id="key-motion-blur"
           x="-5%"
-          y="-40%"
+          y="-50%"
           width="110%"
-          height="180%"
+          height="200%"
           colorInterpolationFilters="sRGB"
         >
           <feGaussianBlur ref={blur} stdDeviation="0 0" />

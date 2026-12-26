@@ -19,8 +19,6 @@ export type PlatformInfo = {
   downloadLabel: string
   size: string
   requirements: string
-  memory: string
-  shortcuts: { keys: string[]; label: string }[]
   workflow: PlatformWorkflow
   steps: string
   commands: { label: string; command: string }[]
@@ -34,12 +32,6 @@ export const PLATFORMS: Record<Platform, PlatformInfo> = {
     downloadLabel: "Download .dmg",
     size: "2.9 MB",
     requirements: "macOS 14 or newer",
-    memory: "34.6 MB of memory at idle",
-    shortcuts: [
-      { keys: ["Fn"], label: "Hold to talk" },
-      { keys: ["Fn", "Space"], label: "Hands-free" },
-      { keys: ["⌃", "⌥", "V"], label: "Paste last" },
-    ],
     workflow: {
       hold: ["Fn"],
       lockPrefix: "Add",
@@ -63,12 +55,6 @@ export const PLATFORMS: Record<Platform, PlatformInfo> = {
     downloadLabel: "Download installer",
     size: "57.7 MB",
     requirements: "Windows 10 or 11, 64-bit",
-    memory: "18.4 MB of memory at idle",
-    shortcuts: [
-      { keys: ["Right Ctrl"], label: "Hold to talk" },
-      { keys: ["Ctrl", "Space"], label: "Hands-free" },
-      { keys: ["Ctrl", "Alt", "V"], label: "Paste last" },
-    ],
     workflow: {
       hold: ["Right Ctrl"],
       lockPrefix: "Tap",
@@ -92,12 +78,6 @@ export const PLATFORMS: Record<Platform, PlatformInfo> = {
     downloadLabel: "Download .tar.gz",
     size: "15.0 MB",
     requirements: "KDE Plasma 6 on Wayland, 64-bit",
-    memory: "24.5 MB of memory at idle",
-    shortcuts: [
-      { keys: ["Ctrl", "Space"], label: "Hold to talk" },
-      { keys: ["Ctrl", "Shift", "Space"], label: "Hands-free" },
-      { keys: ["Ctrl", "Alt", "V"], label: "Paste last" },
-    ],
     workflow: {
       hold: ["Ctrl", "Space"],
       lockPrefix: "Tap",

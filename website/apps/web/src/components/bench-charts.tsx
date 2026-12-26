@@ -13,12 +13,11 @@ import {
 } from "@workspace/ui/components/chart"
 import { cn } from "@workspace/ui/lib/utils"
 
-import { formatTick, type Chart, type PlatformChart } from "@/lib/benchmarks"
-import { PLATFORMS, PLATFORM_ORDER } from "@/lib/release"
+import { formatTick, type Chart } from "@/lib/benchmarks"
 
 const YAP = "var(--yap)"
-/* A step darker than the token, so four long bars never outshine the short one. */
-const OTHER = "color-mix(in srgb, var(--chart-1) 70%, var(--card))"
+/* Gray, so the one bar with a color is the short one. */
+const OTHER = "color-mix(in srgb, var(--chart-1) 72%, var(--card))"
 
 /* The longest bar ends the plot, so its label needs a gutter of its own. Geist's digits
    are 7.2px wide at 12px, which covers the narrower commas and dots too. */
@@ -84,23 +83,15 @@ const tooltip = (
 
 /* Recharts wraps its own labels to the bar's width. A value never wraps here,
    and it stays in the text color so it reads the same on every bar. */
-function BarLabel({
-  x,
-  y,
-  width,
-  height,
-  value,
-  side,
-}: LabelProps & { side: "right" | "top" }) {
+function BarLabel({ x, y, width, height, value }: LabelProps) {
   const [left, top, w, h] = [x, y, width, height].map(Number)
-  const right = side === "right"
   return (
     <text
       data-bar-label=""
-      x={right ? left + w + LABEL_GAP : left + w / 2}
-      y={right ? top + h / 2 : top - 8}
-      dy={right ? "0.35em" : undefined}
-      textAnchor={right ? "start" : "middle"}
+      x={left + w + LABEL_GAP}
+      y={top + h / 2}
+      dy="0.35em"
+      textAnchor="start"
       className="fill-foreground font-medium tabular-nums"
     >
       {value}
@@ -148,7 +139,7 @@ function stepBars(event: KeyboardEvent) {
   )
 }
 
-/** One horizontal bar per app. Yap is the only teal bar. */
+/** One horizontal bar per app. Yap is the only green bar. */
 export function AppBars({ chart }: { chart: Chart }) {
   const bars: BarDatum[] = chart.rows.map((row) => ({
     ...row,
@@ -199,56 +190,7 @@ export function AppBars({ chart }: { chart: Chart }) {
           isAnimationActive={false}
           className="bench-bars"
         >
-          <LabelList dataKey="label" content={<BarLabel side="right" />} />
-        </Bar>
-      </BarChart>
-    </ChartContainer>
-  )
-}
-
-/** One column per operating system. They are all Yap, so they are all teal. */
-export function PlatformColumns({ chart }: { chart: PlatformChart }) {
-  const bars: BarDatum[] = PLATFORM_ORDER.map((id) => ({
-    name: PLATFORMS[id].label,
-    value: chart.values[id],
-    label: chart.format(chart.values[id]),
-    fill: YAP,
-  }))
-
-  return (
-    <ChartContainer config={CONFIG} className={CHART_CLASS}>
-      <BarChart
-        data={bars}
-        aria-label={describe(chart.title, bars)}
-        margin={{ top: 20, right: 0, bottom: 0, left: 0 }}
-      >
-        <CartesianGrid vertical={false} syncWithTicks />
-        <XAxis
-          dataKey="name"
-          tick={TICK}
-          tickLine={false}
-          axisLine={false}
-          tickMargin={8}
-          interval={0}
-        />
-        <YAxis
-          width={56}
-          domain={[0, chart.ticks.at(-1)!]}
-          ticks={chart.ticks}
-          interval={0}
-          tick={TICK}
-          tickLine={false}
-          axisLine={false}
-          tickFormatter={(tick) => (tick === 0 ? "0" : chart.format(tick))}
-        />
-        {tooltip}
-        <Bar
-          dataKey="value"
-          radius={[4, 4, 0, 0]}
-          maxBarSize={44}
-          isAnimationActive={false}
-        >
-          <LabelList dataKey="label" content={<BarLabel side="top" />} />
+          <LabelList dataKey="label" content={<BarLabel />} />
         </Bar>
       </BarChart>
     </ChartContainer>

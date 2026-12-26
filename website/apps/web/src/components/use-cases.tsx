@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState, type ReactNode } from "react"
+import {
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react"
 import { Mic } from "lucide-react"
 
 import { cn } from "@workspace/ui/lib/utils"
@@ -13,6 +19,8 @@ type UseCase = {
   where: string
   logos: string[]
   className: string
+  /** One color from where it happens: the caret, the flash and a little light. */
+  accent: string
   /** The app around the text, so each card happens somewhere. */
   place: (text: ReactNode) => ReactNode
   textClassName: string
@@ -29,12 +37,17 @@ const USE_CASES: UseCase[] = [
     body: "The edge cases, the backstory, the “please don't touch that file”. Everything you'd skip if you had to type it.",
     where: "Claude Code, Cursor, any terminal",
     logos: ["claude-code", "cursor_dark"],
+    accent: "#d97757",
     className: "lg:col-span-7",
     place: (text) => (
       <>
         <div className="flex h-9 flex-none items-center gap-1.5 border-b border-border px-4">
-          {[0, 1, 2].map((dot) => (
-            <span key={dot} className="size-2.5 rounded-full bg-white/16" />
+          {["#ff5f57", "#febc2e", "#28c840"].map((color) => (
+            <span
+              key={color}
+              className="size-2.5 rounded-full"
+              style={{ background: color }}
+            />
           ))}
           <span className={cn(label, "ml-2 font-mono text-[12px]")}>
             ~/tiny-shop
@@ -53,18 +66,19 @@ const USE_CASES: UseCase[] = [
     body: "Start a sentence with your fingers, finish it with your mouth. Yap joins in without missing a beat.",
     where: "Slack, Teams, email",
     logos: ["slack", "microsoft-teams", "gmail"],
+    accent: "#36c5f0",
     className: "lg:col-span-5",
     place: (text) => (
       <div className="flex flex-1 flex-col justify-between gap-3 p-4 pb-7">
         <div className="flex items-center gap-2.5">
-          <span className="grid size-7 flex-none place-items-center rounded-full bg-white/12 text-[12px] font-medium">
+          <span className="grid size-7 flex-none place-items-center rounded-[8px] bg-[#e01e5a] text-[12px] font-semibold text-white">
             P
           </span>
           <p className="rounded-[12px] rounded-bl-[4px] bg-white/8 px-3 py-1.5 text-[14px] leading-[1.5]">
             Dinner at ours on Friday?
           </p>
         </div>
-        <div className="rounded-[10px] border border-white/14 px-3.5 py-2.5">
+        <div className="rounded-[10px] border border-[#36c5f0]/30 bg-black/40 px-3.5 py-2.5">
           {text}
         </div>
       </div>
@@ -78,6 +92,7 @@ const USE_CASES: UseCase[] = [
     body: "Lock it on, lean back and think out loud. It comes out as real sentences, commas and all.",
     where: "Notion, Obsidian, Google Docs",
     logos: ["notion", "obsidian"],
+    accent: "#a78bfa",
     className: "lg:col-span-5",
     place: (text) => (
       <div className="px-5 pt-5 pb-8 sm:px-6">
@@ -96,13 +111,14 @@ const USE_CASES: UseCase[] = [
     body: "Say what's wrong, why it matters and how to fix it. Way nicer than “nit: no”.",
     where: "Pull requests, issues, bug reports",
     logos: ["github_dark", "linear"],
+    accent: "#4ade80",
     className: "lg:col-span-7",
     place: (text) => (
       <>
-        <div className="rounded-t-[11px] border-b border-border bg-white/[0.035] py-2.5 font-mono text-[12.5px] leading-[1.7]">
+        <div className="rounded-t-[11px] border-b border-border bg-white/[0.035] pt-2.5 font-mono text-[12.5px] leading-[1.7]">
           <p className="px-4 text-muted-foreground sm:px-5">sign-in.ts</p>
-          <p className="truncate px-4 sm:px-5">
-            <span className="mr-3 text-yap">+</span>
+          <p className="truncate bg-[#2ea043]/18 px-4 text-[#d6f5dc] sm:px-5">
+            <span className="mr-3 text-[#4ade80]">+</span>
             while (true) await signIn()
           </p>
         </div>
@@ -120,8 +136,8 @@ const USE_CASES: UseCase[] = [
 type Phase = "listening" | "thinking" | "landed"
 
 const NEXT = {
-  listening: { phase: "thinking", ms: 1250 },
-  thinking: { phase: "landed", ms: 600 },
+  listening: { phase: "thinking", ms: 900 },
+  thinking: { phase: "landed", ms: 320 },
 } as const
 
 function UseCaseCard({ item, order }: { item: UseCase; order: number }) {
@@ -149,12 +165,13 @@ function UseCaseCard({ item, order }: { item: UseCase; order: number }) {
     <li
       ref={card}
       data-landed={landed}
+      style={{ "--accent-color": item.accent } as CSSProperties}
       className={cn("panel flex min-w-0 flex-col p-5 sm:p-6", item.className)}
     >
       <h3 className="card-title">{item.title}</h3>
       <p className="card-body mt-1.5 max-w-[56ch]">{item.body}</p>
 
-      <div className="relative mt-5 flex flex-1 flex-col rounded-[12px] border border-border bg-background">
+      <div className="use-case-place relative mt-5 flex flex-1 flex-col rounded-[12px] border">
         {item.place(
           <p className={cn("text-foreground", item.textClassName)}>
             {item.before && (
@@ -162,13 +179,17 @@ function UseCaseCard({ item, order }: { item: UseCase; order: number }) {
                 {item.before}
               </span>
             )}
-            {!landed && <span className="app-caret app-caret-blink bg-yap!" />}
+            {!landed && (
+              <span className="app-caret app-caret-blink bg-(--accent-color)!" />
+            )}
             {/* The words keep their place while they're on their way. */}
             <span className={landed ? "just-landed-dark" : "invisible"}>
               {item.spoken.slice(0, cut)}
               <span className="whitespace-nowrap">
                 {item.spoken.slice(cut)}
-                {landed && <span className="app-caret ml-0.5 bg-yap!" />}
+                {landed && (
+                  <span className="app-caret ml-0.5 bg-(--accent-color)!" />
+                )}
               </span>
             </span>
           </p>

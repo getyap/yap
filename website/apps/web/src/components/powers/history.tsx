@@ -14,12 +14,55 @@ const ENTRIES = [
   { time: "10:15", text: "Buy more karaoke batteries. And earplugs." },
   { time: "09:40", text: "Ask Priya for that broccoli soup recipe." },
   { time: "08:02", text: "I will definitely go to the gym tomorrow." },
-]
+].map((entry) => ({ ...entry, seconds: babble(entry.text).seconds }))
 /** The list shows this many, so it never changes height. */
 const ROWS = 4
 
 /* Spelled the way people actually type them. Yap finds two of each. */
 const TYPOS = ["karoke", "definitly", "brocoli"]
+
+const clock = (seconds: number) =>
+  `0:${String(Math.max(1, Math.round(seconds))).padStart(2, "0")}`
+
+/** The shape of a recording: loud on the words, quiet between them. */
+const shapeOf = (text: string) =>
+  Array.from({ length: 17 }, (_, i) => {
+    const letter = text[Math.floor((i / 17) * text.length)]
+    if (letter === " ") return 3
+    return 5 + ((text.charCodeAt(i) * 7 + i * 5) % 11)
+  })
+
+/** How long a clip is, until you play it. Then it shows you where it's up to. */
+function Clip({ entry, on }: { entry: (typeof ENTRIES)[number]; on: boolean }) {
+  const shape = shapeOf(entry.text)
+  const bars = shape.map((height, i) => <span key={i} style={{ height }} />)
+  return (
+    <span
+      aria-hidden="true"
+      className="relative h-5 w-[66px] flex-none max-sm:hidden"
+    >
+      <span
+        className={cn(
+          "tabular absolute inset-0 text-right font-mono text-[12.5px] leading-5 text-muted-foreground transition-opacity duration-150 ease-out",
+          on && "opacity-0"
+        )}
+      >
+        {clock(entry.seconds)}
+      </span>
+      {on && (
+        <span className="pill-enter absolute inset-0">
+          <span className="clip">{bars}</span>
+          <span
+            className="clip clip-played"
+            style={{ animationDuration: `${entry.seconds}s` }}
+          >
+            {bars}
+          </span>
+        </span>
+      )}
+    </span>
+  )
+}
 
 function Highlighted({
   text,
@@ -48,12 +91,19 @@ function Highlighted({
 /** Search as you type, typos included, and play any of it back. */
 export function History() {
   const [query, setQuery] = useState("")
-  const [playing, setPlaying] = useState<{
-    time: string
-    seconds: number
-  } | null>(null)
+  const [playing, setPlaying] = useState<string | null>(null)
   const stop = useRef(() => {})
   useEffect(() => () => stop.current(), [])
+  // The clip's own length ends it, not an animation, which may be switched off.
+  useEffect(() => {
+    const entry = ENTRIES.find(({ time }) => time === playing)
+    if (!entry) return
+    const timer = window.setTimeout(
+      () => setPlaying(null),
+      entry.seconds * 1000
+    )
+    return () => window.clearTimeout(timer)
+  }, [playing])
 
   const found = ENTRIES.map((entry) => ({
     ...entry,
@@ -64,10 +114,9 @@ export function History() {
 
   const toggle = (entry: (typeof ENTRIES)[number]) => {
     stop.current()
-    if (playing?.time === entry.time) return setPlaying(null)
-    const { sound, seconds } = babble(entry.text)
-    stop.current = play(sound)
-    setPlaying({ time: entry.time, seconds })
+    if (playing === entry.time) return setPlaying(null)
+    stop.current = play(babble(entry.text).sound)
+    setPlaying(entry.time)
   }
 
   return (
@@ -102,11 +151,12 @@ export function History() {
         </div>
         <ul className="h-[212px] sm:h-[184px]">
           {found.map((entry) => {
-            const on = playing?.time === entry.time
+            const on = playing === entry.time
             return (
               <li
                 key={entry.time}
-                className="relative flex min-h-[46px] items-center gap-3 px-4 py-1.5 max-sm:min-h-[53px]"
+                data-playing={on || undefined}
+                className="relative flex min-h-[46px] items-center gap-3.5 py-1.5 pr-2 pl-4 transition-colors duration-150 data-playing:bg-white/[0.045] max-sm:min-h-[53px]"
               >
                 <span className="tabular flex-none font-mono text-[12.5px] text-muted-foreground max-sm:hidden">
                   {entry.time}
@@ -114,30 +164,31 @@ export function History() {
                 <p className="min-w-0 flex-1 text-[14px] leading-[1.4]">
                   <Highlighted text={entry.text} ranges={entry.ranges!} />
                 </p>
+                <Clip entry={entry} on={on} />
                 <button
                   type="button"
                   aria-label={`${on ? "Stop" : "Play"}: ${entry.text}`}
                   onClick={() => toggle(entry)}
                   className="relative grid size-8 flex-none cursor-pointer place-items-center rounded-[8px] text-muted-foreground transition-[scale,color] duration-150 ease-out after:absolute after:-inset-1.5 hover:text-foreground active:scale-[0.96]"
                 >
-                  {on ? (
-                    <Square
-                      aria-hidden="true"
-                      className="size-3.5 fill-current"
-                    />
-                  ) : (
+                  <span className="icon-swap">
                     <Play
                       aria-hidden="true"
+                      data-shown={!on}
                       className="ml-0.5 size-3.5 fill-current"
                     />
-                  )}
+                    <Square
+                      aria-hidden="true"
+                      data-shown={on}
+                      className="size-3.5 fill-current"
+                    />
+                  </span>
                 </button>
                 {on && (
                   <span
                     aria-hidden="true"
-                    className="history-progress"
-                    style={{ animationDuration: `${playing.seconds}s` }}
-                    onAnimationEnd={() => setPlaying(null)}
+                    className="clip-line sm:hidden"
+                    style={{ animationDuration: `${entry.seconds}s` }}
                   />
                 )}
               </li>

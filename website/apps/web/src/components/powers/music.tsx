@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react"
+import { useEffect, useRef, useState } from "react"
 import {
   Slider,
   SliderControl,
@@ -8,15 +8,17 @@ import {
 } from "@ui-sdk/react/slider"
 import { Volume2, VolumeX } from "lucide-react"
 
+import { Swap } from "@/components/swap"
 import { usePress } from "@/lib/hooks"
 import { setHushed, setVolume, useJukebox } from "@/lib/jukebox"
 
-/** A tap still mutes long enough to notice. */
-const SHORTEST_HUSH = 1400
+/** A tap still mutes long enough to notice. The key itself is up the moment you are. */
+const SHORTEST_HUSH = 500
 
 /** Set any volume, hold to talk, let go: it comes back to exactly where it was. */
 export function Music() {
   const { volume, hushed } = useJukebox()
+  const [held, setHeld] = useState(false)
   const timer = useRef<number | undefined>(undefined)
   useEffect(
     () => () => {
@@ -29,9 +31,12 @@ export function Music() {
   const press = usePress(
     () => {
       window.clearTimeout(timer.current)
+      setHeld(true)
       setHushed(true)
     },
     (heldMs) => {
+      setHeld(false)
+      window.clearTimeout(timer.current)
       timer.current = window.setTimeout(
         () => setHushed(false),
         Math.max(0, SHORTEST_HUSH - heldMs)
@@ -39,7 +44,6 @@ export function Music() {
     }
   )
   const silent = hushed || volume === 0
-  const Icon = silent ? VolumeX : Volume2
 
   return (
     <div className="flex flex-1 flex-col justify-end gap-3">
@@ -53,9 +57,11 @@ export function Music() {
             <p className="truncate text-[14.5px] font-medium">
               Lo-fi beats to yap to
             </p>
-            <p className="truncate text-[13px] text-muted-foreground">
-              {hushed ? "Shh, you're talking" : "DJ Backspace"}
-            </p>
+            <Swap
+              lines={["DJ Backspace", "Shh, you're talking"]}
+              shown={hushed ? 1 : 0}
+              className="text-[13px] text-muted-foreground"
+            />
           </div>
           <span aria-hidden="true" data-muted={silent} className="music-bars">
             {[0, -0.35, -0.8, -0.15, -0.6].map((delay) => (
@@ -64,11 +70,13 @@ export function Music() {
           </span>
         </div>
         <div className="mt-4 flex items-center gap-3">
-          <Icon
+          <span
             aria-hidden="true"
-            className="size-4 flex-none text-muted-foreground"
-            strokeWidth={2}
-          />
+            className="icon-swap flex-none text-muted-foreground"
+          >
+            <Volume2 data-shown={!silent} className="size-4" strokeWidth={2} />
+            <VolumeX data-shown={silent} className="size-4" strokeWidth={2} />
+          </span>
           <Slider
             value={hushed ? 0 : volume}
             onValueChange={(value) => setVolume(value)}
@@ -96,8 +104,8 @@ export function Music() {
       <button
         type="button"
         {...press}
-        data-down={hushed || undefined}
-        data-live={hushed || undefined}
+        data-down={held || undefined}
+        data-live={held || undefined}
         className="yap-key yap-key-small"
       >
         <span className="yap-key-cap">Hold to talk</span>

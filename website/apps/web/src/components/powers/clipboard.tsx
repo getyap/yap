@@ -9,6 +9,7 @@ import {
 import { cn } from "@workspace/ui/lib/utils"
 
 import { ReplayButton } from "@/components/replay-button"
+import { Swap } from "@/components/swap"
 import type { Platform } from "@/lib/release"
 
 const COPIED = "example.com/cat-hats"
@@ -17,6 +18,8 @@ const SAID = "You have to see this right now."
 /** Copy, dictate, paste: the thing you copied first is still what comes out. */
 export function Clipboard({ platform }: { platform: Platform }) {
   const [step, setStep] = useState<0 | 1 | 2>(0)
+  // Yapping again starts a fresh message, so it fades in like the first one did.
+  const [take, setTake] = useState(0)
   const pasteKeys = platform === "macos" ? "⌘V" : "Ctrl V"
 
   return (
@@ -32,13 +35,19 @@ export function Clipboard({ platform }: { platform: Platform }) {
           <Link aria-hidden="true" className="size-3.5 flex-none text-yap" />
           <span className="truncate">{COPIED}</span>
         </span>
-        <span className="ml-auto flex-none text-[12.5px] text-muted-foreground">
-          {step === 2 ? "still there" : "copied"}
-        </span>
+        <Swap
+          lines={["copied", "still there"]}
+          shown={step === 2 ? 1 : 0}
+          className="ml-auto flex-none text-right text-[12.5px] text-muted-foreground"
+        />
       </div>
 
       <p className="min-h-[92px] flex-1 rounded-[10px] border border-border bg-background px-3.5 py-3 text-[14.5px] leading-[1.6]">
-        {step > 0 && <span className="just-landed-dark">{SAID}</span>}
+        {step > 0 && (
+          <span key={take} className="just-landed-dark">
+            {SAID}
+          </span>
+        )}
         {step > 1 && (
           <>
             {" "}
@@ -61,7 +70,10 @@ export function Clipboard({ platform }: { platform: Platform }) {
         <ReplayButton
           icon={Mic}
           className="flex-1 justify-center"
-          onClick={() => setStep(1)}
+          onClick={() => {
+            setStep(1)
+            setTake(take + 1)
+          }}
         >
           Yap a message
         </ReplayButton>

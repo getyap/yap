@@ -1,5 +1,7 @@
 import { Fragment } from "react"
 
+import { WindowsLogo } from "@/components/brand-logos"
+
 /** Keep the side of a shortcut explicit without printing it on the keycap. */
 export function KeyCombo({ keys }: { keys: string[] }) {
   return (
@@ -14,7 +16,16 @@ export function KeyCombo({ keys }: { keys: string[] }) {
           {key.startsWith("Right ") && (
             <span className="text-xs text-muted-foreground">Right</span>
           )}
-          <kbd className="kbd">{key.replace(/^Right /, "")}</kbd>
+          <kbd className="kbd">
+            {key === "Meta" ? (
+              <>
+                <WindowsLogo className="size-3" />
+                <span className="sr-only">Windows</span>
+              </>
+            ) : (
+              key.replace(/^Right /, "")
+            )}
+          </kbd>
         </Fragment>
       ))}
     </>

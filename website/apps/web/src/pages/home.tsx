@@ -48,7 +48,7 @@ export function HomePage() {
         </Reveal>
 
         <Reveal>
-          <Benchmarks platform={platform} />
+          <Benchmarks />
         </Reveal>
 
         <Reveal>
@@ -56,11 +56,7 @@ export function HomePage() {
         </Reveal>
 
         <Reveal>
-          <InstallSection
-            platform={platform}
-            detected={detected}
-            onPlatformChange={setPlatform}
-          />
+          <InstallSection platform={platform} onPlatformChange={setPlatform} />
         </Reveal>
       </main>
 

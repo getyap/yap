@@ -2,10 +2,20 @@
 import { useEffect, useRef, useState, type ReactNode } from "react"
 import {
   SegmentedControl,
-  SegmentedControlIndicator,
   SegmentedControlItem,
 } from "@ui-sdk/react/segmented-control"
-import { Check, Copy, Mic, RotateCcw, X } from "lucide-react"
+import {
+  AudioLines,
+  Check,
+  Copy,
+  Lock,
+  Mic,
+  RotateCcw,
+  StickyNote,
+  TextCursorInput,
+  X,
+  type LucideIcon,
+} from "lucide-react"
 
 import { cn } from "@workspace/ui/lib/utils"
 
@@ -20,6 +30,7 @@ type Moment = "hold" | "ramble" | "drop" | "nowhere" | "mic" | "retry"
 const MOMENTS: {
   id: Moment
   label: string
+  icon: LucideIcon
   caption: string
   /** How long it stays up when the tour runs by itself. */
   ms: number
@@ -27,36 +38,42 @@ const MOMENTS: {
   {
     id: "hold",
     label: "Quick thought",
+    icon: AudioLines,
     caption: "Hold the key, say it, let go. Faster than picking an emoji.",
     ms: 3600,
   },
   {
     id: "ramble",
     label: "Big ramble",
+    icon: Lock,
     caption: "Lock it on, put your feet up and keep going. No hands needed.",
     ms: 3800,
   },
   {
     id: "drop",
     label: "And… done",
+    icon: TextCursorInput,
     caption: "Your words land about a second later, right where you were.",
     ms: 4200,
   },
   {
     id: "nowhere",
     label: "No text box",
+    icon: StickyNote,
     caption: "Forgot to click somewhere first? Your words wait on a card.",
     ms: 4400,
   },
   {
     id: "mic",
     label: "New mic",
+    icon: Mic,
     caption: "Plug one in or yank one out. You'll know which one is listening.",
     ms: 3400,
   },
   {
     id: "retry",
     label: "Second chance",
+    icon: RotateCcw,
     caption: "Wi-Fi blinked? Your recording is safe. One tap tries again.",
     ms: 4000,
   },
@@ -447,22 +464,37 @@ export function FlowSection({ platform }: { platform: Platform }) {
             aria-label="Pick a moment"
             className="flow-moments"
           >
-            <SegmentedControlIndicator />
-            {MOMENTS.map((item) => (
-              <SegmentedControlItem key={item.id} value={item.id}>
-                <span className="flow-label">{item.label}</span>
-                <span className="flow-caption">{item.caption}</span>
-                {/* This bar is the clock: when it fills, the next moment starts. */}
-                {item.id === moment && (
-                  <span
+            {MOMENTS.map((item, i) => (
+              <SegmentedControlItem
+                key={item.id}
+                value={item.id}
+                aria-label={item.label}
+                data-passed={i < index || undefined}
+                data-last={i === MOMENTS.length - 1 || undefined}
+              >
+                <span className="flow-stop">
+                  <item.icon
                     aria-hidden="true"
-                    className="flow-clock"
-                    style={{ animationDuration: `${item.ms}ms` }}
-                    onAnimationEnd={() =>
-                      setMoment(MOMENTS[(index + 1) % MOMENTS.length].id)
-                    }
+                    className="size-4"
+                    strokeWidth={2}
                   />
-                )}
+                </span>
+                <span className="flow-text">
+                  <span className="flow-label">{item.label}</span>
+                  <span className="flow-caption">{item.caption}</span>
+                </span>
+                {/* This line is the clock: when it fills, the next moment starts. */}
+                <span aria-hidden="true" className="flow-track">
+                  {item.id === moment && (
+                    <span
+                      className="flow-clock"
+                      style={{ animationDuration: `${item.ms}ms` }}
+                      onAnimationEnd={() =>
+                        setMoment(MOMENTS[(index + 1) % MOMENTS.length].id)
+                      }
+                    />
+                  )}
+                </span>
               </SegmentedControlItem>
             ))}
           </SegmentedControl>
@@ -479,7 +511,10 @@ export function FlowSection({ platform }: { platform: Platform }) {
               <Keys moment={moment} platform={platform} />
             </div>
           </div>
-          <p className="flow-caption-below">{active.caption}</p>
+          <p className="flow-caption-below">
+            <strong>{active.label}</strong>
+            <span>{active.caption}</span>
+          </p>
         </div>
       </div>
     </section>

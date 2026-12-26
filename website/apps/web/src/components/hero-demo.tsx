@@ -145,17 +145,17 @@ function untilNext(state: State, paused: boolean): number | null {
   const auto = state.driver === "auto"
   switch (state.phase) {
     case "idle":
-      return auto && !paused ? 1000 : null
+      return auto && !paused ? 420 : null
     case "talk": {
       const word = wordsOf(SCRIPT[state.app][lineAt(state)].said)[state.spoken]
-      if (word) return state.rushed ? 38 : msToSay(word.text)
-      return state.held ? null : 320
+      if (word) return state.rushed ? 16 : msToSay(word.text)
+      return state.held ? null : 90
     }
-    // Yap Cloud takes 0.7 to 1.0 seconds, so the demo does too.
+    // Long enough to see it think, short enough that nobody waits for a demo.
     case "think":
-      return 780
+      return 240
     case "landed":
-      return auto ? (paused ? null : 1700) : 1500
+      return auto ? (paused ? null : 1300) : 1100
   }
 }
 
@@ -249,43 +249,6 @@ export function HeroDemo({ platform }: { platform: Platform }) {
         if (!event.currentTarget.contains(event.relatedTarget)) setBusy(false)
       }}
     >
-      <SegmentedControl
-        aria-label="Yap into"
-        value={app}
-        onValueChange={(value) => {
-          if (value) dispatch({ type: "open", app: value as AppId })
-        }}
-        className="hero-apps"
-      >
-        <SegmentedControlIndicator />
-        {APP_ORDER.map((id) => (
-          <SegmentedControlItem key={id} value={id} className="gap-1.5">
-            {id === "notes" ? (
-              <NotebookPen
-                aria-hidden="true"
-                className="size-4 flex-none text-[#ffd52e]"
-                strokeWidth={2}
-              />
-            ) : (
-              <img
-                src={`/logos/${id === "slack" ? "slack" : "claude-code"}.svg`}
-                alt=""
-                width={16}
-                height={16}
-                className="size-4 flex-none object-contain"
-              />
-            )}
-            {id === "claude" ? (
-              <span>
-                Claude<span className="max-[379px]:hidden"> Code</span>
-              </span>
-            ) : (
-              APPS[id].label
-            )}
-          </SegmentedControlItem>
-        ))}
-      </SegmentedControl>
-
       <div aria-hidden="true" className="hero-windows">
         {APP_ORDER.map((id) => {
           const { Window } = APPS[id]
@@ -306,6 +269,42 @@ export function HeroDemo({ platform }: { platform: Platform }) {
           )
         })}
       </div>
+
+      {/* The apps live where they would on a real desktop: in the dock. */}
+      <SegmentedControl
+        aria-label="Yap into"
+        value={app}
+        onValueChange={(value) => {
+          if (value) dispatch({ type: "open", app: value as AppId })
+        }}
+        className="hero-dock"
+      >
+        <SegmentedControlIndicator />
+        {APP_ORDER.map((id) => (
+          <SegmentedControlItem key={id} value={id}>
+            <span aria-hidden="true" data-app={id} className="hero-dock-icon">
+              {id === "notes" ? (
+                <NotebookPen className="size-4" strokeWidth={2.2} />
+              ) : (
+                <img
+                  src={`/logos/${id === "slack" ? "slack" : "claude-code"}.svg`}
+                  alt=""
+                  width={17}
+                  height={17}
+                  className="size-[17px] object-contain"
+                />
+              )}
+            </span>
+            {id === "claude" ? (
+              <span>
+                Claude<span className="max-[399px]:hidden"> Code</span>
+              </span>
+            ) : (
+              APPS[id].label
+            )}
+          </SegmentedControlItem>
+        ))}
+      </SegmentedControl>
 
       <div className="hero-you">
         {/* Every quote shares one cell, so the tallest sets the height for good. */}

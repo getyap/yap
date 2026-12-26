@@ -77,9 +77,9 @@
   --radius: 10px;
 
   /* Data colors. --yap marks Yap in every chart, so nothing else may use it
-     there. The rest is HQL's order, checked for color-blind separation. */
-  --yap: #2dd4bf;
-  --chart-1: #338ced;
+     there. It is the same green as --success, and other apps are gray. */
+  --yap: #86efac;
+  --chart-1: #737373;
   --chart-2: #e76624;
   --chart-3: #00a888;
 }

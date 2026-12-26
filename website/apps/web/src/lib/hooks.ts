@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useRef,
   useState,
@@ -68,42 +69,56 @@ export function useArrival(ref: RefObject<Element | null>, threshold = 0.4) {
   return stage
 }
 
-/** A key you can hold with a mouse, a finger, Space or Enter, or just tap. */
+/**
+ * A key you can hold with a mouse, a finger, Space or Enter, or just tap. However the
+ * hold ends, it ends: the release is caught on the window, so letting go outside the
+ * key, switching apps or a scroll taking over the finger can't leave it down.
+ */
 export function usePress(onDown: () => void, onUp: (heldMs: number) => void) {
   const since = useRef<number | null>(null)
+  const unlisten = useRef(() => {})
+  const latest = useRef(onUp)
+  useEffect(() => {
+    latest.current = onUp
+  })
+
+  const up = useCallback(() => {
+    if (since.current === null) return
+    const held = performance.now() - since.current
+    since.current = null
+    unlisten.current()
+    latest.current(held)
+  }, [])
+  useEffect(() => up, [up])
 
   const down = () => {
     if (since.current !== null) return
     since.current = performance.now()
+    const watching = new AbortController()
+    const { signal } = watching
+    unlisten.current = () => watching.abort()
+    for (const type of ["pointerup", "pointercancel", "blur", "pagehide"]) {
+      window.addEventListener(type, up, { signal })
+    }
+    window.addEventListener("keyup", (e) => isPressKey(e.key) && up(), {
+      signal,
+    })
+    document.addEventListener("visibilitychange", up, { signal })
     onDown()
   }
-  const up = () => {
-    if (since.current === null) return
-    const held = performance.now() - since.current
-    since.current = null
-    onUp(held)
-  }
-  const isPressKey = (event: KeyboardEvent) =>
-    event.key === " " || event.key === "Enter"
 
   return {
     onPointerDown: (event: PointerEvent<HTMLElement>) => {
-      if (event.button !== 0) return
-      event.currentTarget.setPointerCapture(event.pointerId)
-      down()
+      if (event.button === 0 && event.isPrimary) down()
     },
-    onPointerUp: up,
-    onPointerCancel: up,
-    onLostPointerCapture: up,
     onKeyDown: (event: KeyboardEvent) => {
-      if (!isPressKey(event)) return
+      if (!isPressKey(event.key)) return
       event.preventDefault()
       if (!event.repeat) down()
     },
+    // Without this, Space and Enter would also click.
     onKeyUp: (event: KeyboardEvent) => {
-      if (!isPressKey(event)) return
-      event.preventDefault()
-      up()
+      if (isPressKey(event.key)) event.preventDefault()
     },
     onBlur: up,
     // Screen readers click without a pointer or a key.
@@ -116,3 +131,5 @@ export function usePress(onDown: () => void, onUp: (heldMs: number) => void) {
     onContextMenu: (event: MouseEvent) => event.preventDefault(),
   }
 }
+
+const isPressKey = (key: string) => key === " " || key === "Enter"

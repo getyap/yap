@@ -22,19 +22,19 @@ export type ModelLineup = {
    crates/yap-core/src/local_asr.rs on Windows and Linux. */
 const ONNX_MODELS: LocalModel[] = [
   {
-    name: "Cohere Transcribe 2.0 Nano",
-    lab: "cohere",
-    traits: "The all-rounder",
-    languages: "14 languages",
-    size: "489 MB",
+    name: "Parakeet Ultra",
+    lab: "nvidia",
+    traits: "Fast and reliable",
+    languages: "25 European languages",
+    size: "668 MB",
     recommended: true,
   },
   {
-    name: "Parakeet Ultra",
-    lab: "nvidia",
-    traits: "Fast",
-    languages: "25 European languages",
-    size: "668 MB",
+    name: "Cohere Transcribe 2.0 Nano",
+    lab: "cohere",
+    traits: "Best for longer clips",
+    languages: "14 languages",
+    size: "489 MB",
   },
   {
     name: "Parakeet TDT v3",
@@ -59,19 +59,12 @@ export const MODEL_LINEUPS: Record<Platform, ModelLineup> = {
   macos: {
     models: [
       {
-        name: "Cohere Transcribe 2.0 Nano",
-        lab: "cohere",
-        traits: "The all-rounder",
-        languages: "14 languages",
-        size: "530 MB",
-        recommended: true,
-      },
-      {
         name: "Underdog Bark 3.0",
         lab: "underdog",
-        traits: "The little one",
+        traits: "Compact, high English accuracy",
         languages: "English",
         size: "435 MB",
+        recommended: true,
       },
       {
         name: "Parakeet Unified",
@@ -86,6 +79,13 @@ export const MODEL_LINEUPS: Record<Platform, ModelLineup> = {
         traits: "Fast",
         languages: "25 European languages",
         size: "632 MB",
+      },
+      {
+        name: "Cohere Transcribe 2.0 Nano",
+        lab: "cohere",
+        traits: "Best for longer clips",
+        languages: "14 languages",
+        size: "454 MB",
       },
       {
         name: "Cohere Transcribe 2.0",

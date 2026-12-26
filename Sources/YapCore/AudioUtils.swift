@@ -137,4 +137,75 @@ public enum AudioUtils {
         }
         return false
     }
+
+    /// Trims leading and trailing dead silence while preserving speech with small margins.
+    /// Requires 3 consecutive speech-like frames (60 ms) so isolated keyboard clicks do not anchor
+    /// the start of a clip. Returns the original slice when no sustained speech span is found.
+    public static func trimSilence(
+        samples: [Int16],
+        sampleRate: Int = 16_000,
+        prePadMs: Int = 80,
+        postPadMs: Int = 120
+    ) -> [Int16] {
+        let frameSize = sampleRate / 50 // 20 ms
+        guard frameSize > 0, samples.count >= frameSize * 6 else { return samples }
+
+        let frameCount = samples.count / frameSize
+        var frameDBs = [Float]()
+        frameDBs.reserveCapacity(frameCount)
+        var frameZCRs = [Float]()
+        frameZCRs.reserveCapacity(frameCount)
+        let invFrameCount = invScaleSq / Double(frameSize)
+        let invFrameSizeF = 1.0 / Float(frameSize)
+
+        samples.withUnsafeBufferPointer { buf in
+            guard let basePtr = buf.baseAddress else { return }
+            for f in 0..<frameCount {
+                let frame = basePtr + f * frameSize
+                var crossings: Int32 = 0
+                for i in 1..<frameSize {
+                    crossings &+= Int32(UInt16(bitPattern: frame[i] ^ frame[i - 1]) >> 15)
+                }
+                let power = Double(sumOfSquares(frame, frameSize)) * invFrameCount
+                let db: Float = power > 1e-14 ? Float(10.0 * log10(power)) : -120.0
+                frameDBs.append(db)
+                frameZCRs.append(Float(crossings) * invFrameSizeF)
+            }
+        }
+
+        let sortedDB = frameDBs.sorted()
+        let floorIdx = max(0, min(sortedDB.count - 1, sortedDB.count / 5))
+        let noiseFloor = sortedDB[floorIdx]
+        let threshold = max(-45.0, min(-28.0, noiseFloor + 8.0))
+
+        var firstSpeechFrame: Int?
+        var lastSpeechFrame: Int?
+        var consecutive = 0
+        for i in 0..<frameCount {
+            if frameDBs[i] >= threshold && frameZCRs[i] <= 0.45 {
+                consecutive += 1
+                if consecutive >= 3 {
+                    if firstSpeechFrame == nil {
+                        firstSpeechFrame = i - 2
+                    }
+                    lastSpeechFrame = i + 1
+                }
+            } else {
+                consecutive = 0
+            }
+        }
+
+        guard let first = firstSpeechFrame, let last = lastSpeechFrame, first < last else {
+            return samples
+        }
+
+        let prePadSamples = max(0, prePadMs) * sampleRate / 1000
+        let postPadSamples = max(0, postPadMs) * sampleRate / 1000
+        let start = max(0, first * frameSize - prePadSamples)
+        let end = min(samples.count, last * frameSize + postPadSamples)
+        guard end - start >= frameSize * 6, (start > 0 || end < samples.count) else {
+            return samples
+        }
+        return Array(samples[start..<end])
+    }
 }

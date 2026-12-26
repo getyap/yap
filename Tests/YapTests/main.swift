@@ -887,7 +887,9 @@ runTest("transcription plan keeps chosen on-device models off the network") {
 runTest("model catalog sizes and tiered on-device lineup") {
     expect(ModelCatalog.sizeLabel(bytes: 632_000_000) == "632 MB", "MB label")
     expect(ModelCatalog.sizeLabel(bytes: 4_300_000_000) == "4.3 GB", "GB label")
-    expect(ModelCatalog.info(for: .cohereTranscribe2Nano).isRecommended, "Cohere Transcribe 2.0 Nano is the recommended local model")
+    expect(ModelCatalog.info(for: .bark3).isRecommended, "Underdog Bark 3.0 is the recommended local model")
+    expect(!ModelCatalog.info(for: .cohereTranscribe2Nano).isRecommended, "Cohere Transcribe 2.0 Nano is not the default recommendation")
+    expect(ModelCatalog.onDevice.first?.id == .bark3, "recommended model appears first")
     let downloadable = ModelCatalog.onDevice.filter(\.id.needsDownload)
     expect(downloadable.count == 5, "five downloadable local models")
     for info in downloadable {
@@ -899,6 +901,29 @@ runTest("model catalog sizes and tiered on-device lineup") {
         expect(TranscriptionPlan.make(config: cfg, downloaded: []) == .init(primary: .appleSpeech, fallback: nil),
                "missing \(info.id.rawValue) degrades to Apple Speech, never cloud")
     }
+}
+
+runTest("AudioUtils.trimSilence strips dead margins and ignores transient clicks") {
+    let sr = 16_000
+    let silence = [Int16](repeating: 0, count: sr)
+    expect(AudioUtils.trimSilence(samples: silence).count == silence.count, "silence-only returns unchanged")
+
+    // 500 ms silence with a 20 ms transient key click at 200 ms, then 500 ms 440 Hz tone, then 500 ms silence.
+    var clip = [Int16](repeating: 0, count: sr / 2)
+    for i in (sr / 5)..<(sr / 5 + 160) {
+        clip[i] = (i % 2 == 0) ? 12_000 : -12_000
+    }
+    let tone = (0..<(sr / 2)).map { i in
+        Int16(sin(2.0 * Double.pi * 440.0 * Double(i) / Double(sr)) * 10_000.0)
+    }
+    clip.append(contentsOf: tone)
+    clip.append(contentsOf: [Int16](repeating: 0, count: sr / 2))
+
+    let trimmed = AudioUtils.trimSilence(samples: clip, sampleRate: sr, prePadMs: 80, postPadMs: 120)
+    // Expect ~700 ms (80 ms pre + 500 ms tone + 120 ms post), far shorter than 1500 ms.
+    expect(trimmed.count >= Int(Double(sr) * 0.65) && trimmed.count <= Int(Double(sr) * 0.80),
+           "trimmed clip keeps speech plus margins (got \(trimmed.count) samples)")
+    expect(AudioUtils.hasSpeech(samples: trimmed), "trimmed clip still contains speech")
 }
 
 @MainActor

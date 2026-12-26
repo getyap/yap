@@ -407,6 +407,82 @@ pub fn has_speech(samples: &[i16], sample_rate: usize) -> bool {
     false
 }
 
+/// Trims leading and trailing dead silence while preserving speech with small margins.
+/// Requires 3 consecutive speech-like frames (60 ms) so isolated keyboard clicks do not anchor
+/// the start of a clip. Returns the original slice when no sustained speech span is found.
+pub fn trim_silence(
+    samples: &[i16],
+    sample_rate: usize,
+    pre_pad_ms: usize,
+    post_pad_ms: usize,
+) -> &[i16] {
+    let frame_size = sample_rate / 50; // 20 ms = 320 samples at 16 kHz
+    if frame_size == 0 || samples.len() < frame_size * 6 {
+        return samples;
+    }
+
+    let frame_count = samples.len() / frame_size;
+    let mut frame_dbs = Vec::with_capacity(frame_count);
+    let mut frame_zcrs = Vec::with_capacity(frame_count);
+
+    for frame in samples.chunks_exact(frame_size) {
+        let energy: u64 = frame.iter().map(|&s| square(s)).sum();
+        let crossings: u32 = frame
+            .iter()
+            .zip(&frame[1..])
+            .map(|(&prev, &s)| u32::from((prev < 0) != (s < 0)))
+            .sum();
+        let rms = (energy as f64 * POWER_SCALE / frame_size as f64).sqrt();
+        let db: f32 = if rms > 1e-7 {
+            (20.0 * rms.log10()) as f32
+        } else {
+            -120.0
+        };
+        frame_dbs.push(db);
+        frame_zcrs.push(crossings as f32 / frame_size as f32);
+    }
+
+    let mut ranked_db = frame_dbs.clone();
+    let floor_idx = (frame_count / 5).min(frame_count - 1);
+    let noise_floor = *ranked_db
+        .select_nth_unstable_by(floor_idx, f32::total_cmp)
+        .1;
+    let threshold = (-45.0_f32).max((-28.0_f32).min(noise_floor + 8.0));
+
+    let mut first_speech: Option<usize> = None;
+    let mut last_speech: Option<usize> = None;
+    let mut consecutive = 0usize;
+    for i in 0..frame_count {
+        if frame_dbs[i] >= threshold && frame_zcrs[i] <= 0.45 {
+            consecutive += 1;
+            if consecutive >= 3 {
+                if first_speech.is_none() {
+                    first_speech = Some(i - 2);
+                }
+                last_speech = Some(i + 1);
+            }
+        } else {
+            consecutive = 0;
+        }
+    }
+
+    let (Some(first), Some(last)) = (first_speech, last_speech) else {
+        return samples;
+    };
+    if first >= last {
+        return samples;
+    }
+
+    let pre_pad = pre_pad_ms.saturating_mul(sample_rate) / 1000;
+    let post_pad = post_pad_ms.saturating_mul(sample_rate) / 1000;
+    let start = (first * frame_size).saturating_sub(pre_pad);
+    let end = (last * frame_size + post_pad).min(samples.len());
+    if end.saturating_sub(start) < frame_size * 6 {
+        return samples;
+    }
+    &samples[start..end]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -431,6 +507,32 @@ mod tests {
         assert!(!has_speech(&[], 16_000));
         assert!(!has_speech(&[1000i16; 100], 16_000));
         assert!(!has_speech(&[1000i16; 16_000], 0));
+    }
+
+    #[test]
+    fn trim_silence_strips_dead_margins_and_ignores_transient_clicks() {
+        let sr = 16_000usize;
+        let silence = vec![0i16; sr];
+        assert_eq!(trim_silence(&silence, sr, 80, 120).len(), silence.len());
+
+        // 500 ms silence with a 10 ms high-ZCR click at 200 ms, 500 ms 440 Hz tone, 500 ms silence.
+        let mut clip = vec![0i16; sr / 2];
+        for (i, sample) in clip[sr / 5..sr / 5 + 160].iter_mut().enumerate() {
+            *sample = if i % 2 == 0 { 12_000 } else { -12_000 };
+        }
+        clip.extend(
+            (0..sr / 2)
+                .map(|i| ((2.0 * PI * 440.0 * i as f64 / sr as f64).sin() * 10_000.0) as i16),
+        );
+        clip.extend(std::iter::repeat_n(0i16, sr / 2));
+
+        let trimmed = trim_silence(&clip, sr, 80, 120);
+        assert!(
+            trimmed.len() >= (sr * 65 / 100) && trimmed.len() <= (sr * 80 / 100),
+            "expected ~700 ms trimmed clip, got {} samples",
+            trimmed.len()
+        );
+        assert!(has_speech(trimmed, sr));
     }
 
     #[test]

@@ -19,10 +19,10 @@ Yap does the same job on macOS, Windows and Linux. [Platform parity](PLATFORM-PA
 
   | Model | macOS (Core ML) | Windows & Linux (ONNX Runtime) | Languages |
   | --- | ---: | ---: | --- |
-  | **Cohere Transcribe 2.0 Nano** (recommended) | 530 MB | 489 MB | 14 |
-  | **Parakeet Ultra** | 632 MB | 668 MB | 25 European |
-  | **Underdog Bark 3.0** (compact) | 435 MB | – | English |
+  | **Underdog Bark 3.0** (recommended on macOS) | 435 MB | – | English |
+  | **Parakeet Ultra** (recommended on Windows & Linux) | 632 MB | 668 MB | 25 European |
   | **Parakeet Unified** (fastest) | 610 MB | – | English |
+  | **Cohere Transcribe 2.0 Nano** (best for longer clips) | 454 MB | 489 MB | 14 |
   | **Cohere Transcribe 2.0** (highest accuracy, 16 GB+ RAM) | 4.3 GB | – | 14 |
   | **Apple Speech** (lower accuracy) | Built in | – | Varies |
   | **Parakeet TDT v3** | – | 660 MB | 25 European |

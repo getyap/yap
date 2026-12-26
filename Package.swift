@@ -12,7 +12,7 @@ let package = Package(
     dependencies: [
         // On-device Parakeet (Core ML / Neural Engine). Traits off: ASR only, no TTS,
         // diarization, or the ~8 MB NeMo text-normalization engine.
-        .package(url: "https://github.com/FluidInference/FluidAudio.git", exact: "0.18.6", traits: [])
+        .package(url: "https://github.com/FluidInference/FluidAudio.git", exact: "0.18.8", traits: [])
     ],
     targets: [
         .target(

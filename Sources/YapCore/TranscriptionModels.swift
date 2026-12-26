@@ -53,10 +53,10 @@ public enum ModelCatalog {
     public static let cohereTranscribe2Nano = TranscriptionModelInfo(
         id: .cohereTranscribe2Nano,
         name: "Cohere Transcribe 2.0 Nano",
-        summary: "Accurate · 14 languages · Balanced",
-        // Sum of cohere_encoder.mlmodelc, cohere_decoder_cache_external_v3.mlmodelc, and vocab.json (q8).
-        downloadBytes: 530_000_000,
-        isRecommended: true,
+        summary: "14 languages · Best for longer clips",
+        // Sum of cohere_encoder_v3, cohere_decoder_cache_external_v5_int8, cohere_cross_kv, and vocab.json (q8).
+        downloadBytes: 454_000_000,
+        isRecommended: false,
         credit: "Cohere Transcribe 2.0 Nano (0.45B) by Cohere Labs · Apache 2.0",
         creditURL: URL(string: "https://huggingface.co/FluidInference/cohere-transcribe-2.0-nano-coreml")
     )
@@ -67,7 +67,7 @@ public enum ModelCatalog {
         summary: "Compact · High English accuracy",
         // Sum of Encoder, Decoder, and JointDecisionv3 in FluidInference/bark-3.0-coreml/bark-3.0.
         downloadBytes: 435_000_000,
-        isRecommended: false,
+        isRecommended: true,
         credit: "Underdog Bark 3.0 by Conway Research, post-trained from Parakeet TDT v3 · CC BY 4.0",
         creditURL: URL(string: "https://huggingface.co/FluidInference/bark-3.0-coreml")
     )
@@ -98,8 +98,8 @@ public enum ModelCatalog {
         id: .cohereTranscribe2,
         name: "Cohere Transcribe 2.0",
         summary: "Highest accuracy · 14 languages · 16 GB+ RAM",
-        // Sum of cohere_encoder.mlmodelc, cohere_decoder_cache_external_v3.mlmodelc, and vocab.json (f16).
-        downloadBytes: 4_300_000_000,
+        // Sum of cohere_encoder_v3, cohere_decoder_cache_external_v5, cohere_cross_kv, and vocab.json (f16).
+        downloadBytes: 4_255_000_000,
         isRecommended: false,
         credit: "Cohere Transcribe 2.0 (2.15B) by Cohere Labs · Apache 2.0",
         creditURL: URL(string: "https://huggingface.co/FluidInference/cohere-transcribe-2.0-coreml")
@@ -117,10 +117,10 @@ public enum ModelCatalog {
 
     /// On-device models in display order.
     public static let onDevice: [TranscriptionModelInfo] = [
-        cohereTranscribe2Nano,
         bark3,
         parakeetUnified,
         parakeetUltra,
+        cohereTranscribe2Nano,
         cohereTranscribe2,
         appleSpeech,
     ]

@@ -41,7 +41,7 @@ public static class ModelTests
         suite.Add("state: models from yap.exe", () =>
         {
             var models = GoldenState().Models;
-            Check.Equal("cohere-transcribe-2-nano parakeet-ultra parakeet-v3 parakeet-v2", string.Join(" ", models.Select(m => m.Id)));
+            Check.Equal("parakeet-ultra cohere-transcribe-2-nano parakeet-v3 parakeet-v2", string.Join(" ", models.Select(m => m.Id)));
             Check.Equal(ModelStatus.Downloading, models[2].Status);
             Check.Equal(0.5, models[2].Progress);
             Check.That(models.All(m => m.Name != "" && m.SizeLabel != "" && m.License != "" && m.FolderPath != ""), "labels");

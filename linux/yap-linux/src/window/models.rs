@@ -436,7 +436,7 @@ mod tests {
         let ids: Vec<_> = catalog.iter().map(|m| m["id"].as_str().unwrap()).collect();
         assert_eq!(
             ids,
-            ["cohere-transcribe-2-nano", "parakeet-ultra", "parakeet-v3", "parakeet-v2"]
+            ["parakeet-ultra", "cohere-transcribe-2-nano", "parakeet-v3", "parakeet-v2"]
         );
         let recommended = catalog.iter().filter(|m| m["recommended"] == true);
         assert_eq!(recommended.count(), 1);

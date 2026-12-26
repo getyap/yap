@@ -255,7 +255,7 @@ mod tests {
         let folder = dir.join("models").join("cohere-transcribe-2-nano");
         let descriptor = local_asr::descriptor(TranscriptionModelId::CohereTranscribe2Nano).unwrap();
         assert_eq!(
-            state["models"][0],
+            state["models"][1],
             json!({
                 "id": "cohere-transcribe-2-nano",
                 "name": "Cohere Transcribe 2.0 Nano",
@@ -265,7 +265,7 @@ mod tests {
                 "languages": descriptor.languages.join(", "),
                 "license": "Apache 2.0",
                 "repo_url": descriptor.repo_url,
-                "recommended": true,
+                "recommended": false,
                 "status": "downloading",
                 "progress": 0.5,
                 "error": null,
@@ -282,8 +282,8 @@ mod tests {
         assert_eq!(
             statuses,
             [
-                ("cohere-transcribe-2-nano", "downloading"),
                 ("parakeet-ultra", "not_downloaded"),
+                ("cohere-transcribe-2-nano", "downloading"),
                 ("parakeet-v3", "failed"),
                 ("parakeet-v2", "preparing"),
             ]

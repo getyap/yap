@@ -24,7 +24,8 @@ fn model_ids_match_the_macos_app_and_round_trip() {
 fn catalog_is_consistent() {
     assert!(descriptor(Cloud).is_none());
     assert_eq!(MODELS.iter().filter(|model| model.recommended).count(), 1);
-    assert_eq!(MODELS[0].id, CohereTranscribe2Nano);
+    assert_eq!(MODELS[0].id, ParakeetUltra);
+    assert!(MODELS[0].recommended);
     for id in TranscriptionModelId::ALL.into_iter().skip(1) {
         let model = descriptor(id).unwrap();
         let bytes: u64 = model.files.iter().map(|file| file.expected_bytes).sum();

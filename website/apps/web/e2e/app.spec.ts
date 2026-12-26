@@ -344,6 +344,37 @@ const HERO_BOXES = [
   ".hero-hint",
 ]
 
+test("the demo shadow stays steady while two apps overlap", async ({ page }) => {
+  await page.goto("/")
+  const stage = stageOf(page)
+  const windows = stage.locator(".hero-windows")
+  await expect(windows).toBeVisible()
+  await page.evaluate(() => document.fonts.ready)
+  const { x, y, width, height } = (await windows.boundingBox())!
+  // Stay left of the floating microphone indicator.
+  const shadow = () =>
+    page.screenshot({
+      clip: { x: x + 40, y: y + height + 10, width: width / 2, height: 16 },
+    })
+  const before = await shadow()
+  await windows.evaluate((stack) => {
+    // Freeze the overlap in the same render, before a slow test runner can miss it.
+    const observer = new MutationObserver(() => {
+      observer.disconnect()
+      for (const animation of stack.getAnimations({ subtree: true })) {
+        if (animation instanceof CSSTransition) {
+          animation.pause()
+          animation.currentTime = 125
+        }
+      }
+    })
+    observer.observe(stack, { subtree: true, attributeFilter: ["data-active"] })
+  })
+  await stage.getByRole("radio", { name: "Slack" }).click()
+  await expect(windows.locator(".hero-window:visible")).toHaveCount(2)
+  expect((await shadow()).equals(before)).toBe(true)
+})
+
 /* The corrections are the cleanup model's own output, from Tests/cleanup.tsv,
    crates/yap-core/src/cleanup/mod.rs and #cleanup. */
 for (const [app, struck, typed] of [

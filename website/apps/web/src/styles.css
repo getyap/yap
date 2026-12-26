@@ -619,10 +619,16 @@
   min-width: 0;
   overflow: hidden;
   border-radius: 12px;
+  text-align: left;
+}
+
+/* The hero apps overlap during the crossfade, so only their shared frame casts a shadow. */
+.hero-windows,
+.flow-window .app-window {
+  border-radius: 12px;
   box-shadow:
     0 0 0 1px rgb(0 0 0 / 28%),
     0 24px 60px -12px rgb(0 0 0 / 60%);
-  text-align: left;
 }
 
 @keyframes caret-blink {

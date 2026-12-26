@@ -1,7 +1,10 @@
 import type { Platform } from "@/lib/release"
 
+export type Lab = "cohere" | "nvidia" | "apple" | "underdog"
+
 export type LocalModel = {
   name: string
+  lab: Lab
   traits: string
   languages: string
   size: string
@@ -10,9 +13,8 @@ export type LocalModel = {
 
 export type ModelLineup = {
   models: LocalModel[]
-  /** Who takes over when the internet goes away. */
+  /** Who takes over when the internet goes away, until you pick someone else. */
   backup: string
-  fallback: string
   note?: string
 }
 
@@ -21,6 +23,7 @@ export type ModelLineup = {
 const ONNX_MODELS: LocalModel[] = [
   {
     name: "Cohere Transcribe 2.0 Nano",
+    lab: "cohere",
     traits: "The all-rounder",
     languages: "14 languages",
     size: "489 MB",
@@ -28,28 +31,26 @@ const ONNX_MODELS: LocalModel[] = [
   },
   {
     name: "Parakeet Ultra",
+    lab: "nvidia",
     traits: "Fast",
     languages: "25 European languages",
     size: "668 MB",
   },
   {
     name: "Parakeet TDT v3",
+    lab: "nvidia",
     traits: "Fast",
     languages: "25 European languages",
     size: "660 MB",
   },
   {
     name: "Parakeet TDT v2",
+    lab: "nvidia",
     traits: "Fast",
     languages: "English",
     size: "646 MB",
   },
 ]
-
-const ONNX_BACKUP = "Your model"
-
-const ONNX_FALLBACK =
-  "Wi-Fi gone? Yap can switch to any model you've downloaded. You pick which."
 
 const ONNX_NOTE =
   "Macs come with a speech recognizer built in. Here, going offline takes one of these downloads first."
@@ -59,6 +60,7 @@ export const MODEL_LINEUPS: Record<Platform, ModelLineup> = {
     models: [
       {
         name: "Cohere Transcribe 2.0 Nano",
+        lab: "cohere",
         traits: "The all-rounder",
         languages: "14 languages",
         size: "530 MB",
@@ -66,49 +68,50 @@ export const MODEL_LINEUPS: Record<Platform, ModelLineup> = {
       },
       {
         name: "Underdog Bark 3.0",
+        lab: "underdog",
         traits: "The little one",
         languages: "English",
         size: "435 MB",
       },
       {
         name: "Parakeet Unified",
+        lab: "nvidia",
         traits: "The fastest",
         languages: "English",
         size: "610 MB",
       },
       {
         name: "Parakeet Ultra",
+        lab: "nvidia",
         traits: "Fast",
         languages: "25 European languages",
         size: "632 MB",
       },
       {
         name: "Cohere Transcribe 2.0",
+        lab: "cohere",
         traits: "The most accurate, for 16 GB of RAM and up",
         languages: "14 languages",
         size: "4.3 GB",
       },
       {
         name: "Apple Speech",
+        lab: "apple",
         traits: "Already on your Mac, less accurate",
         languages: "Varies",
         size: "Built in",
       },
     ],
     backup: "Apple Speech",
-    fallback:
-      "Wi-Fi gone? Apple Speech steps in, or any model you've downloaded.",
   },
   windows: {
     models: ONNX_MODELS,
-    backup: ONNX_BACKUP,
-    fallback: ONNX_FALLBACK,
+    backup: ONNX_MODELS[0].name,
     note: ONNX_NOTE,
   },
   linux: {
     models: ONNX_MODELS,
-    backup: ONNX_BACKUP,
-    fallback: ONNX_FALLBACK,
+    backup: ONNX_MODELS[0].name,
     note: ONNX_NOTE,
   },
 }

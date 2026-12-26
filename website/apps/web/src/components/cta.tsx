@@ -15,9 +15,9 @@ type Props = {
 
 const VARIANTS = {
   primary:
-    "border-white border-b-[#b8b8b8] bg-primary text-primary-foreground hover:bg-[#e4e4e4]",
+    "border-transparent bg-primary text-primary-foreground hover:bg-[#dedede]",
   outline:
-    "border-white/15 bg-white/[0.03] text-foreground hover:border-white/25 hover:bg-white/[0.08]",
+    "border-white/14 bg-transparent text-foreground hover:border-white/28 hover:bg-white/[0.06]",
 }
 
 export function Cta({
@@ -26,7 +26,7 @@ export function Cta({
   variant = "primary",
   icon = variant === "primary" ? (
     <Download
-      className="size-[17px] transition-transform duration-150 ease-out group-hover:translate-y-0.5"
+      className="size-4 transition-transform duration-150 ease-out group-hover:translate-y-0.5"
       strokeWidth={2.25}
     />
   ) : undefined,
@@ -43,9 +43,9 @@ export function Cta({
       rel={newTab ? "noopener noreferrer" : undefined}
       data-cta={variant}
       className={cn(
-        "group inline-flex h-11 items-center justify-center gap-2.5 rounded-[10px] border px-[18px] text-[15px] font-medium tracking-[-0.01em] whitespace-nowrap select-none max-sm:flex-1",
+        "group inline-flex h-10 items-center justify-center gap-2 rounded-[9px] border px-3.5 text-[14.5px] leading-none font-medium tracking-[-0.01em] whitespace-nowrap select-none",
         "transition-[scale,background-color,border-color] duration-150 ease-out active:scale-[0.96]",
-        icon && "pl-4",
+        icon && "pl-3",
         VARIANTS[variant],
         className
       )}

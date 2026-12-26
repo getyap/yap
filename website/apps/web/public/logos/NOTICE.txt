@@ -1,4 +1,6 @@
 Brand logos in this folder come from svgl (https://svgl.app). Each mark belongs to its owner.
+nvidia.svg is svgl's icon cropped to the eye, because the name below it is unreadable
+at list size. brand-logos.tsx draws svgl's Apple and Windows marks in the text color.
 svgl's license:
 
 MIT License

@@ -8,10 +8,9 @@ import {
 } from "@ui-sdk/react/tabs"
 import { Check, Copy, Terminal } from "lucide-react"
 
-import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
 
-import { KeyCombo } from "@/components/key-combo"
+import { AppleLogo, PlatformLogo, WindowsLogo } from "@/components/brand-logos"
 import { Cta } from "@/components/cta"
 import {
   PLATFORMS,
@@ -83,118 +82,121 @@ function CommandBar({ label, command }: { label: string; command: string }) {
   )
 }
 
+const LOGOS = {
+  macos: <AppleLogo className="-mt-0.5 size-4" />,
+  windows: <WindowsLogo className="size-[15px]" />,
+  linux: undefined,
+}
+
+/** One system's download, and how to get going. */
+function Details({ id }: { id: Platform }) {
+  const info = PLATFORMS[id]
+  return (
+    <>
+      <div className="flex flex-col justify-between gap-x-16 gap-y-7 lg:flex-row lg:items-start">
+        <div className="max-w-[60ch] text-[15px] leading-[1.6]">
+          <p className="font-medium text-foreground">{info.requirements}</p>
+          <p className="mt-1.5 text-pretty text-muted-foreground">
+            {info.steps.split(/(yap\u00a0--toggle)/).map((part, i) =>
+              i % 2 ? (
+                <code
+                  key={i}
+                  className="font-mono text-[13.5px] whitespace-nowrap text-foreground/90"
+                >
+                  {part}
+                </code>
+              ) : (
+                part
+              )
+            )}
+          </p>
+        </div>
+
+        <div className="flex shrink-0 flex-col items-start gap-3 lg:items-end">
+          <Cta href={info.downloadUrl} icon={LOGOS[id]} download>
+            {info.downloadLabel}
+          </Cta>
+          <p className="text-[13px] text-muted-foreground">
+            {VERSION} · {info.size} ·{" "}
+            <a
+              href={RELEASE_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-foreground/85 underline decoration-white/25 underline-offset-3 transition-colors duration-150 hover:text-foreground hover:decoration-white/60"
+            >
+              Release notes
+            </a>
+          </p>
+        </div>
+      </div>
+
+      {info.commands.map((c) => (
+        <div key={c.label} className="mt-8">
+          <CommandBar {...c} />
+        </div>
+      ))}
+    </>
+  )
+}
+
 type InstallSectionProps = {
   platform: Platform
-  detected: Platform | null
   onPlatformChange: (platform: Platform) => void
 }
 
 export function InstallSection({
   platform,
-  detected,
   onPlatformChange,
 }: InstallSectionProps) {
   return (
     <section id="install" className="section">
       <div className="site-container">
-        <div className="panel p-5 min-[360px]:p-7 sm:p-10">
-          <Tabs
-            value={platform}
-            onValueChange={(value) => {
-              if (value) onPlatformChange(value as Platform)
-            }}
-          >
-            <div className="flex flex-col justify-between gap-6 sm:flex-row sm:items-end">
-              <div className="max-w-xl">
-                <h2 className="section-heading section-title">
-                  Ready in thirty seconds.
-                </h2>
-                <p className="mt-3 text-[15px] leading-[1.6] text-muted-foreground">
-                  Download it, open it, say hello. Free and open source, on all
-                  three.
-                </p>
-              </div>
-
-              <TabsList
-                aria-label="Choose your platform"
-                className="w-fit shrink-0 flex-nowrap"
-              >
-                <TabsIndicator />
-                {PLATFORM_ORDER.map((id) => (
-                  <TabsTab key={id} value={id}>
-                    {PLATFORMS[id].label}
-                  </TabsTab>
-                ))}
-              </TabsList>
+        <Tabs
+          value={platform}
+          onValueChange={(value) => {
+            if (value) onPlatformChange(value as Platform)
+          }}
+          className="panel p-5 min-[360px]:p-7 sm:p-10"
+        >
+          <div className="flex flex-col justify-between gap-6 sm:flex-row sm:items-end">
+            <div className="max-w-xl">
+              <h2 className="section-heading section-title">
+                Ready in thirty seconds.
+              </h2>
+              <p className="mt-3 text-[15px] leading-[1.6] text-muted-foreground">
+                Download it, open it, say hello. Free and open source, on all
+                three.
+              </p>
             </div>
 
-            {PLATFORM_ORDER.map((id) => {
-              const info = PLATFORMS[id]
-              return (
-                <TabsPanel
-                  key={id}
-                  value={id}
-                  className="mt-8 border-t border-border pt-7 outline-none"
-                >
-                  <div className="flex flex-col justify-between gap-8 lg:flex-row lg:items-start">
-                    <div className="max-w-xl">
-                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[12.5px] text-muted-foreground">
-                        <span className="font-medium text-foreground/90">
-                          {info.requirements}
-                        </span>
-                        {detected === id && (
-                          <Badge
-                            variant="outline"
-                            className="border-yap/30 bg-yap/10 text-yap"
-                          >
-                            That's you
-                          </Badge>
-                        )}
-                      </div>
-                      <p className="mt-3 text-[15px] leading-[1.6] text-muted-foreground">
-                        {info.steps}
-                      </p>
-                      <dl className="mt-5 flex flex-wrap gap-x-6 gap-y-3">
-                        {info.shortcuts.map((s) => (
-                          <div key={s.label} className="flex flex-col gap-1.5">
-                            <dt className="text-[12px] text-muted-foreground">
-                              {s.label}
-                            </dt>
-                            <dd className="flex items-center gap-1">
-                              <KeyCombo keys={s.keys} />
-                            </dd>
-                          </div>
-                        ))}
-                      </dl>
-                    </div>
+            <TabsList
+              aria-label="Choose your platform"
+              className="platform-tabs w-fit shrink-0 flex-nowrap"
+            >
+              <TabsIndicator />
+              {PLATFORM_ORDER.map((id) => (
+                <TabsTab key={id} value={id}>
+                  <PlatformLogo platform={id} />
+                  {PLATFORMS[id].label}
+                </TabsTab>
+              ))}
+            </TabsList>
+          </div>
 
-                    <div className="flex shrink-0 flex-col gap-2.5 lg:items-end">
-                      <div className="flex flex-wrap items-center gap-3">
-                        <Cta href={info.downloadUrl} download>
-                          {info.downloadLabel}
-                        </Cta>
-                        <Cta href={RELEASE_URL} variant="outline">
-                          {VERSION} release notes
-                        </Cta>
-                      </div>
-                      <span className="text-[12.5px] text-muted-foreground">
-                        {VERSION} · {info.size} · {info.memory}
-                      </span>
-                    </div>
-                  </div>
-
-                  {info.commands.length > 0 && (
-                    <div className="mt-7 flex flex-col gap-5">
-                      {info.commands.map((c) => (
-                        <CommandBar key={c.label} {...c} />
-                      ))}
-                    </div>
-                  )}
-                </TabsPanel>
-              )
-            })}
-          </Tabs>
-        </div>
+          <div className="tab-stack mt-8 border-t border-border pt-8">
+            {/* Holds room for the longest one, so switching never moves the page. */}
+            {PLATFORM_ORDER.map((id) => (
+              <div key={id} aria-hidden="true" inert className="invisible">
+                <Details id={id} />
+              </div>
+            ))}
+            {PLATFORM_ORDER.map((id) => (
+              <TabsPanel key={id} value={id} className="outline-none">
+                <Details id={id} />
+              </TabsPanel>
+            ))}
+          </div>
+        </Tabs>
       </div>
     </section>
   )

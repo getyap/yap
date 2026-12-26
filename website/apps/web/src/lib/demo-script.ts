@@ -94,9 +94,10 @@ export function wordsOf(said: Said): SpokenWord[] {
   )
 }
 
-/** Longer words take longer to say, and commas breathe. */
+/** Longer words take longer to say, and commas breathe. About twice as fast as anyone
+    really talks, so a whole dictation is over in a second or so. */
 export function msToSay(word: string) {
-  return 105 + word.length * 17 + (/[,.?]$/.test(word) ? 130 : 0)
+  return 44 + word.length * 7 + (/[,.?]$/.test(word) ? 45 : 0)
 }
 
 /** Long words are loud, commas dip, and once you've run out of words it goes quiet. */

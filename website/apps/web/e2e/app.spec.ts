@@ -7,7 +7,14 @@ declare global {
   }
 }
 
+const problems: string[] = []
+
 test.beforeEach(async ({ page }) => {
+  problems.length = 0
+  page.on("pageerror", (e) => problems.push(e.message))
+  page.on("console", (message) => {
+    if (message.type() === "error") problems.push(message.text())
+  })
   await page.route("**/*", (route) => {
     const url = new URL(route.request().url())
     if (url.hostname === "127.0.0.1" || url.hostname === "localhost") {
@@ -27,6 +34,9 @@ test.beforeEach(async ({ page }) => {
     }
   })
 })
+
+// Whatever a test did, the console stayed quiet.
+test.afterEach(() => expect(problems).toEqual([]))
 
 const sounds = (page: Page) => page.evaluate(() => window.sounds)
 
@@ -63,9 +73,6 @@ const watchLayout = (page: Page, selectors: string[]) =>
 const layouts = (page: Page) => page.evaluate(() => [...window.geometry])
 
 test("renders the hero and accessible platform tabs", async ({ page }) => {
-  const errors: string[] = []
-  page.on("pageerror", (e) => errors.push(e.message))
-
   await page.goto("/")
   await expect(
     page.getByRole("link", { name: "Skip to content" })
@@ -84,9 +91,12 @@ test("renders the hero and accessible platform tabs", async ({ page }) => {
   await expect(
     page.getByRole("link", { name: /Download \.dmg/ })
   ).toHaveAttribute("href", /v0\.9\.0\/yap-v0\.9\.0\.dmg$/)
-  await expect(install).toContainText(
-    "v0.9.0 · 2.9 MB · 34.6 MB of memory at idle"
+  await expect(install).toContainText("v0.9.0 · 2.9 MB · Release notes")
+  await expect(macTab.locator("img")).toHaveAttribute(
+    "src",
+    "/logos/apple_dark.svg"
   )
+  await expect(install.getByText("That's you")).toHaveCount(0)
   await expect(macTab).toHaveAttribute("aria-selected", "true")
   await expect(macTab).toHaveAttribute("tabindex", "0")
   await expect(winTab).toHaveAttribute("tabindex", "-1")
@@ -99,9 +109,7 @@ test("renders the hero and accessible platform tabs", async ({ page }) => {
   await expect(
     page.getByRole("link", { name: /Download installer/ })
   ).toHaveAttribute("href", /v0\.9\.0\/yap-v0\.9\.0-windows-x64-setup\.exe$/)
-  await expect(install).toContainText(
-    "v0.9.0 · 57.7 MB · 18.4 MB of memory at idle"
-  )
+  await expect(install).toContainText("v0.9.0 · 57.7 MB · Release notes")
 
   await page.keyboard.press("ArrowRight")
   await expect(linuxTab).toBeFocused()
@@ -109,9 +117,7 @@ test("renders the hero and accessible platform tabs", async ({ page }) => {
   await expect(
     page.getByRole("link", { name: /Download \.tar\.gz/ })
   ).toHaveAttribute("href", /yap-v0\.9\.0-linux-x86_64\.tar\.gz$/)
-  await expect(install).toContainText(
-    "v0.9.0 · 15.0 MB · 24.5 MB of memory at idle"
-  )
+  await expect(install).toContainText("v0.9.0 · 15.0 MB · Release notes")
 
   const panelId = await linuxTab.getAttribute("aria-controls")
   expect(panelId).toBeTruthy()
@@ -124,8 +130,6 @@ test("renders the hero and accessible platform tabs", async ({ page }) => {
   await page
     .getByRole("button", { name: "Copy one-line install command" })
     .click()
-
-  expect(errors).toEqual([])
 })
 
 test("sections appear in order and every link reaches one", async ({
@@ -333,7 +337,7 @@ const stageOf = (page: Page) => page.getByRole("group", { name: "Try Yap" })
 const HERO_BOXES = [
   ".hero-v2 [data-cta]",
   ".hero-stage",
-  ".hero-apps",
+  ".hero-dock",
   ".hero-windows",
   ".hero-bubble",
   ".yap-key",
@@ -359,18 +363,39 @@ for (const [app, struck, typed] of [
     const stage = stageOf(page)
     await stage.getByRole("radio", { name: app }).click()
     await watchLayout(page, HERO_BOXES)
-    await stage.getByRole("button", { name: "Hold to yap" }).click()
-
-    await expect(stage.locator(".hero-pill .voice-bar").first()).toBeVisible()
-    await expect(stage.locator(".hero-pill .voice-spinner")).toBeVisible({
-      timeout: 9000,
+    // It's over too quickly to poll for, so write down everything the voice shows.
+    await page.evaluate(() => {
+      const seen = new Set<string>()
+      Object.assign(window, { seen })
+      const look = () => {
+        for (const part of ["voice-bar", "voice-spinner"]) {
+          if (document.querySelector(`.hero-pill .${part}`)) seen.add(part)
+        }
+      }
+      // The demo may already be talking by itself.
+      look()
+      new MutationObserver(look).observe(
+        document.querySelector(".hero-pill")!,
+        {
+          childList: true,
+          subtree: true,
+        }
+      )
     })
+    const pressed = Date.now()
+    await stage.getByRole("button", { name: "Hold to yap" }).click()
     await expect(
       stage.locator('.hero-bubble > [data-shown="true"] .cut-on')
     ).toHaveText([...struck])
     await expect(stage.getByRole("status")).toHaveText(
       `Typed into ${app}: ${typed}`
     )
+    expect(Date.now() - pressed, "snappy").toBeLessThan(2600)
+    expect(
+      await page.evaluate(() => [
+        ...(window as unknown as { seen: Set<string> }).seen,
+      ])
+    ).toEqual(["voice-bar", "voice-spinner"])
     await expect(
       stage.locator('.hero-window[data-active="true"] .just-landed')
     ).toHaveText(typed)
@@ -425,7 +450,7 @@ test("the demo plays itself, presses its own key and waits while you look", asyn
   await stage.hover({ position: { x: 20, y: 200 } })
   const landed = stage.locator('.hero-window[data-active="true"] .just-landed')
   await expect(landed).toHaveText("We need 15 boxes.", { timeout: 9000 })
-  await page.waitForTimeout(3200)
+  await page.waitForTimeout(2200)
   await expect(key).not.toHaveAttribute("data-down", "true")
   await page.mouse.move(2, 2)
   await expect(key).toHaveAttribute("data-down", "true", { timeout: 9000 })
@@ -465,8 +490,9 @@ for (const width of [320, 390, 1024, 1440]) {
     expect(await keyWidth("Shift")).toBeGreaterThan(await keyWidth("command"))
     expect(await keyWidth("command")).toBeGreaterThan(await keyWidth("Ctrl"))
     await expect(
-      page.locator(".key, kbd").filter({ hasText: /right/i })
+      page.locator(".key, kbd").filter({ hasText: /right|meta/i })
     ).toHaveCount(0)
+    await expect(page.locator('.key[data-key="Meta"] svg path')).toHaveCount(1)
 
     const start = page.locator(".combo-start")
     const initialX = (await start.boundingBox())!.x
@@ -549,6 +575,8 @@ test("the shortcut swap runs on one quick spring, blurred only while it's fast",
     t: number
     word: number
     cap: number
+    /** How far the row reaches past the words either side of it, in px. */
+    over: number
     blur: [number, number]
     filter: string
   }
@@ -565,10 +593,16 @@ test("the shortcut swap runs on one quick spring, blurred only while it's fast",
           const row = document.querySelector(".combo-row[data-enter]")
           if (row) {
             const style = getComputedStyle(row)
+            const box = row.getBoundingClientRect()
+            const end = document.querySelector(".combo-end")!
             log.push({
               t: now,
               word: word.getBoundingClientRect().x - from,
               cap: new DOMMatrix(style.transform).m42,
+              over: Math.max(
+                word.getBoundingClientRect().right - box.left,
+                box.right - end.getBoundingClientRect().left
+              ),
               blur: [lens.stdDeviationX.baseVal, lens.stdDeviationY.baseVal],
               filter: style.filter,
             })
@@ -590,6 +624,8 @@ test("the shortcut swap runs on one quick spring, blurred only while it's fast",
     if (frame.t - frames[0].t > 400) {
       expect(Math.abs(frame.cap)).toBeLessThan(0.5)
     }
+    // Whole caps, and never on top of the words.
+    expect(frame.over).toBeLessThan(0)
     // The sides of the caps never blur, and a filter with nothing to do comes off.
     expect(frame.blur[0]).toBe(0)
     expect(frame.filter === "none").toBe(frame.blur[1] === 0)
@@ -601,6 +637,26 @@ test("the shortcut swap runs on one quick spring, blurred only while it's fast",
   const last = frames.findLast((frame) => frame.blur[1] > 0)!
   expect(last.t - frames[0].t).toBeLessThan(260)
   expect(frames.at(-1)!.blur).toEqual([0, 0])
+
+  // Nothing between a cap and the page may crop it, or its blur gets sliced.
+  const croppers = await page
+    .locator(".combo-row")
+    .first()
+    .evaluate((row) => {
+      const found: string[] = []
+      for (let n: Element | null = row; n && !n.matches(".hero-v2");) {
+        const { overflow, maskImage, clipPath } = getComputedStyle(n)
+        if (
+          overflow !== "visible" ||
+          maskImage !== "none" ||
+          clipPath !== "none"
+        )
+          found.push(n.className)
+        n = n.parentElement
+      }
+      return found
+    })
+  expect(croppers).toEqual([])
 })
 
 /* ---------- Everything you can poke ---------- */
@@ -690,6 +746,7 @@ test("the flow tour moves on by itself and pauses while you look", async ({
   await flow.evaluate((node) => node.scrollIntoView({ block: "center" }))
   const checked = flow.getByRole("radio", { checked: true })
   await expect(checked).toContainText("Quick thought")
+  await expect(flow.getByRole("radio")).toHaveCount(6)
   await expect(checked).toContainText("Big ramble", { timeout: 9000 })
   await flow.hover()
   await expect(flow.locator(".flow-clock")).toHaveCSS(
@@ -723,7 +780,7 @@ const CLEANUP = [
   ],
 ] as const
 
-test("cleanup turns on and off, and only claims what the model does", async ({
+test("cleanup edits in place, and only claims what the model does", async ({
   page,
 }) => {
   await page.goto("/")
@@ -734,9 +791,9 @@ test("cleanup turns on and off, and only claims what the model does", async ({
   const cleanup = section.getByRole("switch", { name: "Cleanup" })
   await expect(cleanup).toBeChecked()
 
-  const visibleWidth = (row: Locator) =>
-    row.locator(".cleanup-gap").evaluateAll((gaps) =>
-      gaps.map((gap) => ({
+  const gaps = (row: Locator) =>
+    row.locator("[data-live] .cleanup-gap").evaluateAll((nodes) =>
+      nodes.map((gap) => ({
         gone: (gap as HTMLElement).dataset.gone,
         width: gap.getBoundingClientRect().width,
       }))
@@ -749,10 +806,12 @@ test("cleanup turns on and off, and only claims what the model does", async ({
       await expect(row.getByText(/^Yap types:/)).toHaveText(
         `Yap types: ${on ? pasted : said}`
       )
+      // One sentence per row: the same one, before and after.
+      await expect(row.locator("[data-live]")).toHaveCount(1)
     }
     await settle(section)
     for (const row of await rows.all()) {
-      for (const { gone, width } of await visibleWidth(row)) {
+      for (const { gone, width } of await gaps(row)) {
         if (gone === "true") expect(width).toBeLessThan(0.5)
         else expect(width).toBeGreaterThan(4)
       }
@@ -760,28 +819,68 @@ test("cleanup turns on and off, and only claims what the model does", async ({
   }
 
   await check(true)
-  await expect(section.getByText("9 words quietly binned")).toBeVisible()
+  await expect(section.getByText("9 words quietly binned.")).toBeVisible()
   const { height } = (await section.boundingBox())!
 
   await cleanup.click()
   await check(false)
   await expect(section.getByText("So… Tuesday?")).toHaveCSS("opacity", "1")
-  await expect(
-    section.getByRole("button", { name: /^Replay/ }).first()
-  ).toBeDisabled()
+  // One button for the whole section, and nothing to replay while cleanup is off.
+  const replay = section.getByRole("button", { name: /Replay/ })
+  await expect(replay).toHaveCount(1)
+  await expect(replay).toBeDisabled()
 
   await cleanup.press("Space")
   await check(true)
-
-  const replay = section.getByRole("button", {
-    name: "Replay: Let's meet on Wednesday.",
-  })
   await replay.click()
-  await expect(rows.first().getByText(/^Yap types:/)).toHaveText(
-    "Yap types: Let's meet on Tuesday, sorry, Wednesday."
-  )
+  for (const [i, [said]] of CLEANUP.entries()) {
+    await expect(rows.nth(i).getByText(/^Yap types:/)).toHaveText(
+      `Yap types: ${said}`
+    )
+  }
   await check(true)
   expect((await section.boundingBox())!.height).toBeCloseTo(height, 1)
+})
+
+test("the words you took back turn to sand, and the air clears after", async ({
+  page,
+}) => {
+  await page.goto("/")
+  await page.evaluate(() => document.fonts.ready)
+  const section = page.locator("#cleanup")
+  await section.locator("ul").scrollIntoViewIfNeeded()
+  const replay = section.getByRole("button", { name: /Replay/ })
+  // It tidies itself up once as you arrive. Let that gust die down first.
+  await expect(replay).toBeDisabled()
+  await expect(replay).toBeEnabled()
+  await page.waitForTimeout(2400)
+  /** Grains in the air on each frame, until it has been clear for a while. */
+  const flight = page.evaluate(
+    () =>
+      new Promise<number[]>((resolve) => {
+        const canvas =
+          document.querySelector<HTMLCanvasElement>(".cleanup-sand")!
+        const counts: number[] = []
+        const from = performance.now()
+        const tick = () => {
+          const { width, height } = canvas
+          const { data } = canvas
+            .getContext("2d")!
+            .getImageData(0, 0, width, height)
+          let lit = 0
+          for (let i = 3; i < data.length; i += 16) if (data[i]) lit++
+          counts.push(lit)
+          if (performance.now() - from < 4200) requestAnimationFrame(tick)
+          else resolve(counts)
+        }
+        tick()
+      })
+  )
+  await replay.click()
+  const counts = await flight
+  expect(Math.max(...counts)).toBeGreaterThan(300)
+  expect(counts[0]).toBe(0)
+  expect(counts.at(-1)).toBe(0)
 })
 
 test("cleanup never moves the rows around it, however they wrap", async ({
@@ -819,11 +918,13 @@ test("the six superpowers do what they say", async ({ page }) => {
       has: page.getByRole("heading", { name }),
     })
 
-  const airpods = card("Your AirPods keep sounding gorgeous")
+  const airpods = card("Your AirPods stay in stereo")
+  // It's the Bluetooth mic that costs you the music, not the AirPods.
+  await expect(airpods).toContainText(/AirPods mic drops your music.*\(HFP\)/)
   await airpods.getByRole("radio", { name: "AirPods mic" }).click()
-  await expect(airpods.getByRole("status")).toHaveText(/Call mode/)
-  await airpods.getByRole("radio", { name: "Laptop mic" }).click()
-  await expect(airpods.getByRole("status")).toHaveText(/Full stereo/)
+  await expect(airpods.getByRole("status")).toHaveText(/call quality/)
+  await airpods.getByRole("radio", { name: "Mac's mic" }).click()
+  await expect(airpods.getByRole("status")).toHaveText(/full stereo/)
 
   const clipboard = card("Your clipboard? Right where you left it.")
   const paste = clipboard.getByRole("button", { name: /^Paste/ })
@@ -844,9 +945,9 @@ test("the six superpowers do what they say", async ({ page }) => {
     const button = spacing.getByRole("button", { name: `Put it ${spot}` })
     // The one already filled has no gap left to click.
     if (await button.count()) await button.click()
-    await expect(spacing.locator("p:not([aria-hidden])").nth(2)).toHaveText(
-      sentence
-    )
+    await expect(
+      spacing.locator('.swap > [data-shown="true"]').first()
+    ).toHaveText(sentence)
     await expect(spacing.getByRole("status")).toHaveText(why)
   }
 
@@ -878,7 +979,20 @@ test("the six superpowers do what they say", async ({ page }) => {
   await expect(
     history.getByRole("button", { name: /^Stop: The cabin/ })
   ).toBeVisible()
+  const played = history.locator(".clip-played")
+  await expect(played).toBeVisible()
+  // It fills as it plays, instead of flipping halfway.
+  const uncovered = () =>
+    played.evaluate((node) => {
+      const [, right] =
+        getComputedStyle(node).clipPath.match(/inset\(0px ([\d.]+)%/)!
+      return 100 - Number(right)
+    })
+  const early = await uncovered()
+  await expect.poll(uncovered, { intervals: [60] }).toBeGreaterThan(early)
+  expect(early).toBeLessThan(60)
   await expect(history.getByRole("button", { name: /^Stop/ })).toHaveCount(0)
+  await expect(history.locator(".clip-played")).toHaveCount(0)
 
   const updates = card("Updates without the ceremony")
   await updates.getByRole("button", { name: "Update to v0.9.0" }).click()
@@ -909,6 +1023,36 @@ test("the music mutes while you talk and comes back where it was", async ({
   await page.mouse.up()
   await expect(volume).toHaveValue("73")
 
+  // However a hold ends, the key comes up: a click, letting go somewhere else, the
+  // system taking the pointer away, another window, or Tab.
+  await talk.click()
+  await expect(talk).not.toHaveAttribute("data-down", "true", { timeout: 300 })
+  for (const letGo of [
+    async () => {
+      await page.mouse.move(4, 4)
+      await page.mouse.up()
+    },
+    () => page.evaluate(() => window.dispatchEvent(new Event("pointercancel"))),
+    () => page.evaluate(() => window.dispatchEvent(new Event("blur"))),
+  ]) {
+    await talk.hover()
+    await page.mouse.down()
+    await expect(talk).toHaveAttribute("data-down", "true")
+    await letGo()
+    await expect(talk).not.toHaveAttribute("data-down", "true", {
+      timeout: 300,
+    })
+    await page.mouse.up()
+    await expect(volume).toHaveValue("73")
+  }
+  await talk.focus()
+  await page.keyboard.down("Space")
+  await expect(talk).toHaveAttribute("data-down", "true")
+  await page.keyboard.press("Tab")
+  await expect(talk).not.toHaveAttribute("data-down", "true")
+  await page.keyboard.up("Space")
+  await expect(volume).toHaveValue("73")
+
   // Both sound cards share one player, and it stops when you leave.
   expect(await sounds(page)).toBe(0)
   await music.getByRole("button", { name: "Hear it" }).click()
@@ -928,16 +1072,22 @@ test("platform choice carries across flow, models and install", async ({
 
   await models.getByRole("tab", { name: "macOS" }).click()
   await expect(models.getByRole("listitem")).toHaveCount(6)
-  await expect(models.getByText("Apple Speech", { exact: true })).toHaveCount(2)
   const macHeight = (await models.boundingBox())!.height
 
   // Pull the plug, and whoever is on this computer takes over.
   const wifi = models.getByRole("switch", { name: "Wi-Fi" })
   await wifi.click()
-  await expect(models.getByRole("status")).toHaveText(/Apple Speech steps in/)
+  await expect(models.getByRole("status")).toHaveText(
+    /Apple Speech: Steps in for you\. Nothing to download/
+  )
+  // Or whoever you'd rather have.
+  await models.getByRole("radio", { name: "Parakeet Unified" }).click()
+  await expect(models.getByRole("status")).toHaveText(
+    /Parakeet Unified: Steps in for you, once it's downloaded/
+  )
   await models.getByRole("tab", { name: "Windows" }).click()
   await expect(models.getByRole("status")).toHaveText(
-    /any model you've downloaded/
+    /Cohere Transcribe 2\.0 Nano: Steps in/
   )
   await wifi.click()
   await expect(models.getByRole("status")).toHaveText(/Yap Cloud is listening/)
@@ -971,140 +1121,129 @@ test("platform choice carries across flow, models and install", async ({
   }
 })
 
+for (const width of [320, 375, 768, 1440]) {
+  test(`switching systems or models never scrolls the page at ${width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 850 })
+    await page.goto("/")
+    await page.evaluate(() => document.fonts.ready)
+    for (const id of ["models", "install"]) {
+      const section = page.locator(`#${id}`)
+      await section
+        .getByRole("tablist")
+        .evaluate((node) =>
+          node.scrollIntoView({ block: "center", behavior: "instant" })
+        )
+      await page.waitForTimeout(700)
+      const place = () =>
+        section.getByRole("tablist").evaluate((node) => ({
+          scroll: Math.round(scrollY),
+          top: Math.round(node.getBoundingClientRect().top),
+          page: document.body.scrollHeight,
+          rows: [
+            ...new Set(
+              [...document.querySelectorAll<HTMLElement>("[data-model-row]")]
+                .map((row) => row.offsetHeight)
+                .filter(Boolean)
+            ),
+          ],
+        }))
+      const before = await place()
+      expect(before.rows).toHaveLength(1)
+      for (const name of ["macOS", "Windows", "Linux", "macOS"]) {
+        // By hand, because Playwright's own click may scroll.
+        const box = (await section.getByRole("tab", { name }).boundingBox())!
+        await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
+        await page.waitForTimeout(250)
+        expect(await place(), `${id}: ${name}`).toEqual(before)
+      }
+    }
+    const models = page.locator("#models")
+    const pick = models.getByRole("radio", { name: "Parakeet Ultra" })
+    await pick.scrollIntoViewIfNeeded()
+    const scroll = await page.evaluate(() => scrollY)
+    await pick.click()
+    await expect(pick).toBeChecked()
+    await page.keyboard.press("ArrowUp")
+    await expect(
+      models.getByRole("radio", { name: "Parakeet Unified" })
+    ).toBeChecked()
+    expect(await page.evaluate(() => scrollY)).toBe(scroll)
+  })
+}
+
+test("every model shows who made it", async ({ page }) => {
+  await page.goto("/")
+  const models = page.locator("#models")
+  await models.getByRole("tab", { name: "macOS" }).click()
+  for (const [name, logo] of [
+    ["Cohere Transcribe 2.0 Nano", "cohere"],
+    ["Parakeet Unified", "nvidia"],
+    ["Parakeet Ultra", "nvidia"],
+    ["Apple Speech", "apple_dark"],
+  ]) {
+    const mark = models
+      .getByRole("listitem")
+      .filter({ hasText: name })
+      .locator("img")
+      .first()
+    await expect(mark).toHaveAttribute("src", `/logos/${logo}.svg`)
+    expect(
+      await mark.evaluate((img: HTMLImageElement) => img.decode().then(() => 1))
+    ).toBe(1)
+  }
+  for (const badge of ["Recommended", "Offline-ready"]) {
+    await expect(
+      models.locator('[data-slot="badge"]', { hasText: badge }).first()
+    ).toHaveCSS(
+      "color",
+      /^(oklch\(0\.871 0\.15 154\.449\)|rgb\(123, 241, 168\))$/
+    )
+  }
+})
+
 /* ---------- Benchmarks ---------- */
 
-/* Every published reading, typed out from the live runs of 25 December 2026 rather
-   than imported. A label that drifts from its source fails here. */
+/* Every published reading, typed out by hand rather than imported. A label that drifts
+   from its source fails here. */
 type Rows = [name: string, label: string][]
-const BENCHES: Record<string, { charts: Record<string, Rows>; vitals: Rows }> =
-  {
-    macOS: {
-      charts: {
-        "Download size": [
-          ["Yap", "2.9 MB"],
-          ["Superwhisper", "37.7 MB"],
-          ["Hex", "49.8 MB"],
-          ["MacWhisper", "177.8 MB"],
-          ["Wispr Flow", "335.0 MB"],
-        ],
-        "Installed size": [
-          ["Yap", "6.2 MB"],
-          ["Superwhisper", "89.8 MB"],
-          ["Hex", "123.1 MB"],
-          ["MacWhisper", "300.3 MB"],
-          ["Wispr Flow", "653.1 MB"],
-        ],
-        "Idle memory": [
-          ["Yap", "34.6 MB"],
-          ["Superwhisper", "36.7 MB"],
-          ["MacWhisper", "55.6 MB"],
-          ["Hex", "68.2 MB"],
-          ["Wispr Flow", "855.2 MB"],
-        ],
-        "Idle CPU": [
-          ["Yap", "0.13%"],
-          ["Hex", "0.47%"],
-          ["Superwhisper", "1.86%"],
-          ["MacWhisper", "2.13%"],
-          ["Wispr Flow", "8.37%"],
-        ],
-      },
-      vitals: [
-        ["Yap", "5 threads1 process"],
-        ["Superwhisper", "7 threads1 process"],
-        ["MacWhisper", "8 threads1 process"],
-        ["Hex", "28 threads1 process"],
-        ["Wispr Flow", "218 threads13 processes"],
-      ],
-    },
-    Windows: {
-      charts: {
-        "Idle memory": [
-          ["Yap", "2.3 MB"],
-          ["Handy", "74.4 MB"],
-          ["Hex", "125.8 MB"],
-        ],
-        "Idle working set": [
-          ["Yap", "18.4 MB"],
-          ["Hex", "216.5 MB"],
-          ["Handy", "366.3 MB"],
-        ],
-        "Background threads": [
-          ["Yap", "13"],
-          ["Hex", "58"],
-          ["Handy", "172"],
-        ],
-        "Installer download": [
-          ["Handy", "17.2 MB"],
-          ["Hex", "35.0 MB"],
-          ["Yap", "57.7 MB"],
-        ],
-      },
-      vitals: [
-        ["Yap", "13 threads1 process"],
-        ["Hex", "58 threads1 process"],
-        ["Handy", "172 threads8 processes"],
-      ],
-    },
-    Linux: {
-      charts: {
-        "Download size": [
-          ["Yap", "15.0 MB"],
-          ["Handy", "113.2 MB"],
-          ["Hex", "151.3 MB"],
-          ["Wispr Flow", "316.6 MB"],
-        ],
-        "Installed size": [
-          ["Yap", "38.9 MB"],
-          ["Hex", "151.3 MB"],
-          ["Handy", "353.6 MB"],
-          ["Wispr Flow", "642.2 MB"],
-        ],
-        "Idle memory": [
-          ["Yap", "24.5 MB"],
-          ["Hex", "162.4 MB"],
-          ["Handy", "349.4 MB"],
-          ["Wispr Flow", "1,125.5 MB"],
-        ],
-        "Background threads": [
-          ["Yap", "5"],
-          ["Hex", "49"],
-          ["Handy", "67"],
-          ["Wispr Flow", "223"],
-        ],
-      },
-      vitals: [
-        ["Yap", "5 threads2 processes"],
-        ["Hex", "49 threads1 process"],
-        ["Handy", "67 threads4 processes"],
-        ["Wispr Flow", "223 threads19 processes"],
-      ],
-    },
-  }
-/* The v0.9.0 release gate, one column per system. */
-const GATE: Record<string, Rows> = {
-  "Release to paste": [
-    ["macOS", "101 ms"],
-    ["Windows", "38 ms"],
-    ["Linux", "105 ms"],
+const CHARTS: Record<string, Rows> = {
+  "Download size": [
+    ["Yap", "2.8 MB"],
+    ["Superwhisper", "37.7 MB"],
+    ["Hex (Rust)", "49.8 MB"],
+    ["MacWhisper", "177.8 MB"],
+    ["Wispr Flow", "335.0 MB"],
   ],
-  "10 seconds of saved audio": [
-    ["macOS", "35 KB"],
-    ["Windows", "81 KB"],
-    ["Linux", "81 KB"],
+  "Installed size": [
+    ["Yap", "6.2 MB"],
+    ["Superwhisper", "89.8 MB"],
+    ["Hex (Rust)", "123.1 MB"],
+    ["MacWhisper", "300.3 MB"],
+    ["Wispr Flow", "653.1 MB"],
+  ],
+  "Idle memory": [
+    ["Yap", "6.7 MB"],
+    ["Superwhisper", "36.7 MB"],
+    ["MacWhisper", "55.6 MB"],
+    ["Hex (Rust)", "68.2 MB"],
+    ["Wispr Flow", "855.2 MB"],
+  ],
+  "Idle CPU": [
+    ["Yap", "0.0%"],
+    ["Hex (Rust)", "0.47%"],
+    ["Superwhisper", "1.86%"],
+    ["MacWhisper", "2.13%"],
+    ["Wispr Flow", "8.37%"],
   ],
 }
-const PLATFORMS = Object.keys(BENCHES)
+const PLATFORMS = ["macOS", "Windows", "Linux"]
 
 const chart = (page: Page, title: string) =>
   page.locator(`#benchmarks svg[aria-label^="${title}. "]`)
 
-async function checkChart(
-  page: Page,
-  title: string,
-  rows: Rows,
-  columns = false
-) {
+async function checkChart(page: Page, title: string, rows: Rows) {
   const svg = chart(page, title)
   await expect(svg, title).toHaveAttribute(
     "aria-label",
@@ -1127,16 +1266,15 @@ async function checkChart(
   })
 
   // Length is proportional to the value from zero: no log, no index.
-  const size = (bar: DOMRect) => (columns ? bar.height : bar.width)
   const values = rows.map(([, label]) => parseFloat(label.replace(",", "")))
   const top = values.indexOf(Math.max(...values))
   expect(bars).toHaveLength(rows.length)
   for (const [i, bar] of bars.entries()) {
-    const expected = (size(bars[top]) * values[i]) / values[top]
-    expect(Math.abs(size(bar) - expected), title).toBeLessThan(1)
-    // Teal means Yap, and only Yap.
+    const expected = (bars[top].width * values[i]) / values[top]
+    expect(Math.abs(bar.width - expected), title).toBeLessThan(1)
+    // Green means Yap, and only Yap.
     expect(bar.fill === "var(--yap)", `${title}: ${rows[i][0]}`).toBe(
-      columns || rows[i][0] === "Yap"
+      rows[i][0] === "Yap"
     )
   }
 
@@ -1156,132 +1294,79 @@ async function checkChart(
   }
 }
 
-for (const width of [320, 390, 768, 1280]) {
-  test(`every benchmark on all three systems is linear and labelled at ${width}px`, async ({
+for (const width of [320, 375, 768, 1440]) {
+  test(`all four benchmarks are linear and labelled at ${width}px`, async ({
     page,
   }) => {
     await page.setViewportSize({ width, height: 844 })
     await page.goto("/")
     await page.evaluate(() => document.fonts.ready)
     const section = page.locator("#benchmarks")
-    const heights = new Set<string>()
-
-    for (const platform of PLATFORMS) {
-      const { charts, vitals } = BENCHES[platform]
-      await section.getByRole("tab", { name: platform }).click()
-      await expect(section.locator("svg.recharts-surface")).toHaveCount(6)
-      for (const [title, rows] of Object.entries(charts)) {
-        await checkChart(page, title, rows)
-      }
-      const strip = section.locator(`[data-bench-notes]:visible li`)
-      await expect(strip).toHaveText(vitals.map((row) => row.join("")))
-      heights.add((await section.boundingBox())!.height.toFixed(1))
+    await expect(section.locator("svg.recharts-surface")).toHaveCount(4)
+    for (const [title, rows] of Object.entries(CHARTS)) {
+      await checkChart(page, title, rows)
     }
-    for (const [title, rows] of Object.entries(GATE)) {
-      await checkChart(page, title, rows, true)
-    }
-    // Comparing systems never moves what's below.
-    expect(heights.size).toBe(1)
+    // Two by two once there's room for it.
+    const lefts = await section
+      .locator("svg.recharts-surface")
+      .evaluateAll((all) => all.map((svg) => svg.getBoundingClientRect().x))
+    expect(new Set(lefts).size).toBe(width >= 1024 ? 2 : 1)
   })
 }
 
-test("benchmarks follow the page until you look around in them", async ({
-  page,
-}) => {
+test("benchmarks are about one Mac, and stay that way", async ({ page }) => {
   await page.goto("/")
-  const bench = page.locator("#benchmarks")
-  const models = page.locator("#models")
-  const selected = (section: Locator, name: string) =>
-    expect(section.getByRole("tab", { name })).toHaveAttribute(
-      "aria-selected",
-      "true"
-    )
-
-  await models.getByRole("tab", { name: "Windows" }).click()
-  await selected(bench, "Windows")
-  await expect(bench).toContainText("Handy wins this one")
-
-  await bench.getByRole("tab", { name: "Linux" }).click()
-  await selected(bench, "Linux")
-  await selected(models, "Windows")
-  await models.getByRole("tab", { name: "macOS" }).click()
-  await selected(bench, "Linux")
+  const section = page.locator("#benchmarks")
+  await expect(section.locator("svg.recharts-surface")).toHaveCount(4)
+  await expect(section.getByRole("tab")).toHaveCount(0)
+  await page.locator("#models").getByRole("tab", { name: "Windows" }).click()
+  await checkChart(page, "Idle memory", CHARTS["Idle memory"])
+  for (const fact of [
+    "Apple M4, 16 GB of RAM",
+    "Wispr Flow was signed in",
+    "the build after v0.9.0, launched with no window opened",
+    "Its installed size is v0.9.0's",
+    "25 and 26 December 2026",
+    "Hex (Rust) is anomalyco/hex v3.9.1",
+    "Optional local speech models aren't counted",
+  ]) {
+    await expect(section).toContainText(fact)
+  }
+  await expect(section).not.toContainText(/threads|Windows|Linux|Handy/)
+  // Hex never appears without saying which one.
+  expect((await section.textContent())!.match(/Hex(?! \(Rust\))/g)).toBeNull()
 })
 
 test("benchmark tooltips answer to the mouse and the keyboard", async ({
   page,
 }) => {
   await page.goto("/")
-  const section = page.locator("#benchmarks")
-  await section.getByRole("tab", { name: "Linux" }).click()
   const svg = chart(page, "Idle memory")
   await svg.scrollIntoViewIfNeeded()
   await settle(svg)
-  await svg.locator(".recharts-bar-rectangle").nth(3).hover()
+  await svg.locator(".recharts-bar-rectangle").nth(4).hover()
   const tooltip = (name: string) =>
     page.locator(".recharts-tooltip-wrapper:visible", { hasText: name })
-  await expect(tooltip("Wispr Flow")).toContainText("1,125.5 MB")
-  await expect(tooltip("Wispr Flow")).toContainText("46× Yap")
-  await expect(tooltip("Wispr Flow")).toContainText(
-    "19 processes, 2,002.4 MB RSS"
-  )
+  await expect(tooltip("Wispr Flow")).toContainText("855.2 MB")
+  await expect(tooltip("Wispr Flow")).toContainText("128× Yap")
+  await expect(tooltip("Wispr Flow")).toContainText("13 processes")
   await page.mouse.move(0, 0)
 
   await svg.focus()
   for (const [key, name, value] of [
-    ["ArrowDown", "Hex", "162.4 MB"],
-    ["ArrowRight", "Handy", "349.4 MB"],
-    ["ArrowUp", "Hex", "162.4 MB"],
+    ["ArrowDown", "Superwhisper", "36.7 MB"],
+    ["ArrowRight", "MacWhisper", "55.6 MB"],
+    ["ArrowDown", "Hex (Rust)", "68.2 MB"],
+    ["ArrowUp", "MacWhisper", "55.6 MB"],
   ]) {
     await page.keyboard.press(key)
     await expect(tooltip(name)).toContainText(value)
-  }
-
-  const table = page.getByRole("table", { name: /v0\.9\.0 measurements/ })
-  await expect(
-    table.getByRole("row", { name: "Idle wakeups 0/s 0/s 0/s" })
-  ).toBeVisible()
-})
-
-test("benchmarks say how they were measured, including where Yap loses", async ({
-  page,
-}) => {
-  await page.goto("/")
-  const section = page.locator("#benchmarks")
-  const notes = section.locator("[data-bench-notes]:visible")
-  for (const [platform, facts] of [
-    ["macOS", ["Apple M4, 16 GB of RAM", "Wispr Flow was signed in"]],
-    [
-      "Windows",
-      [
-        "Yap is the biggest install here: 243.5 MB",
-        "93.3 MB for Handy and 141.3 MB for Hex",
-        "WinUI 3",
-        "18.4 MB and 0% CPU",
-        "Wispr Flow's 6.2 MB web installer needs an interactive sign-in",
-      ],
-    ],
-    ["Linux", ["Arch Linux x86_64, KDE on Wayland", "smaps_rollup"]],
-  ] as const) {
-    await section.getByRole("tab", { name: platform }).click()
-    for (const fact of [
-      ...facts,
-      "25 December 2026",
-      "anomalyco/hex v3.9.1",
-      "Optional local speech models aren't counted",
-    ]) {
-      await expect(notes).toContainText(fact)
-    }
-    // Readings from the v0.6.0 run, and from the older CI table, are retired.
-    await expect(section).not.toContainText(
-      /v0\.6\.0|616\.3|872\.5|871 MB|15\.7%|78\.5×|68 MB|43 MB/
-    )
   }
 })
 
 /* ---------- Layout and motion preferences ---------- */
 
-for (const width of [320, 390, 768, 1280]) {
+for (const width of [320, 375, 768, 1440]) {
   test(`nothing overflows or gets cut off at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 844 })
     await page.goto("/")
@@ -1343,7 +1428,8 @@ for (const width of [320, 390, 768, 1280]) {
           rows
             .filter(
               (row) =>
-                row.firstElementChild!.getBoundingClientRect().height >
+                row.querySelector("[data-model-text]")!.getBoundingClientRect()
+                  .height >
                 row.getBoundingClientRect().height - 4
             )
             .map((row) => row.textContent)
@@ -1387,10 +1473,9 @@ test("respects prefers-reduced-motion", async ({ page }) => {
     await expect(section).toHaveCSS("opacity", "1")
   }
   await expect(page.locator('#use-cases li[data-landed="true"]')).toHaveCount(4)
-  await expect(page.locator(".cleanup-line").first()).toHaveCSS(
-    "background-size",
-    "100% 1.5px"
-  )
+  await expect(
+    page.locator('#cleanup [data-live] .cleanup-gap[data-gone="true"]')
+  ).toHaveCount(5)
 
   // Asking still gets an answer: a sound, a word that holds still, and a dictation.
   await page.locator(".hero-yap").click()

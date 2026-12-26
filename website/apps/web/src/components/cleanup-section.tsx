@@ -1,18 +1,18 @@
+/* What you said, tidied up right where it stands. */
 import {
-  Fragment,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type CSSProperties,
   type ReactNode,
 } from "react"
-import { ArrowRight } from "lucide-react"
 
 import { Switch } from "@workspace/ui/components/switch"
-import { cn } from "@workspace/ui/lib/utils"
 
 import { ReplayButton } from "@/components/replay-button"
-import { useArrival } from "@/lib/hooks"
+import { useArrival, useReducedMotion } from "@/lib/hooks"
+import { blowAway, WIND_MS } from "@/lib/sand"
 
 type Part = {
   text: string
@@ -75,18 +75,24 @@ const WORDS_CUT = EXAMPLES.flatMap((example) => example.heard)
 
 const FACTS = [
   {
-    title: "Off until you want it",
-    body: "It's a small download (27 to 30 MB) you switch on in Models. Not your thing? Remove it there too.",
+    title: "Off until you want it.",
+    body: "It's a small download (27 to 30 MB) you switch on in Models, and remove there too.",
   },
   {
-    title: "Stays on your computer",
+    title: "Stays on your computer.",
     body: "The tidying happens right on your machine, thanks to Hex's open-source CleanupTagger. It's built for English.",
   },
   {
-    title: "Knows when to shut up",
+    title: "Knows when to shut up.",
     body: "Numbers, commands and “don't” stay put. It can miss a correction, but if it's unsure you get your exact words.",
   },
 ]
+
+/** You get to read it as you said it, and then the wind picks up. */
+const READ_MS = 900
+/** One sentence after the other, close enough to feel like one gust. */
+const ROW_MS = 260
+const DRY_MS = 160
 
 /** Text that can close up to nothing without leaving a gap. */
 function Closing({ gone, children }: { gone: boolean; children: ReactNode }) {
@@ -97,16 +103,13 @@ function Closing({ gone, children }: { gone: boolean; children: ReactNode }) {
   )
 }
 
-/** The result, live: it crosses out what you took back, then closes over it. */
-function Result({ heard, clean }: { heard: Part[]; clean: boolean }) {
+function Sentence({ heard, clean }: { heard: Part[]; clean: boolean }) {
   return heard.map((part, i) => {
     const space = i < heard.length - 1 ? " " : ""
     if (part.cut) {
       return (
         <Closing key={part.text} gone={clean}>
-          <span className="cleanup-line" data-on={clean}>
-            {part.text}
-          </span>
+          <span className="cleanup-cut">{part.text}</span>
           {space}
         </Closing>
       )
@@ -124,60 +127,32 @@ function Result({ heard, clean }: { heard: Part[]; clean: boolean }) {
   })
 }
 
-function Row({
+function Line({
   example,
-  on,
+  clean,
   order,
 }: {
   example: Example
-  on: boolean
+  clean: boolean
   order: number
 }) {
-  const row = useRef<HTMLLIElement>(null)
-  // Every row arrives as you said it, then tidies itself up while you watch.
-  const arrival = useArrival(row, 0.6)
-  const [tidied, setTidied] = useState(false)
-  const [replaying, setReplaying] = useState(false)
-  const messy = replaying || (!tidied && arrival !== "resting")
-  const clean = on && !messy
-  const changes = example.heard.some((part) => part.cut)
-
-  useEffect(() => {
-    if (!messy || arrival === "coming") return
-    const timer = window.setTimeout(() => {
-      setTidied(true)
-      setReplaying(false)
-    }, 1000)
-    return () => window.clearTimeout(timer)
-  }, [messy, arrival])
-
+  const start = order * ROW_MS
+  const delays = {
+    "--dry": `${start}ms`,
+    "--close": `${start + DRY_MS + WIND_MS}ms`,
+  } as CSSProperties
   return (
-    <li
-      ref={row}
-      className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1.5 px-5 py-5 sm:px-7 md:grid-cols-[minmax(0,1fr)_20px_minmax(0,1fr)_96px] md:gap-x-6"
-      style={{ "--order": order } as CSSProperties}
-    >
-      <p className="text-[14.5px] leading-[1.6] text-muted-foreground max-md:col-span-2 md:text-[15.5px]">
-        <span className="sr-only">You say: </span>
-        {example.heard.map((part, i) => (
-          <Fragment key={part.text}>
-            {i > 0 && " "}
-            {part.cut ? (
-              <del className="cleanup-line no-underline" data-on={clean}>
-                {part.text}
-              </del>
-            ) : (
-              part.text
-            )}
-          </Fragment>
-        ))}
-      </p>
-      <ArrowRight
-        className="hidden size-4 text-white/30 md:block"
-        strokeWidth={1.5}
-        aria-hidden="true"
-      />
-      <div className="grid text-[17px] leading-[1.5] text-foreground">
+    <li className="cleanup-line" style={delays}>
+      <div className="grid">
+        <p className="sr-only">
+          You say:{" "}
+          {example.heard.map((part, i) => (
+            <span key={part.text}>
+              {i > 0 && " "}
+              {part.cut ? <del>{part.text}</del> : part.text}
+            </span>
+          ))}
+        </p>
         <p className="sr-only">
           Yap types:{" "}
           {clean ? example.pasted : example.heard.map((p) => p.text).join(" ")}
@@ -185,67 +160,77 @@ function Row({
         {/* Holds room for the longest version, so nothing below it ever moves. Built from
             the same pieces, because the cut words don't wrap like plain text does. */}
         <p aria-hidden="true" className="invisible [grid-area:1/1]">
-          <Result heard={example.heard} clean={false} />
+          <Sentence heard={example.heard} clean={false} />
         </p>
-        <p aria-hidden="true" className="self-center [grid-area:1/1]">
-          <Result heard={example.heard} clean={clean} />
-        </p>
-        <p className="grid text-[13px] leading-[1.5] text-muted-foreground">
-          {example.asides.map((aside, i) => {
-            const shown = (i === 0) === clean
-            return (
-              <span
-                key={aside}
-                aria-hidden={!shown}
-                className={cn(
-                  "transition-opacity duration-200 [grid-area:1/1]",
-                  shown ? "delay-200" : "opacity-0"
-                )}
-              >
-                {aside}
-              </span>
-            )
-          })}
+        <p aria-hidden="true" data-live="" className="[grid-area:1/1]">
+          <Sentence heard={example.heard} clean={clean} />
         </p>
       </div>
-      {changes && (
-        <ReplayButton
-          disabled={!clean}
-          onClick={() => setReplaying(true)}
-          aria-label={`Replay: ${example.pasted}`}
-          className="justify-self-end max-md:size-9 max-md:justify-center max-md:p-0"
-        >
-          <span className="max-md:hidden">Replay</span>
-        </ReplayButton>
-      )}
+      <p className="cleanup-aside" data-clean={clean}>
+        {example.asides.map((aside, i) => {
+          const shown = (i === 0) === clean
+          return (
+            <span key={aside} data-shown={shown} aria-hidden={!shown}>
+              {aside}
+            </span>
+          )
+        })}
+      </p>
     </li>
   )
 }
 
 export function CleanupSection() {
+  const list = useRef<HTMLUListElement>(null)
+  const canvas = useRef<HTMLCanvasElement>(null)
+  const reduced = useReducedMotion()
+  const arrival = useArrival(list, 0.55)
   const [on, setOn] = useState(true)
+  // It arrives as you said it, then tidies itself up while you watch.
+  const [tidied, setTidied] = useState(false)
+  const [replaying, setReplaying] = useState(false)
+  const messy = replaying || (!tidied && arrival !== "resting")
+  const clean = on && !messy
+
+  useEffect(() => {
+    if (!messy || arrival === "coming") return
+    const timer = window.setTimeout(() => {
+      setTidied(true)
+      setReplaying(false)
+    }, READ_MS)
+    return () => window.clearTimeout(timer)
+  }, [messy, arrival])
+
+  // Only a change that happens on screen is worth a gust. Resting and reduced motion
+  // go straight to the finished sentence.
+  const wasClean = useRef(clean)
+  useLayoutEffect(() => {
+    const before = wasClean.current
+    wasClean.current = clean
+    if (!clean || before || reduced || !list.current || !canvas.current) return
+    const piles = [...list.current.children].flatMap((row, order) =>
+      [...row.querySelectorAll<HTMLElement>("[data-live] .cleanup-cut")].map(
+        (node) => ({ node, at: order * ROW_MS + DRY_MS })
+      )
+    )
+    return blowAway(canvas.current, list.current, piles)
+  }, [clean, reduced])
 
   return (
     <section id="cleanup" className="section">
       <div className="site-container">
-        <div className="max-w-2xl">
-          <h2 className="section-heading section-title">
-            Change your mind mid-sentence.
-          </h2>
-          <p className="section-lede">
-            Say “um”. Say “wait, no”. Yap keeps the version you meant and
-            politely loses the rest.
-          </p>
-        </div>
-
-        <div className="panel mt-10 overflow-hidden">
-          <div className="flex items-center justify-between gap-4 border-b border-border px-5 py-3.5 sm:px-7">
-            <p className="text-[13.5px] text-muted-foreground">
-              {on
-                ? `${WORDS_CUT} words quietly binned`
-                : "Every word, exactly as it came out"}
+        <div className="flex flex-col justify-between gap-7 md:flex-row md:items-end">
+          <div className="max-w-2xl">
+            <h2 className="section-heading section-title">
+              Change your mind mid-sentence.
+            </h2>
+            <p className="section-lede">
+              Say “um”. Say “wait, no”. Yap keeps the version you meant and
+              politely loses the rest.
             </p>
-            <label className="flex cursor-pointer items-center gap-3 text-[14.5px] font-medium text-foreground select-none">
+          </div>
+          <div className="flex flex-none items-center gap-5">
+            <label className="flex cursor-pointer items-center gap-2.5 text-[14px] font-medium text-foreground select-none">
               Cleanup
               <Switch
                 checked={on}
@@ -253,26 +238,47 @@ export function CleanupSection() {
                 className="cursor-pointer data-checked:bg-yap"
               />
             </label>
+            <ReplayButton
+              disabled={!clean}
+              aria-label="Replay the cleanup"
+              onClick={() => setReplaying(true)}
+            >
+              Replay
+            </ReplayButton>
           </div>
-          <ul className="divide-y divide-border">
-            {EXAMPLES.map((example, i) => (
-              <Row key={example.pasted} example={example} on={on} order={i} />
-            ))}
-          </ul>
         </div>
 
-        <dl className="mt-8 grid grid-cols-1 gap-x-8 gap-y-6 md:grid-cols-3">
-          {FACTS.map((fact) => (
-            <div key={fact.title}>
-              <dt className="text-[14.5px] font-medium text-foreground">
-                {fact.title}
-              </dt>
-              <dd className="mt-1.5 text-[14px] leading-[1.6] text-pretty text-muted-foreground">
-                {fact.body}
-              </dd>
-            </div>
-          ))}
-        </dl>
+        <div className="cleanup mt-9 sm:mt-12">
+          <ul ref={list}>
+            {EXAMPLES.map((example, order) => (
+              <Line
+                key={example.pasted}
+                example={example}
+                clean={clean}
+                order={order}
+              />
+            ))}
+          </ul>
+          <canvas ref={canvas} aria-hidden="true" className="cleanup-sand" />
+        </div>
+
+        <div className="mt-8 grid gap-x-12 gap-y-3 border-t border-border pt-8 text-[15px] leading-[1.7] lg:grid-cols-[250px_minmax(0,1fr)]">
+          <p className="text-[#e8b98f]">
+            {on
+              ? `${WORDS_CUT} words quietly binned.`
+              : "Every word, exactly as it came out."}
+          </p>
+          <p className="text-pretty text-muted-foreground">
+            {FACTS.map((fact) => (
+              <span key={fact.title}>
+                <span className="font-medium text-foreground">
+                  {fact.title}
+                </span>{" "}
+                {fact.body}{" "}
+              </span>
+            ))}
+          </p>
+        </div>
       </div>
     </section>
   )

@@ -157,6 +157,12 @@ impl LoadedAsr {
     }
 
     fn transcribe_chunk(&mut self, samples: &[i16]) -> Result<String> {
+        let samples = match self.kind {
+            // Trim dead leading/trailing silence before AED mel/CMVN so short push-to-talk
+            // clips aren't dominated by pre-speech silence.
+            Kind::Aed { .. } => crate::audio_utils::trim_silence(samples, SAMPLE_RATE, 80, 120),
+            Kind::Tdt { .. } => samples,
+        };
         let mut waveform: Vec<f32> = samples.iter().map(|&s| f32::from(s) / 32768.0).collect();
         waveform.resize(waveform.len().max(MIN_SAMPLES), 0.0);
         let length = waveform.len();

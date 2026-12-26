@@ -1087,7 +1087,7 @@ test("platform choice carries across flow, models and install", async ({
   )
   await models.getByRole("tab", { name: "Windows" }).click()
   await expect(models.getByRole("status")).toHaveText(
-    /Cohere Transcribe 2\.0 Nano: Steps in/
+    /Parakeet Ultra: Steps in/
   )
   await wifi.click()
   await expect(models.getByRole("status")).toHaveText(/Yap Cloud is listening/)

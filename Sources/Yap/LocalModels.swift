@@ -125,12 +125,14 @@ final class LocalModelManager: ObservableObject {
                     try await ModelHub.download(
                         .cohereTranscribe2NanoCoreml,
                         to: modelsRoot,
+                        variant: "base",
                         progressHandler: { tracker.handle($0) }
                     )
                 case .cohereTranscribe2:
                     try await ModelHub.download(
                         .cohereTranscribe2Coreml,
                         to: modelsRoot,
+                        variant: "base",
                         progressHandler: { tracker.handle($0) }
                     )
                 case .cloud, .appleSpeech:
@@ -239,10 +241,22 @@ final class LocalModelManager: ObservableObject {
                 family.vocab,
             ]
             return required.allSatisfy { fm.fileExists(atPath: dir.appendingPathComponent($0).path) }
-        case .cohereTranscribe2Nano, .cohereTranscribe2:
-            return ModelNames.CohereTranscribe.requiredModels.allSatisfy {
-                fm.fileExists(atPath: dir.appendingPathComponent($0).path)
-            }
+        case .cohereTranscribe2Nano:
+            let required = [
+                ModelNames.CohereTranscribe.encoderV3CompiledFile,
+                ModelNames.CohereTranscribe.decoderCacheExternalV5Int8CompiledFile,
+                ModelNames.CohereTranscribe.crossKVCompiledFile,
+                ModelNames.CohereTranscribe.vocab,
+            ]
+            return required.allSatisfy { fm.fileExists(atPath: dir.appendingPathComponent($0).path) }
+        case .cohereTranscribe2:
+            let required = [
+                ModelNames.CohereTranscribe.encoderV3CompiledFile,
+                ModelNames.CohereTranscribe.decoderCacheExternalV5CompiledFile,
+                ModelNames.CohereTranscribe.crossKVCompiledFile,
+                ModelNames.CohereTranscribe.vocab,
+            ]
+            return required.allSatisfy { fm.fileExists(atPath: dir.appendingPathComponent($0).path) }
         }
     }
 
@@ -336,8 +350,17 @@ actor LocalAsrEngine {
         defer { scheduleIdleUnload() }
         let active = try await load(id: id, directory: directory)
 
+        let inputSamples: [Int16]
+        if case .cohere = active {
+            // Trim dead leading/trailing silence before AED mel/CMVN so short push-to-talk
+            // clips aren't dominated by pre-speech silence.
+            inputSamples = AudioUtils.trimSilence(samples: samples)
+        } else {
+            inputSamples = samples
+        }
+
         let scale: Float = 1.0 / 32_768.0
-        var floats = samples.map { Float($0) * scale }
+        var floats = inputSamples.map { Float($0) * scale }
         let minimum = ASRConstants.minimumRequiredSamples(forSampleRate: 16_000)
         if floats.count < minimum {
             floats.append(contentsOf: [Float](repeating: 0, count: minimum - floats.count))
@@ -416,7 +439,8 @@ actor LocalAsrEngine {
                     encoderDir: directory,
                     decoderDir: directory,
                     vocabDir: directory,
-                    model: .transcribe2Nano
+                    model: .transcribe2Nano,
+                    wordTimestamps: false
                 )
                 return .cohere(CoherePipeline(), models)
             case .cohereTranscribe2:
@@ -424,7 +448,8 @@ actor LocalAsrEngine {
                     encoderDir: directory,
                     decoderDir: directory,
                     vocabDir: directory,
-                    model: .transcribe2
+                    model: .transcribe2,
+                    wordTimestamps: false
                 )
                 return .cohere(CoherePipeline(), models)
             case .cloud, .appleSpeech:

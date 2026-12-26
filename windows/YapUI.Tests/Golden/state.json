@@ -52,23 +52,7 @@
   "launch_at_login": true,
   "models": [
     {
-      "description": "The best mix of accuracy and speed. Detects the language you speak.",
-      "error": null,
-      "folder_path": "folder",
-      "id": "cohere-transcribe-2-nano",
-      "installed_bytes": 0,
-      "languages": "Arabic, Chinese, Dutch, English, French, German, Greek, Italian, Japanese, Korean, Polish, Portuguese, Spanish, Vietnamese",
-      "license": "Apache 2.0",
-      "name": "Cohere Transcribe 2.0 Nano",
-      "progress": 0.0,
-      "recommended": true,
-      "repo_url": "https://huggingface.co/istupakov/cohere-transcribe-2.0-nano-onnx",
-      "size_label": "~489 MB",
-      "status": "not_downloaded",
-      "tagline": "Accurate · 14 languages · Balanced"
-    },
-    {
-      "description": "Moondream’s post-trained version of Parakeet v3.",
+      "description": "Moondream’s post-trained Parakeet v3. Fast and dependable on short or long dictation.",
       "error": null,
       "folder_path": "folder",
       "id": "parakeet-ultra",
@@ -77,11 +61,27 @@
       "license": "CC BY 4.0",
       "name": "Parakeet Ultra",
       "progress": 0.0,
-      "recommended": false,
+      "recommended": true,
       "repo_url": "https://huggingface.co/Olicorne/parakeet-tdt-0.6b-v3-ultra-onnx",
       "size_label": "~668 MB",
       "status": "not_downloaded",
-      "tagline": "Fast · 25 European languages"
+      "tagline": "Fast & reliable · 25 European languages"
+    },
+    {
+      "description": "Strong on full sentences and detects the language you speak.",
+      "error": null,
+      "folder_path": "folder",
+      "id": "cohere-transcribe-2-nano",
+      "installed_bytes": 0,
+      "languages": "Arabic, Chinese, Dutch, English, French, German, Greek, Italian, Japanese, Korean, Polish, Portuguese, Spanish, Vietnamese",
+      "license": "Apache 2.0",
+      "name": "Cohere Transcribe 2.0 Nano",
+      "progress": 0.0,
+      "recommended": false,
+      "repo_url": "https://huggingface.co/istupakov/cohere-transcribe-2.0-nano-onnx",
+      "size_label": "~489 MB",
+      "status": "not_downloaded",
+      "tagline": "14 languages · Best for longer clips"
     },
     {
       "description": "NVIDIA’s multilingual Parakeet TDT 0.6B.",

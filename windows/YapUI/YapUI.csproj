@@ -17,6 +17,7 @@
     <PublishReadyToRun>true</PublishReadyToRun>
     <PublishTrimmed>true</PublishTrimmed>
     <TrimMode>partial</TrimMode>
+    <DebuggerSupport>false</DebuggerSupport>
     <JsonSerializerIsReflectionEnabledByDefault>true</JsonSerializerIsReflectionEnabledByDefault>
     <SatelliteResourceLanguages>en-US</SatelliteResourceLanguages>
     <CopyOutputSymbolsToPublishDirectory>false</CopyOutputSymbolsToPublishDirectory>
@@ -24,6 +25,18 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <EnableMsixTooling>true</EnableMsixTooling>
   </PropertyGroup>
+
+  <!-- Preserve WinUI XAML controls (instantiated from compiled .xbf) and WinRT collection/binding
+       interop while still trimming unused .NET BCL and Windows SDK projections. -->
+  <ItemGroup>
+    <TrimmerRootAssembly Include="Microsoft.WinUI" />
+    <TrimmerRootAssembly Include="Microsoft.InteractiveExperiences.Projection" />
+    <TrimmerRootAssembly Include="WinRT.Runtime" />
+    <TrimmerRootAssembly Include="System.ObjectModel" />
+    <TrimmerRootAssembly Include="System.Collections.Specialized" />
+    <TrimmerRootAssembly Include="System.ComponentModel" />
+    <TrimmerRootAssembly Include="System.ComponentModel.Primitives" />
+  </ItemGroup>
 
   <!-- Strip unused non-English Windows App SDK locale folders (Yap UI is English-only). -->
   <Target Name="PruneUnusedWinAppSdkLocales" AfterTargets="Publish">
